@@ -1,6 +1,6 @@
 [versions]
-kotlin       = "2.4.21"
-compose      = "1.12.2"
+kotlin       = "2.5.0"
+compose      = "1.13.0"
 # Moves with `compose`, never on its own: skiko is compileOnly here, so the
 # copy that runs is whatever the consumer's Compose brings, and 0.150.2 is
 # what 1.12.2 brings. Bumping one alone puts one version's API on the
@@ -14,7 +14,7 @@ mavenPublish = "0.37.0"
 # months behind a green suite.
 kover        = "0.9.11"
 # The Android target (ROADMAP M23). AGP and Media3 match the primary consumer.
-agp          = "9.5.1"
+agp          = "9.5.3"
 media3       = "1.11.1"
 androidx-test-runner = "1.7.0"
 androidx-test-junit  = "1.3.0"
