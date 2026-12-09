@@ -416,13 +416,21 @@ jobs:
       # are. Not Ubuntu's build: it is 6.1, which cannot decode an animated
       # WebP, and the composition reference for that format is ffmpeg's own
       # decode of one. A static build on the project's FFmpeg line instead,
-      # which carries x264, libvpx, libwebp and libaom. The asset is the
-      # newest build of that line, so it moves within 9.0 and its name has to
-      # follow the pin when FFmpeg moves to the next line.
+      # which carries x264, libvpx, libwebp and libaom.
+      #
+      # A DATED release, not the rolling `latest` one. BtbN keeps only the
+      # lines upstream still builds, so when 9.1 appeared the n9.0 asset left
+      # `latest` and this step began answering 404 on every branch at once,
+      # with nothing in this repository having changed. A dated tag keeps the
+      # bytes the pin names until the pin itself moves, and the hash is here
+      # for the reason the Gradle wrapper's is: a replaced asset must not pass
+      # silently. From the release's own checksums.sha256. Both follow the
+      # FFmpeg pin (ROADMAP section 4).
       - name: Install ffmpeg CLI (fixtures)
         run: |
           curl -fsSL --retry 3 -o ffmpeg.tar.xz \
-            https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz
+            https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-27-12-42/ffmpeg-n9.0.2-982-g836df4e858-linux64-gpl-9.0.tar.xz
+          echo "a236601b679237dece06c8dbf1662cdb138f197c8109c9fa4ae5f0e884d61ffb  ffmpeg.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           tar -xJf ffmpeg.tar.xz -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
           echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
