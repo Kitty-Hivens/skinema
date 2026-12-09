@@ -10,7 +10,11 @@ plugins {
 // /sdcard/Android/data/dev.hivens.skinema.demo/files/.
 android {
     namespace = "dev.hivens.skinema.demo"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "dev.hivens.skinema.demo"
