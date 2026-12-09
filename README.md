@@ -44,7 +44,7 @@ internals -- lives in [docs/](docs/README.md).
 ## Dependencies
 
 ```kotlin
-implementation("dev.hivens:skinema-compose:0.9.0")   // brings -core and -skiko
+implementation("dev.hivens:skinema-compose:0.10.0")   // brings -core and -skiko
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-x64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-arm64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-musl-x64")
@@ -58,7 +58,7 @@ On Android the same coordinate resolves to the Android build, and there are
 no natives to add:
 
 ```kotlin
-implementation("dev.hivens:skinema-compose:0.9.0")   // brings -core; Media3 underneath
+implementation("dev.hivens:skinema-compose:0.10.0")   // brings -core; Media3 underneath
 ```
 
 That one is Gradle reading the module metadata. A Maven, sbt or Bazel build
@@ -66,10 +66,13 @@ reads the root POM instead, which for a multiplatform module carries no
 classes, so from 0.9.0 such a build names the desktop artifacts directly:
 `skinema-core-jvm` and `skinema-compose-jvm`.
 
-0.9.0 compiles against Skiko 0.150.2, which is what Compose Multiplatform
-1.12.2 ships. Skiko is `compileOnly` here, so the copy that runs is the one
-your Compose brings: that makes Compose 1.12 a floor rather than a
-preference. On an older Compose, take 0.7.0.
+0.10.0 compiles against Skiko 0.156.1, which is what Compose Multiplatform
+1.13.0 ships. Skiko is `compileOnly` here, so the copy that runs is the one
+your Compose brings: that makes Compose 1.13 a floor rather than a
+preference, and it moved in 0.10.0. On Compose 1.12 take 0.9.0, on anything
+older 0.7.0. An Android build feels that floor twice over, because Compose
+1.13.0's own artifacts ask their consumers to compile against API 37.1 or
+later.
 
 The two versions are independent, and that is deliberate. `skinema-natives`
 is versioned as the FFmpeg build it carries plus a repack revision

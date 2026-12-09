@@ -11,7 +11,7 @@ this page lists where the answers differ.
 ## Dependencies
 
 ```kotlin
-implementation("dev.hivens:skinema-compose:0.9.0")   // brings -core
+implementation("dev.hivens:skinema-compose:0.10.0")   // brings -core
 ```
 
 ```kotlin

@@ -7,7 +7,7 @@ integration module (it brings `-core` and `-skiko` transitively) plus
 the native runtime for every platform you ship:
 
 ```kotlin
-implementation("dev.hivens:skinema-compose:0.9.0")   // brings -core and -skiko
+implementation("dev.hivens:skinema-compose:0.10.0")   // brings -core and -skiko
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-x64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-arm64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-musl-x64")
@@ -21,12 +21,15 @@ The two versions move independently, so take the pair the release notes name.
 `skinema-natives` carries its own version, the FFmpeg build in the bundles
 plus a repack revision, because the bundles change far less often than the
 library does. It is not expected to match the library version, and the
-soname the loader asks for is what ties a library release to a bundle: 0.9.0
-is the n9.1 line, and an FFmpeg 8 bundle will not resolve against it.
+soname the loader asks for is what ties a library release to a bundle:
+0.10.0 is the n9.1 line, and an FFmpeg 8 bundle will not resolve against it.
 
-0.9.0 compiles against Skiko 0.150.2, the copy Compose Multiplatform 1.12.2
+0.10.0 compiles against Skiko 0.156.1, the copy Compose Multiplatform 1.13.0
 ships. Skiko is `compileOnly`, so what runs is your Compose's own copy, which
-makes 1.12 a floor rather than a preference. On an older Compose, take 0.7.0.
+makes 1.13 a floor rather than a preference, and it moved in 0.10.0. On
+Compose 1.12 take 0.9.0, on anything older 0.7.0. On Android the same bump
+asks for `compileSdk` 37.1 or later, which Compose 1.13.0's artifacts
+require of whoever depends on them.
 
 The natives classifier is `<tier>-<platform>`: pick one tier per platform.
 `decode` (used here) is the complete LGPL build -- the whole player, and every
@@ -55,7 +58,7 @@ coordinates through the module metadata and needs nothing of that.
 
 ### On Android
 
-The same `implementation("dev.hivens:skinema-compose:0.9.0")` resolves to the
+The same `implementation("dev.hivens:skinema-compose:0.10.0")` resolves to the
 Android build, with no natives to add and nothing else on this page applying:
 the engine there is Media3 on the platform's decoders, and minSdk is 29. See
 [android.md](android.md).
