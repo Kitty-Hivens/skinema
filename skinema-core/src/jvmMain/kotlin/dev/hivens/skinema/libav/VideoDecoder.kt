@@ -217,6 +217,26 @@ actual class VideoDecoder private constructor(
                 "the device opened but could not decode this stream (HwAccel.REQUIRE): ${Libav.errorText(ret)} ($ret)",
             )
         }
+        moveDecodingToSoftware(software)
+        while (heldPackets.isNotEmpty()) replayPackets.addLast(heldPackets.removeFirst())
+        return true
+    }
+
+    /**
+     * Rebuilds the session on [software] and lets the device go, keeping the
+     * demuxer and every buffer where they are.
+     *
+     * The replacement is built and opened before the old context goes, so a
+     * failure here leaves the decoder as it was rather than holding no context.
+     *
+     * Shared by the two ways decoding can end up on the CPU after a device had
+     * it. Before the first frame the caller replays the packets the refused
+     * decoder was sent, so nothing is read twice. Mid-stream there is nothing
+     * to replay: the frames already shown stay shown, and decoding carries on
+     * from wherever the demuxer stands, which costs the pictures still inside
+     * the old context and no more.
+     */
+    private fun moveDecodingToSoftware(software: MemorySegment) {
         val codecpar = lane?.codecpar ?: streamAt(fmtCtx, streamIndex).get(ADDRESS, LibavAbi.Stream.CODECPAR)
             .reinterpret(LibavAbi.CodecParameters.SIZEOF)
         val replacement = decoderContext(arena, software, codecpar)
@@ -240,8 +260,6 @@ actual class VideoDecoder private constructor(
             Libav.avBufferUnref(packetScratch)
             hwDeviceCtx = MemorySegment.NULL
         }
-        while (heldPackets.isNotEmpty()) replayPackets.addLast(heldPackets.removeFirst())
-        return true
     }
 
     actual class RgbaFrame internal constructor(
@@ -327,7 +345,18 @@ actual class VideoDecoder private constructor(
                     }
                     noteFrameEnd()
                     noteHwEngagement()
-                    return if (convert) convertCurrentFrame(target) else metadataOnlyFrame()
+                    if (!convert) return metadataOnlyFrame()
+                    // A picture the device could not hand back is skipped here
+                    // rather than raised. The caller asked for the next frame,
+                    // and the next frame is what it gets, so a consumer that
+                    // converts inline never learns that a device hiccuped. The
+                    // receive at the top of this loop releases the surface that
+                    // was refused.
+                    try {
+                        return convertCurrentFrame(target)
+                    } catch (_: LostPictureException) {
+                        continue
+                    }
                 }
                 LibavAbi.AVERROR_EAGAIN -> feedOnePacket()
                 LibavAbi.AVERROR_EOF -> {
@@ -649,15 +678,69 @@ actual class VideoDecoder private constructor(
             if (swFrame == MemorySegment.NULL) throw LibavException("av_frame_alloc(sw) returned NULL")
         }
         Libav.avFrameUnref(swFrame)
-        // A download failure is fatal by design (see HwAccel): once decoding
-        // is on the GPU there is no in-place software recovery, so it surfaces
-        // as a decode error rather than a silent fallback.
-        Libav.checkAv(Libav.avHwframeTransferData(swFrame, frame), "av_hwframe_transfer_data")
-        // Transfer copies pixels only; pts, colourspace, range and transfer
+        val transferred = Libav.avHwframeTransferData(swFrame, frame)
+        if (transferred < 0) lostPicture(transferred)
+        lostPicturesInARow = 0
+        // Transfer copies pixels only. The pts, colourspace, range and transfer
         // characteristics ride along so HDR detection and the YUV matrix
         // still read the right values off the downloaded frame.
         Libav.avFrameCopyProps(swFrame, frame)
         return swFrame
+    }
+
+    // Downloads that failed since the last one that worked. Reset by every
+    // success, because a device that hands back a frame is a device that is
+    // answering, whatever it did a moment ago.
+    private var lostPicturesInARow = 0
+
+    /**
+     * Answers a download the device refused. Never returns.
+     *
+     * This used to be a [Libav.checkAv], fatal by design: the argument was that
+     * decoding on the device has nothing to fall back to mid-stream. The first
+     * half is true and the conclusion was not. What the driver refuses is the
+     * SYNCHRONISATION of one surface, measured as
+     * `vaSyncSurface -> VA_STATUS_ERROR_OPERATION_FAILED` on an Intel Iris Xe,
+     * which means the device never finished decoding that picture. The picture
+     * is lost either way. Ending the session as well is a second loss, and it
+     * is ours rather than the driver's: every other player on the machine drops
+     * the frame and plays on.
+     *
+     * Retrying the same download is not among the options and was measured not
+     * to be: the surface's decode job has already failed, so asking the driver
+     * to synchronise it again cannot produce the picture.
+     *
+     * One loss costs a picture. Enough of them in a row is a device that has
+     * stopped answering rather than one bad surface, and the session moves to
+     * the CPU at that point, which is what a browser does with a decoder it
+     * cannot keep alive. [HwDecodeHealth] carries that verdict to the next file.
+     *
+     * [HwAccel.REQUIRE] fails instead, as it promises everywhere else: a caller
+     * who demanded the device asked to be told rather than quietly served.
+     */
+    private fun lostPicture(ret: Int): Nothing {
+        val detail = "${Libav.errorText(ret)} ($ret)"
+        if (hardware == HwAccel.REQUIRE) {
+            throw LibavException(
+                "a frame could not be downloaded from the device (HwAccel.REQUIRE): $detail",
+            )
+        }
+        lostPicturesInARow++
+        if (lostPicturesInARow < LOST_PICTURES_BEFORE_SOFTWARE) {
+            throw LostPictureException("a frame could not be downloaded from the device: $detail")
+        }
+        val lost = lostPicturesInARow
+        lostPicturesInARow = 0
+        moveDecodingToSoftware(softwareFallback ?: decoder)
+        val processDisabled = HwDecodeHealth.deviceLost()
+        throw LostPictureException(
+            "the device stopped returning frames ($lost in a row, last was $detail), so this file " +
+                if (processDisabled) {
+                    "and the rest of this process decode in software"
+                } else {
+                    "decodes in software from here"
+                },
+        )
     }
 
     private fun currentPtsNanos(src: MemorySegment): Long {
@@ -916,6 +999,19 @@ actual class VideoDecoder private constructor(
         private const val HELD_PACKET_LIMIT = 32
 
         /**
+         * Refused downloads in a row before the session gives up on the device.
+         *
+         * Three, which at an ordinary frame rate is about a tenth of a second
+         * of missing picture: enough to tell one surface the device never
+         * finished from a device that has stopped answering, and short enough
+         * that the viewer of the second case sees a stutter rather than a
+         * freeze. One would make every hiccup cost the GPU for the rest of the
+         * file, and the measured defect produces single refusals on ordinary
+         * scrubbing.
+         */
+        private const val LOST_PICTURES_BEFORE_SOFTWARE = 3
+
+        /**
          * The native vp8/vp9 decoders ignore the webm alpha side-channel
          * (BlockAdditional), silently flattening transparent video to
          * opaque. libvpx decodes those streams straight to yuva420p, so
@@ -1046,6 +1142,21 @@ actual class VideoDecoder private constructor(
          * path. REQUIRE throws instead.
          */
         private fun openHwDevice(arena: Arena, candidates: List<MemorySegment>, hardware: HwAccel): HwSetup {
+            // A process that has already watched devices stop returning frames
+            // does not ask again. Checked before the platform loop rather than
+            // inside it, because the verdict is about the machine and not about
+            // one device type. REQUIRE names this reason apart from the ordinary
+            // no-device one: a caller debugging a refusal needs to know it is
+            // being refused by a history rather than by the hardware.
+            if (!HwDecodeHealth.offersDevice) {
+                if (hardware == HwAccel.REQUIRE) {
+                    throw LibavException(
+                        "hardware decode is off for this process after ${HwDecodeHealth.lossCount} devices " +
+                            "stopped returning frames mid-stream (HwAccel.REQUIRE)",
+                    )
+                }
+                return HwSetup(LibavAbi.AV_PIX_FMT_NONE, MemorySegment.NULL, MemorySegment.NULL, candidates.first())
+            }
             for (type in preferredHwTypes()) {
                 val decoder = candidates.firstOrNull { decoderHwPixFmt(it, type) != LibavAbi.AV_PIX_FMT_NONE } ?: continue
                 val hwPixFmt = decoderHwPixFmt(decoder, type)

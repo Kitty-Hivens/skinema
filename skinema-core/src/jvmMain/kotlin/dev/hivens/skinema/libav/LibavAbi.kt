@@ -452,7 +452,25 @@ object LibavAbi {
 
     /** Was 167 on n8.1; the enum shifted under it in n9.0 (167 is now aic). */
     const val AV_CODEC_ID_VP9 = 166
+    /**
+     * FFmpeg's log levels. QUIET is what this library asks for by default
+     * (ROADMAP trap 2), because a library must not write to a consumer's
+     * stderr uninvited. The rest exist so a diagnostic run can ask for them:
+     * when a native call fails with nothing but an errno, FFmpeg's own message
+     * is the only thing that names the cause, and at QUIET it is discarded
+     * before anyone can want it. A VAAPI transfer answering `Input/output
+     * error` is the case that paid for this.
+     */
     const val AV_LOG_QUIET = -8
+    const val AV_LOG_PANIC = 0
+    const val AV_LOG_FATAL = 8
+    const val AV_LOG_ERROR = 16
+    const val AV_LOG_WARNING = 24
+    const val AV_LOG_INFO = 32
+    const val AV_LOG_VERBOSE = 40
+    const val AV_LOG_DEBUG = 48
+    const val AV_LOG_TRACE = 56
+
     const val AVERROR_EOF = -541478725
 
     /**

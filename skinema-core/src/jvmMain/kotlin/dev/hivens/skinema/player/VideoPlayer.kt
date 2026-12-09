@@ -16,6 +16,7 @@ import dev.hivens.skinema.libav.Chapter
 import dev.hivens.skinema.libav.FrameSource
 import dev.hivens.skinema.libav.FrameSources
 import dev.hivens.skinema.libav.HwAccel
+import dev.hivens.skinema.libav.LostPictureException
 import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.libav.MediaSource
 import dev.hivens.skinema.libav.NoVideoStreamException
@@ -1835,7 +1836,6 @@ actual class VideoPlayer internal constructor(
 
     /** Converts the decoder's current frame into a queue cell. */
     private fun enqueue(decoder: FrameSource, raw: VideoDecoder.RgbaFrame, forced: Boolean) {
-        lapProducedFrames = true
         // Whether the GPU took this stream is only knowable once a frame has
         // come back from it, and the open-time reading is the request. The
         // answer only ever goes from hardware to software (a hwaccel that
@@ -1854,7 +1854,24 @@ actual class VideoPlayer internal constructor(
         val cell = queue.writeCell()
         val bytes = raw.width * raw.height * 4
         if (cell.rgba.size != bytes) cell.rgba = ByteArray(bytes)
-        val converted = decoder.convertLast(cell.rgba)
+        val converted = try {
+            decoder.convertLast(cell.rgba)
+        } catch (_: LostPictureException) {
+            // The device never finished decoding this picture, so there is no
+            // picture to commit. Nothing is: the screen keeps the frame it has
+            // and the next decode takes it, which is what a dropped late frame
+            // already does here. A seek landing that loses its own frame
+            // therefore publishes nothing instead of failing the player, and
+            // the position it announced still stands.
+            //
+            // The decoder has already decided whether to carry on with the
+            // device or move the session to the CPU. Asked again here rather
+            // than left to the next frame, because this one may be the last:
+            // a file ending on a lost picture would otherwise go on reporting
+            // hardware decode that is no longer running.
+            if (hardwareActive && !decoder.hardwareActive()) hardwareActive = false
+            return
+        }
         // On a size mismatch convertLast falls back to its internal reused
         // buffer, which must never be enqueued -- the next decode would
         // overwrite it. The pre-sizing above makes this branch dead in
@@ -1863,6 +1880,12 @@ actual class VideoPlayer internal constructor(
         cell.width = converted.width
         cell.height = converted.height
         cell.ptsNanos = converted.ptsNanos
+        // Set here rather than on the way in, because what the flag answers is
+        // whether this lap has a picture to show: a lap whose frames were all
+        // lost on the way back from the device has produced nothing, and
+        // turning it costs a demuxer restart for a lap that will produce
+        // nothing again.
+        lapProducedFrames = true
         queue.commit(forced)
     }
 

@@ -390,7 +390,44 @@ object Libav {
         }
         versions = raw.mapValues { (_, v) -> "${v shr 16}.${(v shr 8) and 0xFF}.${v and 0xFF}" }
         // FFmpeg logs to stderr by default (ROADMAP trap 2); no upcall, just quiet.
-        hAvLogSetLevel.invoke(LibavAbi.AV_LOG_QUIET)
+        hAvLogSetLevel.invoke(requestedLogLevel())
+    }
+
+    /**
+     * How loud FFmpeg itself is, which is silent unless a run asks otherwise
+     * through `skinema.libav.log` or `SKINEMA_LIBAV_LOG` (quiet, error,
+     * warning, info, verbose, debug, trace).
+     *
+     * Quiet is the default and stays the default, for the reason trap 2 gives:
+     * a library writing to a consumer's stderr uninvited is not acceptable, and
+     * the alternative of wiring a log callback is not available to us. FFmpeg's
+     * callback takes a `va_list`, and the finalized `java.lang.foreign` has no
+     * way to receive one (`VaList` existed only in the incubator API), so there
+     * is no supported way to format a message inside an upcall.
+     *
+     * What that costs became concrete on issue 116: a VAAPI frame download
+     * failed with `AVERROR(EIO)` and nothing else, while FFmpeg's own log
+     * carried the `VA_STATUS` that names the cause, discarded here before it
+     * could be read. So the level is a knob rather than a constant. A value
+     * this does not recognise leaves the default standing rather than failing
+     * the load: a mistyped diagnostic switch must not stop playback.
+     */
+    private fun requestedLogLevel(): Int {
+        val asked = (System.getProperty("skinema.libav.log") ?: System.getenv("SKINEMA_LIBAV_LOG"))
+            ?.trim()?.lowercase()
+            ?: return LibavAbi.AV_LOG_QUIET
+        return when (asked) {
+            "quiet", "" -> LibavAbi.AV_LOG_QUIET
+            "panic" -> LibavAbi.AV_LOG_PANIC
+            "fatal" -> LibavAbi.AV_LOG_FATAL
+            "error" -> LibavAbi.AV_LOG_ERROR
+            "warning", "warn" -> LibavAbi.AV_LOG_WARNING
+            "info" -> LibavAbi.AV_LOG_INFO
+            "verbose" -> LibavAbi.AV_LOG_VERBOSE
+            "debug" -> LibavAbi.AV_LOG_DEBUG
+            "trace" -> LibavAbi.AV_LOG_TRACE
+            else -> LibavAbi.AV_LOG_QUIET
+        }
     }
 
     fun errorText(err: Int): String = Arena.ofConfined().use { a ->

@@ -11,16 +11,26 @@ package dev.hivens.skinema.libav
  * or, at the latest, before the first frame: a device can accept a stream
  * and its hwaccel still fail to initialise for it, and a decoder with no
  * software path of its own (FFmpeg's AV1) is then replaced by the software
- * one before anything was shown. Once a frame has come off the GPU, a
- * hardware error mid-stream (a frame that cannot be downloaded off the
- * device) ends playback as
- * [dev.hivens.skinema.player.VideoPlayer.State.Failed] like any other decode
- * error. It is not a silent switch back to software: a mid-stream software
- * re-open is a future capability. [REQUIRE] turns the fallback into a hard
- * failure, at either moment: a file that cannot decode on the GPU surfaces
- * as Failed, or, for a player's [dev.hivens.skinema.player.VideoPlayer.setSource],
- * as a refused switch. The second moment is the one that matters in
- * practice, since it is past every check the open could make.
+ * one before anything was shown.
+ *
+ * Past the first frame the fallback happens again, for a different reason and
+ * on different terms. A device can go on accepting packets and stop handing
+ * finished pictures back, and under [AUTO] a picture that cannot be downloaded
+ * off the device costs that picture alone: the screen keeps the frame it has
+ * and decoding continues (see [LostPictureException]). Three of those in a row
+ * is a device that has stopped answering, and the session moves to software in
+ * place, which [dev.hivens.skinema.player.VideoPlayer.hardwareActive] reports
+ * by going false. Three
+ * sessions losing a device in one process and no later decoder is offered one,
+ * since by then the machine has said what it can do.
+ *
+ * [REQUIRE] turns every one of those into a hard failure, at each moment: a
+ * file that cannot decode on the GPU surfaces as
+ * [dev.hivens.skinema.player.VideoPlayer.State.Failed], or, for a player's
+ * [dev.hivens.skinema.player.VideoPlayer.setSource], as a refused switch, and
+ * the first refused download fails rather than costing a frame. The moments
+ * past the open are the ones that matter in practice, since they are past
+ * every check the open could make.
  *
  * Hardware frames are downloaded to a software format and run through the
  * existing swscale chokepoint, so the RGBA8888 output contract is

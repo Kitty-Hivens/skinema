@@ -1,6 +1,7 @@
 package dev.hivens.skinema.player
 
 import dev.hivens.skinema.libav.FrameSource
+import dev.hivens.skinema.libav.LostPictureException
 import dev.hivens.skinema.libav.VideoDecoder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,7 +37,28 @@ class ScriptedFrameSource(
      * its first frame.
      */
     private val failAt: Int = -1,
+    /**
+     * Indices whose CONVERSION raises [LostPictureException] while the decode
+     * itself succeeds, which is the shape of a device that decoded a frame and
+     * could not hand it back. Distinct from [failAt] on purpose: that one is a
+     * decode that produced nothing, this one is a frame that exists and whose
+     * pixels cannot be fetched, and the player owes them different answers.
+     */
+    private val losePicturesAt: Set<Int> = emptySet(),
+    /**
+     * Whether this source claims hardware decode until its first lost picture,
+     * after which it claims software. What a real decoder does when enough
+     * downloads in a row fail, and the only way for a test to watch the player
+     * notice: a lost picture is published nowhere, so the player's own
+     * [VideoPlayer.hardwareActive] is the only thing that can report it.
+     */
+    private val hardwareUntilFirstLoss: Boolean = false,
 ) : FrameSource {
+
+    /** Conversions that raised instead of producing pixels. */
+    val lostPictures = AtomicInteger(0)
+
+    override fun hardwareActive(): Boolean = hardwareUntilFirstLoss && lostPictures.get() == 0
 
     override fun durationNanos(): Long? = declaredDurationNanos
 
@@ -79,7 +101,13 @@ class ScriptedFrameSource(
         return if (convert) fill(target, i) else VideoDecoder.RgbaFrame(width, height, i * periodNanos, NO_PIXELS)
     }
 
-    override fun convertLast(target: ByteArray?): VideoDecoder.RgbaFrame = fill(target, lastIndex)
+    override fun convertLast(target: ByteArray?): VideoDecoder.RgbaFrame {
+        if (lastIndex in losePicturesAt) {
+            lostPictures.incrementAndGet()
+            throw LostPictureException("scripted lost picture at frame $lastIndex")
+        }
+        return fill(target, lastIndex)
+    }
 
     /** Seeks asked for; a lap that turns without producing anything shows up here. */
     val seekCount = AtomicInteger(0)
