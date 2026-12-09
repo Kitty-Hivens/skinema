@@ -26,7 +26,7 @@ permissions:
   contents: write
 
 env:
-  FFMPEG_VERSION: "9.0.1"
+  FFMPEG_VERSION: "9.1"
 
 # Serialised on purpose, and across every ref rather than per ref. Two runs
 # clobber each other's release assets, which is how a release ends up carrying

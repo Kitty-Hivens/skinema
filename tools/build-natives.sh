@@ -9,7 +9,7 @@
 #   tools/build-natives.sh [prefix]
 #
 # Env:
-#   FFMPEG_VERSION  release to build (default 9.0.1; must stay in the n9.0 pin)
+#   FFMPEG_VERSION  release to build (default 9.1; must stay in the n9.1 pin)
 #   STATIC_DEPS=1   shipping mode: libvpx + dav1d from source statically
 #                   linked into ffmpeg
 #   ZLIB_VERSION    zlib release for STATIC_DEPS (default 1.3.1)
@@ -30,7 +30,7 @@
 #   JOBS            parallel make (default nproc)
 set -euo pipefail
 
-FFMPEG_VERSION="${FFMPEG_VERSION:-9.0.1}"
+FFMPEG_VERSION="${FFMPEG_VERSION:-9.1}"
 VPX_VERSION="${VPX_VERSION:-v1.15.2}"
 DAV1D_VERSION="${DAV1D_VERSION:-1.5.1}"
 # A COMMIT, not the "stable" branch it used to name. x264 publishes no
@@ -237,8 +237,8 @@ sha_for() { # dest-file -> accepted sha256 values, empty when unpinnable
         libass.tar.xz)       echo 78f1179b838d025e9c26e8fef33f8092f65611444ffa1bfc0cfac6a33511a05a ;;
         libdrm.tar.xz)       echo a2b98567a149a74b0f50e91e825f9c0315d86e7be9b74394dae8b298caadb79e ;;
         libva.tar.gz)        echo 467c418c2640a178c6baad5be2e00d569842123763b80507721ab87eb7af8735 ;;
-        ffmpeg.tar)          echo cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635 \
-                                  195d54bebe1a27f84d77f4b989d193466f305b355da92292766a69f16880b18a ;;
+        ffmpeg.tar)          echo 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 \
+                                  0ac7c9b9806b58eda00a528dcba316a2f33d291d949438900efa811d04b051bd ;;
         # "-" is the deliberate opt-out, spelled so it cannot be reached by
         # accident. Falling through to it silently would mean a new dependency,
         # or a typo in a dest name, quietly downloads unverified.
@@ -618,7 +618,7 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
     # into FFmpeg like x264/x265, but NOT GPL: it rides the decode tier as
     # well as full, the argument enc-vaapi already makes.
     #
-    # 4.x is the line FFmpeg 9.0.1's wrapper was written against -- configure
+    # 4.x is the line FFmpeg 9.1's wrapper was written against -- configure
     # asks only for SvtAv1Enc >= 0.9.0, but libsvtav1.c carries explicit
     # SVT_AV1_CHECK_VERSION(4, 0, 0) branches, so the minimum in configure is
     # not the version to read this from.

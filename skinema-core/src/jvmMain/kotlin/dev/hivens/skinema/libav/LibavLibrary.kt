@@ -119,7 +119,7 @@ private fun mappedFileName(line: String): String? {
 
 /**
  * The libav* shared libraries skinema binds, with the soname major each one
- * carries in the pinned FFmpeg release line (n9.0 -- see ROADMAP.md).
+ * carries in the pinned FFmpeg release line (n9.1 -- see ROADMAP.md).
  *
  * Lookups must always request the exact soname, never the bare library name:
  * FFmpeg majors routinely coexist in one system (Arch ships a 4.4 compat

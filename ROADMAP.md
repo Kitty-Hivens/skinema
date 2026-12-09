@@ -86,11 +86,20 @@ this.
 
 ## 4. FFmpeg pin
 
-Pinned line: **FFmpeg n9.0.x, LGPL, shared** (pinned 2026-08; n8.1.x before it).
+Pinned line: **FFmpeg n9.1.x, LGPL, shared** (pinned 2026-12; n9.0.x from 2026-08, n8.1.x before that).
 The n8.1 -> n9.0 move changed no struct offset the bindings read -- only the
 six sonames and `AV_CODEC_ID_VP9`, both re-captured with the oracle.
 
-| Library    | soname major (n9.0) |
+The n9.0 -> n9.1 move inside the major changed less still, and that is measured
+rather than assumed: the oracle run against 9.1 headers matches on all six
+sonames, on every struct offset, and on every ABI constant including
+`AV_CODEC_ID_VP9`. Two struct SIZES grew eight bytes each, `AVFormatContext`
+480 -> 488 and `AVCodecContext` 864 -> 872, which is a field appended at the
+end. Both are transcribed; they are reinterpret lengths rather than
+allocations, and nothing reads the bytes that grew, so a consumer whose system
+library is still on 9.0 is unaffected.
+
+| Library    | soname major (n9.1) |
 |------------|---------------------|
 | avutil     | 61                  |
 | swresample | 7                   |
@@ -1062,7 +1071,7 @@ README once the library is usable.
   dav1d and x264 down mid-matrix -- so the second source is GitHub's mirror,
   both hosts GENERATE an archive, and the two differ in bytes and root name
   while extracting to the same 1292 files. Both digests are recorded and the
-  directory is normalised after unpacking. FFmpeg 9.0.1's wrapper carries
+  directory is normalised after unpacking. FFmpeg 9.1's wrapper carries
   explicit `SVT_AV1_CHECK_VERSION(4, 0, 0)` branches, so 4.x is the line it was
   written against; configure's `>= 0.9.0` is not the version to read that from.
 
@@ -1184,7 +1193,7 @@ README once the library is usable.
 - **M20 -- closed captions, and the path that is not a stream (2026-08-29).**
   Issue #11 tracked three formats and they turned out to be three different
   answers. DVB shipped with the subtitle work and the issue had simply gone
-  stale on it. TTML is not reachable: FFmpeg 9.0.1 has a TTML encoder and
+  stale on it. TTML is not reachable: FFmpeg 9.1 has a TTML encoder and
   muxer and NO decoder, so reading one would mean an XML parser and a text
   layout of our own rather than a whitelist entry -- a subsystem, for a format
   the consumer's inputs do not contain. CEA-608/708 is the one that was worth
@@ -2201,7 +2210,7 @@ outside this file.
 | Compose   | 1.12.0          | matches the primary consumer           |
 | Skiko     | 0.150.1         | what Compose 1.12.0 ships; compileOnly |
 | Gradle    | 9.7.1 (wrapper) |                                        |
-| FFmpeg    | n9.0.x          | sonames in section 4                   |
+| FFmpeg    | n9.1.x          | sonames in section 4                   |
 
 Compose and Skiko are ONE pin in two lines, and a bot that reads the catalog
 cannot know it. Skiko is `compileOnly` here on purpose (section 10's

@@ -8,14 +8,14 @@ the native runtime for every platform you ship:
 
 ```kotlin
 implementation("dev.hivens:skinema-compose:0.9.0")   // brings -core and -skiko
-runtimeOnly("dev.hivens:skinema-natives:9.0.1-1:decode-linux-x64")
-runtimeOnly("dev.hivens:skinema-natives:9.0.1-1:decode-linux-arm64")
-runtimeOnly("dev.hivens:skinema-natives:9.0.1-1:decode-linux-musl-x64")
-runtimeOnly("dev.hivens:skinema-natives:9.0.1-1:decode-linux-musl-arm64")
-runtimeOnly("dev.hivens:skinema-natives:9.0.1-1:decode-windows-x64")
-runtimeOnly("dev.hivens:skinema-natives:9.0.1-1:decode-windows-arm64")
-runtimeOnly("dev.hivens:skinema-natives:9.0.1-1:decode-macos-arm64")
-runtimeOnly("dev.hivens:skinema-natives:9.0.1-1:decode-macos-x64")
+runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-x64")
+runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-arm64")
+runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-musl-x64")
+runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-musl-arm64")
+runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-windows-x64")
+runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-windows-arm64")
+runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-macos-arm64")
+runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-macos-x64")
 ```
 
 The two versions move independently, so take the pair the release notes name.
@@ -23,7 +23,7 @@ The two versions move independently, so take the pair the release notes name.
 plus a repack revision, because the bundles change far less often than the
 library does. It is not expected to match the library version, and the
 soname the loader asks for is what ties a library release to a bundle: 0.9.0
-is the n9.0 line, and an FFmpeg 8 bundle will not resolve against it.
+is the n9.1 line, and an FFmpeg 8 bundle will not resolve against it.
 
 0.9.0 compiles against Skiko 0.150.2, the copy Compose Multiplatform 1.12.2
 ships. Skiko is `compileOnly`, so what runs is your Compose's own copy, which
@@ -109,7 +109,7 @@ consuming app).
 If you would rather use a system FFmpeg than the bundle, point
 `SKINEMA_LIBAV_DIR` at a directory collecting the libraries (a `symlinkJoin`
 of `ffmpeg` + `libass`). The soname is pinned, so the package must
-match the pinned major -- with the n9.0 pin that is `ffmpeg_9`
+match the pinned major -- with the n9.1 pin that is `ffmpeg_9`
 (`libavcodec.so.63`); `ffmpeg_8` ships `.so.62` and will not resolve.
 
 ## The native-access flag

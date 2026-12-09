@@ -1,7 +1,7 @@
 package dev.hivens.skinema.libav
 
 /**
- * Struct offsets and ABI constants for the pinned FFmpeg major line (n9.0,
+ * Struct offsets and ABI constants for the pinned FFmpeg major line (n9.1,
  * ROADMAP.md section 4), captured by tools/layout-oracle.c compiled against
  * that line's headers. Do not edit by hand -- re-run the oracle on a major
  * bump and transcribe its output.
@@ -10,6 +10,11 @@ package dev.hivens.skinema.libav
  * re-captured against the 9.0 headers and matched. The one constant that
  * moved was AV_CODEC_ID_VP9 -- which is exactly why the ids are transcribed
  * rather than assumed stable.
+ *
+ * The 9.0 -> 9.1 move inside the major was re-captured the same way and moved
+ * nothing either: every offset and every constant matched, AV_CODEC_ID_VP9
+ * included. Two STRUCT SIZES grew by eight bytes each, which is what
+ * appending a field does and which the SIZEOF notes below answer.
  *
  * Offsets are stable within a soname major; [Libav] verifies the loaded
  * majors before anything here is dereferenced.
@@ -40,7 +45,15 @@ object LibavAbi {
         /** int64 in AV_TIME_BASE units (microseconds). */
         const val DURATION = 104L
         const val METADATA = 192L
-        const val SIZEOF = 480L
+
+        /**
+         * 9.1's own, transcribed like everything else here. 9.0 reports 480:
+         * the struct gained a field at the end, which moved no offset above.
+         * Only ever a reinterpret length, never an allocation of a struct
+         * libav writes into, and nothing reads the last eight bytes, so a
+         * consumer whose system library is still on 9.0 is unaffected.
+         */
+        const val SIZEOF = 488L
     }
 
     /** AVOutputFormat: only its AVFMT_* flags are read (header/IO gating). */
@@ -209,7 +222,9 @@ object LibavAbi {
 
         const val SUBTITLE_HEADER_SIZE = 748L
         const val SUBTITLE_HEADER = 752L
-        const val SIZEOF = 864L
+
+        /** 9.1's own; 9.0 reports 864, for the reason FormatContext.SIZEOF gives. */
+        const val SIZEOF = 872L
     }
 
     /** AVCodecHWConfig, walked by avcodec_get_hw_config to find a usable hwaccel. */
