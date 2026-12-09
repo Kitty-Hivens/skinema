@@ -1,5 +1,6 @@
 package dev.hivens.skinema.android
 
+import dev.hivens.skinema.Debug
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.media.Image
@@ -253,10 +254,10 @@ internal class CodecFrameSource private constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        runCatching { releaseHeld() }
-        runCatching { codec.stop() }
-        runCatching { codec.release() }
-        runCatching { extractor.release() }
+        runCatching { releaseHeld() }.onFailure { Debug.trace("releasing the held frame", it) }
+        runCatching { codec.stop() }.onFailure { Debug.trace("stopping the video codec", it) }
+        runCatching { codec.release() }.onFailure { Debug.trace("releasing the video codec", it) }
+        runCatching { extractor.release() }.onFailure { Debug.trace("releasing the extractor", it) }
         input.close()
     }
 
@@ -306,8 +307,12 @@ internal class CodecFrameSource private constructor(
                     extractor.subtitleTracks(),
                 )
             } catch (t: Throwable) {
-                codec?.let { runCatching { it.release() } }
+                codec?.let { c ->
+                    runCatching { c.release() }
+                        .onFailure { Debug.trace("releasing the video codec after a refused open", it) }
+                }
                 runCatching { extractor.release() }
+                    .onFailure { Debug.trace("releasing the extractor after a refused open", it) }
                 input.close()
                 throw t
             }

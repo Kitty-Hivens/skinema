@@ -1,5 +1,6 @@
 package dev.hivens.skinema.libav
 
+import dev.hivens.skinema.Debug
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -195,9 +196,9 @@ actual class AudioDecoder private constructor(
 
     actual override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        runCatching { codec.stop() }
-        runCatching { codec.release() }
-        runCatching { extractor.release() }
+        runCatching { codec.stop() }.onFailure { Debug.trace("stopping the audio codec", it) }
+        runCatching { codec.release() }.onFailure { Debug.trace("releasing the audio codec", it) }
+        runCatching { extractor.release() }.onFailure { Debug.trace("releasing the extractor", it) }
         input.close()
     }
 
@@ -253,6 +254,7 @@ actual class AudioDecoder private constructor(
                 }
                 if (chosen < 0) {
                     runCatching { extractor.release() }
+                        .onFailure { Debug.trace("releasing the extractor of a file with no audio", it) }
                     input.close()
                     return null
                 }
@@ -268,6 +270,7 @@ actual class AudioDecoder private constructor(
                     ContainerInfo.read(input)
                 } catch (t: Throwable) {
                     runCatching { codec.release() }
+                        .onFailure { Debug.trace("releasing the audio codec after a metadata refusal", it) }
                     throw t
                 }
                 return AudioDecoder(
@@ -277,6 +280,7 @@ actual class AudioDecoder private constructor(
                 )
             } catch (t: Throwable) {
                 runCatching { extractor.release() }
+                    .onFailure { Debug.trace("releasing the extractor after a refused open", it) }
                 input.close()
                 throw t
             }
