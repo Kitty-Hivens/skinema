@@ -535,7 +535,7 @@ internal class PcmSinkAudioSink(
         released = true
         chunks.clear()
         controls.put(Control.Close)
-        runCatching { sink.close() }
+        runCatching { sink.close() }.onFailure { Debug.trace("closing the sink on release", it) }
         writer.join(1_000)
         watchdog.interrupt()
     }
@@ -552,7 +552,7 @@ internal class PcmSinkAudioSink(
             if (since == 0L || System.nanoTime() - since < WRITE_STALL_NANOS) continue
             val stalled = IllegalStateException("the sink took no sound for ${WRITE_STALL_NANOS / 1_000_000_000} s")
             if (failure == null) failure = stalled
-            runCatching { sink.close() }
+            runCatching { sink.close() }.onFailure { Debug.trace("closing a stalled sink", it) }
             listener?.onAudioSinkError(stalled)
             writeStartedAt = 0L
         }

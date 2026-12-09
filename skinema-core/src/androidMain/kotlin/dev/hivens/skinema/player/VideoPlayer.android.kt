@@ -943,6 +943,7 @@ actual class VideoPlayer actual constructor(
         } finally {
             probeHandler.post {
                 runCatching { probePlayer?.release() }
+                    .onFailure { Debug.trace("releasing the probe player", it) }
                 probeThread.quitSafely()
             }
         }
@@ -1839,7 +1840,7 @@ actual class VideoPlayer actual constructor(
     private fun fail(cause: Throwable) {
         publishState(State.Failed(cause))
         handler.post {
-            runCatching { player?.release() }
+            runCatching { player?.release() }.onFailure { Debug.trace("releasing a failed player", it) }
             player = null
             closeClip()
             resolved?.close()
@@ -1857,10 +1858,10 @@ actual class VideoPlayer actual constructor(
         streams.values.forEach { it.interrupt() }
         released.forEach { it.interrupt() }
         handler.post {
-            runCatching { player?.release() }
+            runCatching { player?.release() }.onFailure { Debug.trace("releasing the player on teardown", it) }
             player = null
             closeClip()
-            runCatching { bridge?.close() }
+            runCatching { bridge?.close() }.onFailure { Debug.trace("closing the frame bridge", it) }
             bridge = null
             synchronized(mailbox) {
                 latest?.close()

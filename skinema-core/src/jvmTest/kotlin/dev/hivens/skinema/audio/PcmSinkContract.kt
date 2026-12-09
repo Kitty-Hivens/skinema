@@ -284,9 +284,14 @@ abstract class PcmSinkContract {
         val entered = CountDownLatch(1)
         val writer = Thread({
             entered.countDown()
-            runCatching {
+            // This write is meant to park and then lose: the sink is stopped,
+            // and the teardown below closes it under this thread. Whatever it
+            // raises on the way out is the point of the test, not a problem
+            // with it.
+            try {
                 val huge = frames(sampleRate * 10)
                 sink.write(huge, 0, huge.size)
+            } catch (_: Throwable) {
             }
         }, "contract-volume-writer")
         writer.isDaemon = true

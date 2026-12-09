@@ -367,7 +367,7 @@ internal class SubtitlePipeline(
             // was fifteen seconds out, the old line simply never went away.
             // The open below is the slow part (demux probe, libass, fonts),
             // which is why this comes before it and not after.
-            runCatching { publishPatches(emptyList()) }
+            runCatching { publishPatches(emptyList()) }.onFailure { Debug.trace("subtitle clear before the open", it) }
             open()
             pump()
         } catch (t: Throwable) {

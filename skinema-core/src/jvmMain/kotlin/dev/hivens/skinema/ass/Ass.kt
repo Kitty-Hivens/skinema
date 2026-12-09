@@ -60,17 +60,19 @@ object Ass {
             // a stray system copy must NOT be pulled in) -- Windows only.
             if (Os.current() == Os.WINDOWS) {
                 runCatching { lookup("freetype", 6) }
+                    .onFailure { Debug.trace("preloading freetype for libass", it) }
                 // libtool and meson name it libharfbuzz-0.dll; cmake -- the
                 // windows-arm64 build, which omits the subset DLL meson cannot
                 // link there -- drops the soname suffix, so fall back to the
                 // bare name. The preload must match what libass imports, or the
                 // bundle's harfbuzz is not in memory when libass resolves it.
                 runCatching { lookup("harfbuzz", 0) }.recoverCatching { lookupFile("libharfbuzz.dll") }
+                    .onFailure { Debug.trace("preloading harfbuzz for libass", it) }
             }
             // libass links fribidi (shared in the bundle: it is LGPL and
             // must not be folded into the libass binary); preload it so
             // the bundled copy resolves the dependency by soname.
-            runCatching { lookup("fribidi", 0) }
+            runCatching { lookup("fribidi", 0) }.onFailure { Debug.trace("preloading fribidi for libass", it) }
         }
 
         private val ass = lookup("ass", 9)

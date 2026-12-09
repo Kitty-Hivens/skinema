@@ -436,7 +436,7 @@ internal class SharedDemux private constructor(
             interrupted = true
             changed.signalAll()
         }
-        runCatching { source.close() }
+        runCatching { source.close() }.onFailure { Debug.trace("breaking a read out of the shared demuxer", it) }
     }
 
     /**

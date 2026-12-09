@@ -215,7 +215,15 @@ kotlin {
     if (androidTarget) {
         extensions.configure<KotlinMultiplatformAndroidLibraryTarget>("android") {
             namespace = "dev.hivens.skinema"
-            compileSdk = 37
+            // 37.2 rather than 37, because Compose 1.13.0's Android artifacts
+            // require 37.1 or later and a bare compileSdk = 37 reads as 37.0,
+            // which the aar metadata check refuses. A minor API level is only
+            // reachable through this block in AGP 9.
+            compileSdk {
+                version = release(37) {
+                    minorApiLevel = 2
+                }
+            }
             // ImageReader with usage flags, Bitmap.wrapHardwareBuffer and the
             // platform Opus encoder all arrive at 29, and nothing needs more.
             minSdk = 29
