@@ -70,7 +70,18 @@ jobs:
           # musl image, and putting the whole job in a container breaks the
           # JavaScript actions, whose node is glibc-linked. Only the build and
           # its acceptance run go in; checkout and setup stay on the host.
-          declare -A OS=( [linux-x64]=ubuntu-latest [linux-arm64]=ubuntu-24.04-arm [linux-musl-x64]=ubuntu-latest [linux-musl-arm64]=ubuntu-24.04-arm [windows-x64]=windows-latest [windows-arm64]=windows-11-arm [macos-arm64]=macos-15 [macos-x64]=macos-15 )
+          #
+          # linux-x64 names its image rather than taking ubuntu-latest, the way
+          # linux-arm64 already does. The glibc floor is whatever symbol
+          # versions the toolchain emits, so it rides the builder image: when
+          # ubuntu-latest rotated to 26.04 the bundle began asking for GLIBC_2.43
+          # against a README promising 2.38, and that promise is the whole point
+          # of shipping a bundle at all, since the people who need one are the
+          # people whose distribution is old. The floors in
+          # tools/bundle-floors.txt were measured on 24.04; moving this label is
+          # a decision about who can run the bundles, so it changes the README
+          # and those floors in the same commit or not at all.
+          declare -A OS=( [linux-x64]=ubuntu-24.04 [linux-arm64]=ubuntu-24.04-arm [linux-musl-x64]=ubuntu-latest [linux-musl-arm64]=ubuntu-24.04-arm [windows-x64]=windows-latest [windows-arm64]=windows-11-arm [macos-arm64]=macos-15 [macos-x64]=macos-15 )
           declare -A CROSS=( [macos-x64]=mac-x64 )
           declare -A LIBC=( [linux-musl-x64]=musl [linux-musl-arm64]=musl )
           items=()
