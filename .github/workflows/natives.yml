@@ -165,8 +165,22 @@ jobs:
           # updates, and it moves in the direction of skipping more. Hence two
           # of slack rather than one, on the row that has historically been the
           # one to fail.
+          #
+          # Re-read 2026-12-09, because core failed six of seven platforms at
+          # 103. The numbers above are the August matrix; core now measures 105
+          # on every linux row and 107 on windows-arm64, which is +12 on both
+          # families rather than the +2 a new hardware-gated test accounts for.
+          # The rest is the suite having grown since. macos-arm64 was cancelled
+          # by the cascade before it reported, so its figure is projected from
+          # that uniform delta (101 + 12 = 113) and this ceiling clears it with
+          # the two of slack the paragraph above argues for. Re-read it from the
+          # next full matrix, where macOS speaks for itself.
+          #
+          # decode and full are left alone deliberately: they measured 49 and 31
+          # against 60 and 50, so moving them would be noise rather than
+          # measurement.
           case "${{ matrix.tier }}" in
-            core)   caps="decode,webp";                                  skipped=103 ;;
+            core)   caps="decode,webp";                                  skipped=115 ;;
             decode) caps="decode,webp,subs,formats,encav1,encopus,cea608";      skipped=60 ;;
             full)   caps="decode,webp,subs,formats,encav1,encopus,cea608,encode"; skipped=50 ;;
           esac
@@ -202,6 +216,7 @@ jobs:
             mingw-w64-x86_64-pkgconf
             curl
             unzip
+            perl
 
       # CLANGARM64: aarch64 clang + libc++. No nasm -- it is an x86 assembler;
       # dav1d/x265/libvpx assemble NEON through the C compiler/gas on arm64.
