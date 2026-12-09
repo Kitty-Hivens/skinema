@@ -112,7 +112,11 @@ class LibavLibraryTest {
         val platforms = Regex("\"((?:linux|macos|windows)(?:-musl)?-(?:x64|arm64))\"")
             .findAll(build).map { it.groupValues[1] }.toSet()
 
-        assertEquals(8, platforms.size, "expected 8 published platform tags, got $platforms")
+        // The one number here that is not read off the build file, and it is
+        // here so a regex that silently over-matches is caught rather than
+        // believed. It moves when a platform does: seven since macos-x64 left
+        // in 2026-12, an Intel mac having become a machine with no bundle.
+        assertEquals(7, platforms.size, "expected 7 published platform tags, got $platforms")
         assertTrue(nativesPlatform() in platforms, "unknown platform tag ${nativesPlatform()} (published: $platforms)")
     }
 
