@@ -121,7 +121,13 @@ object Libav {
                 "libunwind.dll", "libc++.dll",
             )
             for (rt in runtimes) {
-                runCatching { SymbolLookup.libraryLookup(resolveLibraryPath(rt), Arena.global()) }
+                // A name this bundle does not carry simply falls through, which is
+                // the ordinary case for most of the list: the swallow carries no
+                // information, so it is not traced either.
+                try {
+                    SymbolLookup.libraryLookup(resolveLibraryPath(rt), Arena.global())
+                } catch (_: Throwable) {
+                }
             }
         }
         preferHostVaapi()
@@ -154,7 +160,13 @@ object Libav {
     private fun preferHostVaapi() {
         if (Os.current() != Os.LINUX) return
         for (name in listOf("libva.so.2", "libva-drm.so.2")) {
-            runCatching { SymbolLookup.libraryLookup(name, Arena.global()) }
+            // Not traced, for the reason the paragraph above gives: a machine
+            // without host libva is the common case, and printing it would bury
+            // the diagnostics that mean something.
+            try {
+                SymbolLookup.libraryLookup(name, Arena.global())
+            } catch (_: Throwable) {
+            }
         }
     }
 

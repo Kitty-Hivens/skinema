@@ -1,5 +1,6 @@
 package dev.hivens.skinema.libav
 
+import dev.hivens.skinema.Debug
 import dev.hivens.skinema.android.CodecFrameSource
 import dev.hivens.skinema.android.ImageFrameSource
 import dev.hivens.skinema.android.ImageFrames
@@ -49,7 +50,7 @@ actual class VideoDecoder private constructor(
     actual override fun captionBytes(): ByteArray? = source.captionBytes()
 
     actual override fun close() {
-        runCatching { source.close() }
+        runCatching { source.close() }.onFailure { Debug.trace("closing the frame source", it) }
         input?.close()
     }
 

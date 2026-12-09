@@ -39,7 +39,11 @@ kotlin {
     if (androidTarget) {
         extensions.configure<KotlinMultiplatformAndroidLibraryTarget>("android") {
             namespace = "dev.hivens.skinema.compose"
-            compileSdk = 37
+            compileSdk {
+                version = release(37) {
+                    minorApiLevel = 2
+                }
+            }
             minSdk = 29
             compilerOptions {
                 jvmTarget.set(JvmTarget.JVM_17)

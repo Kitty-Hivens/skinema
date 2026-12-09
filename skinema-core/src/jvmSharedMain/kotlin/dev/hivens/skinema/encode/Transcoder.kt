@@ -326,6 +326,7 @@ class Transcoder private constructor(
                     resolved.openSound(null)
                 } catch (t: Throwable) {
                     runCatching { video.close() }
+                        .onFailure { Debug.trace("video close after the audio open refused", it) }
                     resolved.release()
                     throw t
                 }
@@ -335,6 +336,7 @@ class Transcoder private constructor(
             resolved.settle()
             if (config.audioCodec != null && audio == null) {
                 runCatching { video.close() }
+                    .onFailure { Debug.trace("video close for a source with no audio stream", it) }
                 resolved.release()
                 throw LibavException("'${resolved.label}' has no audio stream to encode as '${config.audioCodec}'")
             }

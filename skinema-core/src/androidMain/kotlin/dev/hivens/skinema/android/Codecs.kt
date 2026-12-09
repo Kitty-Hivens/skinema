@@ -57,6 +57,7 @@ internal fun openDecoder(
         } catch (e: Exception) {
             Debug.trace("configuring decoder ${info.name} for $mime", e)
             runCatching { codec.release() }
+                .onFailure { Debug.trace("releasing a decoder that would not configure", it) }
         }
     }
     val policy = if (hardware == HwAccel.REQUIRE) " (HwAccel.REQUIRE)" else if (hardware == HwAccel.OFF) " (HwAccel.OFF)" else ""

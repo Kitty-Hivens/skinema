@@ -209,6 +209,7 @@ internal class ContainerInfo(val tags: Map<String, String>, val coverArt: ByteAr
                 ContainerInfo(emptyMap(), null, chapters)
             } finally {
                 runCatching { retriever.release() }
+                    .onFailure { Debug.trace("releasing the metadata retriever", it) }
             }
         }
     }

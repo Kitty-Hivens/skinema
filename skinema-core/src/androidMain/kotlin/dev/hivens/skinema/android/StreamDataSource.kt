@@ -2,6 +2,7 @@
 
 package dev.hivens.skinema.android
 
+import dev.hivens.skinema.Debug
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -64,7 +65,7 @@ internal class StreamDataSource(private val readers: () -> MediaSource) : BaseDa
         val r = reader ?: return
         reader = null
         uri = null
-        runCatching { r.close() }
+        runCatching { r.close() }.onFailure { Debug.trace("closing a stream reader", it) }
         if (opened) {
             opened = false
             transferEnded()

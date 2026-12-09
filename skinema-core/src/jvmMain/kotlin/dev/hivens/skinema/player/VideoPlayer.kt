@@ -1,5 +1,6 @@
 package dev.hivens.skinema.player
 
+import dev.hivens.skinema.Debug
 import dev.hivens.skinema.ass.Ass
 import dev.hivens.skinema.audio.AudioPipeline
 import dev.hivens.skinema.audio.ChannelPreference
@@ -1155,7 +1156,9 @@ actual class VideoPlayer internal constructor(
         // stream's read is broken out of it, not waited for.
         closeInputs()
         runCatching { audioPipeline?.awaitExit(deadlineNanos) }
+            .onFailure { Debug.trace("waiting for the audio side to exit", it) }
         runCatching { subtitlePipeline?.awaitExit(deadlineNanos) }
+            .onFailure { Debug.trace("waiting for the subtitle side to exit", it) }
     }
 
     /**
@@ -1280,6 +1283,7 @@ actual class VideoPlayer internal constructor(
         // the caller was told none of it.
         if (closing) {
             runCatching { decoder.close() }
+                .onFailure { Debug.trace("closing a decoder the player was closed during", it) }
             tearDownSides()
             publishState(State.Closed)
             return
@@ -1327,9 +1331,11 @@ actual class VideoPlayer internal constructor(
             subtitlePipeline?.announceClose()
             closeInputs()
             joinWithin(pacer, deadline)
-            runCatching { current.close() }
+            runCatching { current.close() }.onFailure { Debug.trace("decoder close on teardown", it) }
             runCatching { audioPipeline?.awaitExit(deadline) }
+                .onFailure { Debug.trace("waiting for the audio side to exit on teardown", it) }
             runCatching { subtitlePipeline?.awaitExit(deadline) }
+                .onFailure { Debug.trace("waiting for the subtitle side to exit on teardown", it) }
             // Published after the teardown rather than before it. A consumer
             // polls this and reads Closed as leave to release what it lent
             // the player -- its own sink above all -- while the audio thread
@@ -1402,6 +1408,7 @@ actual class VideoPlayer internal constructor(
             next.nextFrame(convert = false)
         } catch (t: Throwable) {
             runCatching { next.close() }
+                .onFailure { Debug.trace("closing a source that refused its first frame", it) }
             opened.release()
             sourceFailure = t
             noteChange()
@@ -1414,9 +1421,10 @@ actual class VideoPlayer internal constructor(
         publishState(State.Opening)
         val sound = audioPipeline?.takeIf { it.alive }?.setSource(opened)
         runCatching { sound?.get(SOURCE_SWITCH_BUDGET_MS, TimeUnit.MILLISECONDS) }
+            .onFailure { Debug.trace("waiting for the sound to change files", it) }
         opened.settle()
         picturesParked = false
-        runCatching { old.close() }
+        runCatching { old.close() }.onFailure { Debug.trace("closing the file being switched away from", it) }
         resetForNewSource(wanted, opened)
         publishFileMetadata(next)
         landFirstFrame(next, first, resumePlaying)
@@ -1436,6 +1444,7 @@ actual class VideoPlayer internal constructor(
         publishState(State.Opening)
         val sound = audioPipeline?.takeIf { it.alive }?.setSource(opened)
         runCatching { sound?.get(SOURCE_SWITCH_BUDGET_MS, TimeUnit.MILLISECONDS) }
+            .onFailure { Debug.trace("waiting for the sound to change files", it) }
         opened.settle()
         resetForNewSource(wanted, opened)
         durationNanos = audioPipeline?.durationNanos

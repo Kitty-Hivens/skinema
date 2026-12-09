@@ -113,10 +113,10 @@ actual class MediaWriter private constructor(
         if (!finished) runCatching { finish() }.onFailure { Debug.trace("finish on close", it) }
         closed = true
         for (encoder in listOfNotNull(video, audio)) {
-            runCatching { encoder.codec.stop() }
-            runCatching { encoder.codec.release() }
+            runCatching { encoder.codec.stop() }.onFailure { Debug.trace("stopping an encoder", it) }
+            runCatching { encoder.codec.release() }.onFailure { Debug.trace("releasing an encoder", it) }
         }
-        runCatching { sink.release() }
+        runCatching { sink.release() }.onFailure { Debug.trace("releasing the sink", it) }
     }
 
     /** One encoder and the track its output became. */
@@ -237,10 +237,13 @@ actual class MediaWriter private constructor(
         }
 
         override fun release() {
-            runCatching { muxer.release() }
+            runCatching { muxer.release() }.onFailure { Debug.trace("releasing the muxer", it) }
             // Never started, it wrote no file worth keeping: a refusal leaves
             // nothing behind.
-            if (!started) runCatching { Files.deleteIfExists(path) }
+            if (!started) {
+                runCatching { Files.deleteIfExists(path) }
+                    .onFailure { Debug.trace("deleting the file of a muxer that never started", it) }
+            }
         }
     }
 
@@ -283,7 +286,7 @@ actual class MediaWriter private constructor(
         }
 
         override fun release() {
-            runCatching { file.close() }
+            runCatching { file.close() }.onFailure { Debug.trace("closing the raw stream file", it) }
         }
     }
 
@@ -314,7 +317,7 @@ actual class MediaWriter private constructor(
         }
 
         override fun release() {
-            runCatching { file.close() }
+            runCatching { file.close() }.onFailure { Debug.trace("closing the wav file", it) }
         }
 
         private fun header(data: Long): ByteArray = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -421,9 +424,16 @@ actual class MediaWriter private constructor(
                 created = true
                 return MediaWriter(sink, videoEncoder, audioEncoder, video, audio, pcmOnly = false)
             } catch (t: Throwable) {
-                for (codec in codecs) runCatching { codec.release() }
+                for (codec in codecs) {
+                    runCatching { codec.release() }
+                        .onFailure { Debug.trace("releasing a codec after a refused open", it) }
+                }
                 runCatching { sink?.release() }
-                if (created) runCatching { Files.deleteIfExists(path) }
+                    .onFailure { Debug.trace("releasing the sink after a refused open", it) }
+                if (created) {
+                    runCatching { Files.deleteIfExists(path) }
+                        .onFailure { Debug.trace("deleting the output of a refused open", it) }
+                }
                 throw t
             }
         }

@@ -1,5 +1,6 @@
 package dev.hivens.skinema.android
 
+import dev.hivens.skinema.Debug
 import dev.hivens.skinema.libav.MediaSource
 import java.io.IOException
 
@@ -41,7 +42,7 @@ internal class ForwardTape(private val source: MediaSource, private val capBytes
     override fun close() {
         if (closed) return
         closed = true
-        runCatching { source.close() }
+        runCatching { source.close() }.onFailure { Debug.trace("closing the taped stream", it) }
     }
 
     private inner class Reader : MediaSource {

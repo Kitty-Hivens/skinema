@@ -432,12 +432,12 @@ internal class AudioPipeline(
         val opened = try {
             input.openSound(initialTrack)
         } catch (_: Throwable) {
-            runCatching { sink.close() }
+            runCatching { sink.close() }.onFailure { Debug.trace("audio sink close after the open refused", it) }
             finish()
             return
         }
         if (opened == null) {
-            runCatching { sink.close() }
+            runCatching { sink.close() }.onFailure { Debug.trace("audio sink close for a file with no sound", it) }
             finish()
             return
         }
@@ -458,8 +458,8 @@ internal class AudioPipeline(
             // The hostage guarantee comes first: a throwing close must not
             // leave the video side gated on seeks no one will perform.
             pendingSeeks.set(0)
-            runCatching { tempoFilter?.close() }
-            runCatching { decoder?.close() }
+            runCatching { tempoFilter?.close() }.onFailure { Debug.trace("tempo filter close on teardown", it) }
+            runCatching { decoder?.close() }.onFailure { Debug.trace("audio decoder close on teardown", it) }
             // Off the device before the device goes. The clock samples the
             // sink for every reading, and nothing here used to tell it to
             // stop: a consumer that took its own sink back on Closed -- which
@@ -467,7 +467,8 @@ internal class AudioPipeline(
             // called on it by the next positionNanos(), from its own render
             // loop. Detached, the clock asks nothing and runs on the wall.
             runCatching { clock?.detachToWallTime() }
-            runCatching { sink.close() }
+                .onFailure { Debug.trace("detaching the clock from the sink on teardown", it) }
+            runCatching { sink.close() }.onFailure { Debug.trace("audio sink close on teardown", it) }
             finish()
             // After [finish], so the flag that stops new ones is visible before
             // the queue is drained. A caller waiting on a switch this side will
@@ -512,6 +513,7 @@ internal class AudioPipeline(
             // #17) and closed us; do not resolve a second clock or hold the
             // device it has stopped expecting.
             runCatching { sink.close() }
+                .onFailure { Debug.trace("audio sink close after the player stopped waiting for the device", it) }
             clockFuture.complete(null)
             return
         }
@@ -1159,7 +1161,7 @@ internal class AudioPipeline(
             // The new track ends before the playhead; refuse rather than
             // wrap the mastered clock mid-lap or strand a non-looping
             // player at a frozen anchor.
-            runCatching { next.close() }
+            runCatching { next.close() }.onFailure { Debug.trace("closing a track that ends before the playhead", it) }
             if (!wasAwaiting && !paused && !isEnded) runSink()
             return
         }
@@ -1177,7 +1179,7 @@ internal class AudioPipeline(
         val opened = runCatching { openNegotiated(probe.format) }
         if (opened.isFailure) {
             Debug.trace("audio line open for track switch", opened.exceptionOrNull() ?: Throwable())
-            runCatching { next.close() }
+            runCatching { next.close() }.onFailure { Debug.trace("closing the track whose line would not open", it) }
             // The failed open may have dropped the old line on its way out,
             // so the sink is not necessarily playable any more. Hand that to
             // the recovery path, which reopens at the old rate against the
@@ -1196,7 +1198,7 @@ internal class AudioPipeline(
             next.convertLastAs(agreed)
             cropAt(next, pos) ?: error("the track cropped at $pos and then would not crop again")
         }
-        runCatching { current.close() }
+        runCatching { current.close() }.onFailure { Debug.trace("closing the track being switched away from", it) }
         decoder = next
         durationNanos = next.durationNanos
         // The new track has samples at the playhead, so this side is not
@@ -1247,7 +1249,7 @@ internal class AudioPipeline(
         }
         val probe = next?.let { cropAt(it, 0L) }
         if (probe == null) {
-            runCatching { next?.close() }
+            runCatching { next?.close() }.onFailure { Debug.trace("closing a source with nothing at its start", it) }
             goSilent(theClock)
             return
         }
@@ -1258,7 +1260,7 @@ internal class AudioPipeline(
         val opened = runCatching { openNegotiated(probe.format) }
         if (opened.isFailure) {
             Debug.trace("audio line open for source switch", opened.exceptionOrNull() ?: Throwable())
-            runCatching { next.close() }
+            runCatching { next.close() }.onFailure { Debug.trace("closing the source whose line would not open", it) }
             goSilent(theClock)
             return
         }
@@ -1269,7 +1271,7 @@ internal class AudioPipeline(
             next.convertLastAs(agreed)
             cropAt(next, 0L) ?: error("the file cropped at its start and then would not crop again")
         }
-        runCatching { decoder?.close() }
+        runCatching { decoder?.close() }.onFailure { Debug.trace("closing the source being switched away from", it) }
         decoder = next
         durationNanos = next.durationNanos
         tracks = next.tracks
@@ -1306,6 +1308,7 @@ internal class AudioPipeline(
      */
     private fun goSilent(theClock: AudioClock) {
         runCatching { decoder?.close() }
+            .onFailure { Debug.trace("closing the decoder of a source this side cannot play", it) }
         decoder = null
         // The line is still open in its last shape, but nothing is being played
         // through it, and a consumer reading a format off a silent player would
