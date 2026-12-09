@@ -135,9 +135,9 @@ fingerprint keys the per-user unpack cache (see
 ## The classifier jars
 
 `skinema-natives` packs each bundle into a classifier jar named
-`<tier>-<platform>` -- three tiers (`core`, `decode`, `full`) across eight
+`<tier>-<platform>` -- three tiers (`core`, `decode`, `full`) across seven
 platforms (`linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`,
-`windows-x64`, `windows-arm64`, `macos-arm64`, `macos-x64`), 24 in all -- resources under
+`windows-x64`, `windows-arm64`, `macos-arm64`), 21 in all -- resources under
 `dev/hivens/skinema/natives/<platform>/`. The layout is keyed by platform
 alone, so `NativeBundle` stays tier-agnostic: it loads whichever bundle the
 platform carries. The main jar is empty; the bundles attach as classifiers.
@@ -151,7 +151,7 @@ packs a bundle you built:
 ### Versioning
 
 The module publishes on its own version line, `<ffmpeg>-<revision>` from
-`nativesVersion` in `gradle.properties` (`9.0.1-1`): the FFmpeg build the
+`nativesVersion` in `gradle.properties` (`9.1-1`): the FFmpeg build the
 bundles carry, plus a revision for repacks of that same build. `nativesTag`
 derives from its FFmpeg half, so the version and the rolling release it packs
 from cannot drift.
@@ -205,15 +205,15 @@ moment it passes its on-runner acceptance suite. A queued or broken
 platform delays only itself, never a release and never the other
 platforms, and a rebuild replaces just its own asset.
 
-- **natives.yml** (manual `workflow_dispatch`) builds the eight platforms
-  across the three tiers -- 24 bundles -- with `fail-fast: false`. Linux
+- **natives.yml** (manual `workflow_dispatch`) builds the seven platforms
+  across the three tiers -- 21 bundles -- with `fail-fast: false`. Linux
   x64/arm64, Windows x64 (MSYS2 MINGW64) and arm64 (MSYS2 CLANGARM64), and
   macOS-arm64 all build, run the acceptance suite on metal, and upload.
-  macos-x64 is cross-compiled on the arm runner (GitHub's Intel macs queue
-  for days to months) and ships **without** an on-metal test -- an arm JVM
-  cannot load x86_64 dylibs. That is exactly what community-tier support
-  means, and it is the only platform in that boat: both arm64 targets are
-  first-class, because GitHub's free `ubuntu-24.04-arm` and `windows-11-arm`
+  macos-x64 was the eighth and the only one that shipped **without** an
+  on-metal test, cross-compiled on the arm runner because an arm JVM cannot
+  load x86_64 dylibs and the hosted Intel runners are gone. It is no longer
+  built, so every platform here is tested before it uploads: both arm64
+  targets are first-class, because GitHub's free `ubuntu-24.04-arm` and `windows-11-arm`
   runners are real machines. The matrix is generated in a prepare job, so a
   dispatch can narrow to one platform or tier (`only_platform`/`only_tier`).
 - **build.yml** (push to main, pull request, or `workflow_dispatch` for a
