@@ -52,7 +52,6 @@ runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-musl-arm64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-windows-x64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-windows-arm64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-macos-arm64")
-runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-macos-x64")
 ```
 
 On Android the same coordinate resolves to the Android build, and there are
@@ -130,7 +129,6 @@ operating systems, and both C libraries on Linux:
 | `windows-x64`      | on metal (MSYS2 MINGW64)     | on metal           |
 | `windows-arm64`    | on metal (MSYS2 CLANGARM64)  | on metal           |
 | `macos-arm64`      | on metal                     | on metal           |
-| `macos-x64`        | cross-compiled on an arm mac | none               |
 
 Linux ships twice because a glibc shared object cannot load into a musl
 process at all -- Alpine and Void-musl take the `linux-musl-*` bundles, and
@@ -139,11 +137,16 @@ JVM is itself linked against, not by looking at what the system has installed.
 
 arm64 is first-class here, not an afterthought: `linux-arm64` and
 `windows-arm64` are built on real arm machines and must pass the same
-acceptance suite as their x64 siblings before a bundle uploads. `macos-x64`
-is the one exception, and it runs the other way -- Intel mac runners are
-scarce, so it cross-compiles on an arm mac and ships without an on-metal
-run, because an arm JVM cannot load x86_64 dylibs. That is what
-community-tier support means here.
+acceptance suite as their x64 siblings before a bundle uploads. Every
+platform in the table above is tested on metal before its bundle uploads.
+
+Intel macs are not among them. `macos-x64` used to ship as a community tier,
+cross-compiled on an arm mac and never loaded anywhere, because an arm JVM
+cannot load x86_64 dylibs and the hosted Intel runners went the way of the
+machines. It is no longer built. An Intel mac takes the same route as any
+machine without a bundle: install FFmpeg of the pinned major and skinema
+loads it from the system, which is what the section on system libraries
+below describes.
 
 **How old a system the bundles still load on.** glibc 2.39 for `linux-arm64`
 `full`, 2.38 for the other glibc bundles, 2.35 for `core-linux-x64` -- so

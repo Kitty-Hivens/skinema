@@ -20,9 +20,6 @@
 #   DAV1D_VERSION   dav1d tag for STATIC_DEPS (default 1.5.1)
 #   SVTAV1_VERSION  SVT-AV1 tag for STATIC_DEPS (default 4.2.0)
 #   OPUS_VERSION    libopus release for STATIC_DEPS (default 1.5.2)
-#   MAC_CROSS_X64=1 cross-compile x86_64 binaries on an arm64 mac (GitHub's
-#                   Intel runners are scarce-to-dead; Apple's toolchain
-#                   cross-builds natively via -arch)
 #   TIER            core|decode|full -- names the row of tools/bundle-surface.txt
 #                   the built bundle must match. Unset (a custom FEATURES set)
 #                   reports the surface instead of asserting it.
@@ -135,7 +132,6 @@ case "${MSYSTEM:-}|$(uname -m)" in
     CLANGARM64*|*aarch64*|*arm64*) HOST_ARCH=arm64 ;;
     *)                             HOST_ARCH=x64 ;;
 esac
-[ "${MAC_CROSS_X64:-}" = "1" ] && HOST_ARCH=x64
 
 # The oldest macOS the bundle loads on, stated rather than inherited. Left
 # unset, clang takes the build machine's own version as the deployment target,
@@ -176,28 +172,12 @@ license() {
     cp "$1" "$PREFIX/licenses/$2"
 }
 
+# Kept empty rather than removed: every meson and ffmpeg invocation below
+# expands them, and a cross build may well come back for a platform this does
+# build. The macOS x86_64 cross that used to fill them went with that
+# platform in 2026-12, and it was the only cross this script ever had.
 MESON_CROSS=()
 FFMPEG_CROSS=()
-if [ "${MAC_CROSS_X64:-}" = "1" ]; then
-    cat > "$WORK/mac-x64-cross.ini" <<'EOF'
-[binaries]
-c = ['clang', '-arch', 'x86_64']
-cpp = ['clang++', '-arch', 'x86_64']
-ar = 'ar'
-strip = 'strip'
-pkg-config = 'pkg-config'
-
-[host_machine]
-system = 'darwin'
-cpu_family = 'x86_64'
-cpu = 'x86_64'
-endian = 'little'
-EOF
-    MESON_CROSS=(--cross-file "$WORK/mac-x64-cross.ini")
-    VPX_TARGET="${VPX_TARGET:-x86_64-darwin20-gcc}"
-    export CC="clang -arch x86_64"
-    FFMPEG_CROSS=(--enable-cross-compile --arch=x86_64 --target-os=darwin --cc="clang -arch x86_64")
-fi
 
 # The sha256 every archive must have. Without this a mirror is a liability
 # rather than insurance: a second source that serves different bytes builds
@@ -399,7 +379,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
                 --disable-nls \
                 --disable-xz --disable-xzdec --disable-lzmadec --disable-lzmainfo \
                 --disable-lzma-links --disable-scripts --disable-doc \
-                ${MAC_CROSS_X64:+--host=x86_64-apple-darwin}
             make -j"$JOBS"
             make install
         ) || exit 1
@@ -561,7 +540,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             fi
             ./configure --prefix="$DEPS" --enable-static --enable-pic \
                 --disable-cli --disable-opencl \
-                ${MAC_CROSS_X64:+--host=x86_64-apple-darwin}
             make -j"$JOBS"
             make install
         ) || exit 1
@@ -608,7 +586,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             -DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DENABLE_LIBNUMA=OFF \
-            ${MAC_CROSS_X64:+-DCMAKE_OSX_ARCHITECTURES=x86_64}
         ninja -C "x265_$X265_VERSION/build" install
     fi
     if has enc-hevc; then license "x265_$X265_VERSION/COPYING" "x265-COPYING"; fi
@@ -651,7 +628,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF -DBUILD_TESTING=OFF \
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSVT_AV1_LTO=OFF \
-            ${MAC_CROSS_X64:+-DCMAKE_OSX_ARCHITECTURES=x86_64}
         ninja -C "SVT-AV1-v$SVTAV1_VERSION/build" install
     fi
     if has enc-av1; then
@@ -696,7 +672,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             fi
             ./configure --prefix="$DEPS" --disable-shared --enable-static --with-pic \
                 --disable-doc --disable-extra-programs $OPUS_FLAGS \
-                ${MAC_CROSS_X64:+--host=x86_64-apple-darwin}
             make -j"$JOBS"
             make install
         ) || exit 1
@@ -745,7 +720,6 @@ if [ "${STATIC_DEPS:-}" = "1" ] && has subs; then
             # optional codecs: glyphs for libass need none of them.
             ./configure --prefix="$FT_PREFIX" $FT_KIND --with-pic \
                 --with-harfbuzz=no --with-brotli=no --with-bzip2=no --with-png=no --with-zlib=no \
-                ${MAC_CROSS_X64:+--host=x86_64-apple-darwin}
             make -j"$JOBS"
             make install
         ) || exit 1
@@ -762,7 +736,6 @@ if [ "${STATIC_DEPS:-}" = "1" ] && has subs; then
             # system libtool first (as for freetype above).
             if [ "$HOST_OS" = windows ] && [ "$HOST_ARCH" = arm64 ]; then autoreconf -fi; fi
             ./configure --prefix="$PREFIX" --enable-shared --disable-static \
-                ${MAC_CROSS_X64:+--host=x86_64-apple-darwin}
             make -j"$JOBS"
             make install
         ) || exit 1
@@ -854,7 +827,6 @@ if [ "${STATIC_DEPS:-}" = "1" ] && has subs; then
             PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}" \
             LDFLAGS="$ASS_LDFLAGS ${LDFLAGS:-}" \
             ./configure --prefix="$PREFIX" --enable-shared --disable-static $ASS_FLAGS \
-                ${MAC_CROSS_X64:+--host=x86_64-apple-darwin}
             make -j"$JOBS"
             make install
         ) || exit 1

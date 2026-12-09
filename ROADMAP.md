@@ -367,10 +367,12 @@ README once the library is usable.
   platform delays only itself -- never a release, never the other
   platforms -- and a rebuild replaces just its own asset. Matches the
   platform tier model: a missing community-tier build degrades that
-  platform, nothing else. macos-x64 is cross-compiled on the arm runner
-  (GitHub's Intel macs queue for days to months) and ships without an
-  on-metal acceptance run -- an arm JVM cannot load x86_64 dylibs --
-  which is exactly what community tier means. linux-arm64 (added in
+  platform, nothing else. macos-x64 was cross-compiled on the arm runner
+  and shipped without an on-metal acceptance run, an arm JVM being unable to
+  load x86_64 dylibs, which was exactly what community tier meant. It is no
+  longer built (2026-12): Apple ships no Intel machines and the hosted Intel
+  runners went with them, so an Intel mac takes the system-FFmpeg route.
+  linux-arm64 (added in
   M8) is NOT in that boat: GitHub's free arm64 runners are real
   machines, so it builds and passes the acceptance suite on metal like
   the first-class platforms.
@@ -437,10 +439,9 @@ README once the library is usable.
   upgrades never overwrite mapped libraries), load precedence
   prop > env > bundle > system; the headless soak runner measures the
   adoption bar (2-minute smoke: exact 30 fps pacing, RSS flat after
-  warm-up). The natives workflow is green on all eight platforms --
-  including macos-x64 cross-compiled on the arm runner -- each delivering
-  independently to the rolling release after its on-runner acceptance
-  suite (cross builds excepted). The script emits a flat, jar-ready
+  warm-up). The natives workflow is green on all seven platforms, each
+  delivering independently to the rolling release after its on-runner
+  acceptance suite. The script emits a flat, jar-ready
   bundle/ (soname-named real files + licenses + fingerprint index);
   skinema-natives packs bundles into classifier jars from the release or
   a local build. The whole shipping path is proven end to end on Linux:

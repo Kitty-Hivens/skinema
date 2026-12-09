@@ -15,7 +15,6 @@ runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-musl-arm64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-windows-x64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-windows-arm64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-macos-arm64")
-runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-macos-x64")
 ```
 
 The two versions move independently, so take the pair the release notes name.

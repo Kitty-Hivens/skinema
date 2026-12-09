@@ -197,10 +197,8 @@ jobs:
             tier: decode
             caps: decode,subs,dvbsub,cea608,webp,encav1,encopus,formats
             maxSkipped: 49
-          # macos-x64 is shipped but NOT tested anywhere: it cross-builds on an
-          # arm mac and no hosted Intel runner remains to load the result. It
-          # stays community-tier until one does; treat the platform table as
-          # saying seven tested of eight.
+          # Seven platforms, every one of them tested here. macos-x64 used to be
+          # the eighth and the only untested one, and it is no longer built.
     runs-on: ${{ matrix.os }}
     # Rows finish in three to six minutes. The ceiling is here because a
     # hosted runner's apt-get has hung on the ffmpeg install twice, and the
