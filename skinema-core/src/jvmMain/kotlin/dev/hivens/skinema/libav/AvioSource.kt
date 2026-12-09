@@ -1,5 +1,6 @@
 package dev.hivens.skinema.libav
 
+import dev.hivens.skinema.Debug
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
@@ -157,6 +158,6 @@ internal class AvioSource(arena: Arena, private val source: MediaSource) {
         if (current != MemorySegment.NULL) Libav.avFree(current)
         ptrPtr.set(ADDRESS, 0, context)
         Libav.avioContextFree(ptrPtr)
-        runCatching { source.close() }
+        runCatching { source.close() }.onFailure { Debug.trace("closing the consumer's source", it) }
     }
 }

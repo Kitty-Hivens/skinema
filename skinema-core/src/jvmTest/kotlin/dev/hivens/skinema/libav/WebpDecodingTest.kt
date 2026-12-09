@@ -149,7 +149,9 @@ class WebpDecodingTest {
         assumeWebpEnvironment()
         FrameSources.open(animated("dur.webp")).use { source ->
             assertNull(source.durationNanos(), "the format declares none up front")
-            generateSequence { source.nextFrame() }.count()
+            // The whole lap, decoded for the side effect rather than for a
+            // count: having played it once is what reveals the duration.
+            while (source.nextFrame() != null) { /* drain the lap */ }
             assertNull(source.nextFrame(), "the lap is drained")
             assertEquals(1_000_000_000L, source.durationNanos(), "one full lap reveals the 1s duration")
         }

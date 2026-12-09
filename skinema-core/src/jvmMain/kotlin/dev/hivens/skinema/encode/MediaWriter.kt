@@ -841,6 +841,7 @@ actual class MediaWriter private constructor(
                     // and then left the wreck behind. The open promises to
                     // leave nothing; that has to include the file.
                     runCatching { Files.deleteIfExists(path) }
+                        .onFailure { Debug.trace("deleting the truncated output after a refused open", it) }
                 }
                 if (fmtCtx != MemorySegment.NULL) Libav.avformatFreeContext(fmtCtx)
                 arena.close()

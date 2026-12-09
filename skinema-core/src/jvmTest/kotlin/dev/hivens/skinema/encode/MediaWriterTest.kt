@@ -103,7 +103,11 @@ class MediaWriterTest {
     fun `a writer closed without finishing still leaves a readable file`() {
         Fixtures.assumeLibraryEncoder("libx264")
         val out = dir.resolve("aborted.mp4")
-        runCatching {
+        // Asserted rather than swallowed: the caller's throw travelling out of
+        // use { } is half of the scenario. Dropped on the floor, this test
+        // passed just as well for a use { } that had eaten it, which is a
+        // different situation with the same assertions.
+        assertFailsWith<IllegalStateException> {
             MediaWriter.open(
                 out,
                 VideoEncodeConfig("libx264", 64, 64, 10, options = mapOf("preset" to "ultrafast")),

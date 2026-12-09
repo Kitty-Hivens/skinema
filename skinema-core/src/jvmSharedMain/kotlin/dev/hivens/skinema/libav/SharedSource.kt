@@ -1,5 +1,6 @@
 package dev.hivens.skinema.libav
 
+import dev.hivens.skinema.Debug
 import java.io.IOException
 
 /**
@@ -58,7 +59,7 @@ internal class SharedSource(private val source: MediaSource) : AutoCloseable {
             if (closed) return
             closed = true
         }
-        runCatching { source.close() }
+        runCatching { source.close() }.onFailure { Debug.trace("closing the shared stream", it) }
     }
 
     private fun cursorClosed() {

@@ -1,5 +1,6 @@
 package dev.hivens.skinema.libav
 
+import dev.hivens.skinema.Debug
 import java.nio.file.Path
 
 /**
@@ -82,7 +83,7 @@ internal sealed interface ResolvedInput {
             // closes only the source and leaves the reader open.
             attached = opened
             if (closed) {
-                runCatching { opened.close() }
+                runCatching { opened.close() }.onFailure { Debug.trace("closing a reader the stream closed under", it) }
                 throw LibavException("the stream was closed")
             }
             opened
@@ -101,12 +102,16 @@ internal sealed interface ResolvedInput {
             if (closed) return
             closed = true
             val reader = attached
-            if (reader != null) runCatching { reader.close() } else runCatching { source.close() }
+            if (reader != null) {
+                runCatching { reader.close() }.onFailure { Debug.trace("closing the stream's reader", it) }
+            } else {
+                runCatching { source.close() }.onFailure { Debug.trace("closing the stream", it) }
+            }
         }
 
         override fun interrupt() {
             (attached as? Interruptible)?.interrupt()
-            runCatching { source.close() }
+            runCatching { source.close() }.onFailure { Debug.trace("breaking a read out of the stream", it) }
         }
     }
 }
@@ -122,7 +127,7 @@ internal fun MediaInput.resolve(): ResolvedInput = when (this) {
         val seekable = try {
             SharedSource.canSeek(source)
         } catch (t: Throwable) {
-            runCatching { source.close() }
+            runCatching { source.close() }.onFailure { Debug.trace("closing a stream that refused the seekability probe", it) }
             throw t
         }
         if (seekable) ResolvedInput.Seekable(SharedSource(source)) else ResolvedInput.Live(source)
@@ -131,5 +136,7 @@ internal fun MediaInput.resolve(): ResolvedInput = when (this) {
 
 /** Closes the stream behind an input nothing is going to resolve: a switch dropped or refused before it opened. */
 internal fun MediaInput.discard() {
-    if (this is MediaInput.Stream) runCatching { source.close() }
+    if (this is MediaInput.Stream) {
+        runCatching { source.close() }.onFailure { Debug.trace("discarding a stream nothing opened", it) }
+    }
 }
