@@ -226,7 +226,12 @@ Known traps (each verified the hard way elsewhere; do not rediscover):
    EAGAIN is 11 on Linux and 35 on macOS. Error constants must be
    platform-dependent or the receive loop never terminates on macOS.
 2. FFmpeg logs to stderr by default; call `av_log_set_level(QUIET)` at init
-   instead of wiring an upcall.
+   instead of wiring an upcall. The upcall is unavailable rather than merely
+   unwanted: `av_log_set_callback` passes a `va_list`, which the finalized
+   `java.lang.foreign` cannot receive. Quiet costs the diagnosis, since a
+   failed call answers with an errno while FFmpeg's log names the cause, so
+   the level is a knob (`skinema.libav.log` / `SKINEMA_LIBAV_LOG`) that
+   stays quiet unless a run asks. See issue 116.
 3. FFM pointer dereferences need `.reinterpret(size)` -- a raw pointer read
    yields a zero-length segment and an IndexOutOfBoundsException on first
    access.

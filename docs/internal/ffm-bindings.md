@@ -158,7 +158,21 @@ Each was paid for once; do not rediscover them.
    platform-dependent; get this wrong and the receive loop never
    terminates on macOS.
 2. FFmpeg logs to stderr by default. `av_log_set_level(QUIET)` at init,
-   rather than wiring a log upcall.
+   rather than wiring a log upcall. The upcall is not merely unappealing,
+   it is unavailable: `av_log_set_callback` hands the callback a `va_list`,
+   and the finalized `java.lang.foreign` has no way to receive one
+   (`VaList` lived in the incubator API and did not survive into it).
+   Formatting a message inside an upcall would mean passing that `va_list`
+   straight back to `av_log_format_line2` as a bare pointer, which holds
+   only on the ABIs where a `va_list` decays to one.
+   What quiet costs is the diagnosis: a native call that fails answers with
+   an errno, while FFmpeg's own log carries the sentence that names the
+   cause. Issue 116 paid for that, with a VAAPI frame download reporting
+   nothing but `Input/output error`. So the level is a knob,
+   `skinema.libav.log` / `SKINEMA_LIBAV_LOG` (quiet, error, warning, info,
+   verbose, debug, trace), quiet unless a run asks. An unrecognised value
+   leaves quiet standing: a mistyped diagnostic switch must not stop
+   playback.
 3. FFM pointer dereferences need `.reinterpret(size)`. A raw read
    yields a zero-length segment and an `IndexOutOfBoundsException` on
    first access.

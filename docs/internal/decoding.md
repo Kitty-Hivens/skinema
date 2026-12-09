@@ -139,8 +139,44 @@ Two things about it are easy to get wrong, and both are about what
 downloads it with `av_hwframe_transfer_data` into a software frame, and
 everything downstream -- swscale, the tone-map, the RGBA contract -- is
 identical to the software path. What the GPU buys is the decode, not a
-zero-copy path to the screen. A download failure is fatal by design: once
-decoding is on the device there is nothing to fall back to mid-stream.
+zero-copy path to the screen.
+
+**A download failure costs a picture, not the session.** It was fatal by
+design, on the reasoning that decoding on the device has nothing to fall
+back to mid-stream. The first half is true and the conclusion was not. What
+the driver refuses is the synchronisation of one surface, which means the
+device never finished decoding that picture: measured on an Intel Iris Xe
+over VAAPI as `vaSyncSurface -> VA_STATUS_ERROR_OPERATION_FAILED`, arriving
+once, for one surface, part way through a run of exact seeks (issue 116).
+The picture is gone either way, and ending playback as well was a second
+loss that was ours rather than the driver's.
+
+So `lostPicture` raises `LostPictureException`, and the two callers answer it
+differently. `nextFrame(convert = true)` skips that frame and decodes the
+next, so a consumer converting inline never learns a device hiccuped. The
+player converts through `convertLast` instead, having already committed to a
+particular frame, so it commits no cell: the screen keeps what it has and the
+next decode takes it, exactly as a dropped late frame already behaves. A seek
+landing that loses its own picture publishes nothing and keeps the position it
+announced.
+
+Retrying the download is not an option, and that is measured rather than
+assumed: the surface's decode job has already failed, so asking the driver to
+synchronise it again cannot produce the picture.
+
+Three refusals in a row is a different thing from one bad surface, and
+`moveDecodingToSoftware` rebuilds the session on the CPU at that point,
+releasing the device and keeping the demuxer where it stands. That is the same
+function the pre-first-frame fallback uses, minus the packet replay, which has
+nothing to replay mid-stream. `HwDecodeHealth` then carries the verdict past
+the file: three devices lost in one process and no further decoder is offered
+one, so `AUTO` opens as plain software and `REQUIRE` fails naming that history.
+A count rather than a latch on the first loss, because under this defect single
+refusals arrive on ordinary scrubbing, and one of them must not take the GPU
+away from a machine whose GPU works.
+
+`HwAccel.REQUIRE` fails on the first refusal instead of any of this, as it
+does everywhere else: a caller who demanded the device asked to be told.
 
 **A device that opened is not a stream that engaged.** The hwaccel can fail
 to initialise for a profile the device advertises, and libavcodec answers
