@@ -80,21 +80,29 @@ jobs:
           # as dvbsub, and under names of their own rather than riding
           # 'encode': that one probes libx264, which is the GPL tier's tell,
           # while these two are BSD and ride decode as well.
+          #
+          # Every ceiling below rose by two when a run of exact seeks on a
+          # device became a test (ExactSeekRunOnHardwareTest). It is gated on
+          # SKINEMA_TEST_HWACCEL like the rest of the hardware suites, so it
+          # skips on every row but macos-arm64, which is the only one that sets
+          # hwaccel. That row is left where it was on purpose: there the two are
+          # meant to RUN, and two skips appearing would be exactly the silence
+          # the ceiling exists to make loud.
           - os: ubuntu-latest
             platform: linux-x64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 30
+            maxSkipped: 32
           - os: ubuntu-24.04-arm
             platform: linux-arm64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 30
+            maxSkipped: 32
           - os: windows-latest
             platform: windows-x64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 34
+            maxSkipped: 36
           # windows-arm64 is here for the clean-PATH step below, which is the
           # only proof a bundle resolves its runtime imports from itself. The
           # natives workflow's own acceptance run cannot give it: that one
@@ -104,7 +112,7 @@ jobs:
             platform: windows-arm64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 34
+            maxSkipped: 36
           # Twenty-two measured, and every one of them named: twelve that need a
           # real output line, as everywhere else in this matrix; four decode
           # cases that need frames on the device, since VideoToolbox opens here
@@ -153,13 +161,13 @@ jobs:
             tier: full
             libc: musl
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 30
+            maxSkipped: 32
           - os: ubuntu-24.04-arm
             platform: linux-musl-arm64
             tier: full
             libc: musl
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 30
+            maxSkipped: 32
           # The tier the consumer actually ships, run through the same suite.
           # Every other row here takes `full`, which nobody deploys: the
           # launcher takes `decode`, and until this row existed that tier saw
@@ -188,7 +196,7 @@ jobs:
             platform: linux-x64
             tier: decode
             caps: decode,subs,dvbsub,cea608,webp,encav1,encopus,formats
-            maxSkipped: 47
+            maxSkipped: 49
           # macos-x64 is shipped but NOT tested anywhere: it cross-builds on an
           # arm mac and no hosted Intel runner remains to load the result. It
           # stays community-tier until one does; treat the platform table as
