@@ -140,8 +140,15 @@ their own metadata.
 rather than skinema's: `native-image` writes `libjsound` next to the
 executable, and the platform's audio code looks for it under `java.home`, which
 an image does not set. Run with `-Djava.home=<the directory holding
-libjsound>`, or play through a sink of your own. Those entries are recorded per
-platform; `linux-x64` is the one recorded so far.
+libjsound>`, or play through a sink of your own.
+
+On macOS there is nothing to point it at. `native-image` copies no audio
+library into a macOS image at all -- Linux gets `libjsound.so` and Windows
+`jsound.dll`, macOS gets neither -- so the built-in sink cannot open there
+however the image is run, and the refusal reads exactly like a machine with no
+device. Hand `VideoPlayer` a `sink` of your own and play through your audio
+library. Linux is proven on a machine with a real device; Windows gets its
+library the same way and has not been proven on one.
 
 What holds the metadata to the code: it is generated from the bindings
 themselves and compared against the committed file by a test, and a check

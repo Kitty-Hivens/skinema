@@ -14,7 +14,6 @@ import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.nio.file.Files
 import java.nio.file.Path
-import javax.sound.sampled.LineUnavailableException
 import kotlin.system.exitProcess
 
 /**
@@ -145,16 +144,20 @@ private fun renderSubtitles() {
 
 /**
  * The JavaSound sink, which is the one part of this library that reaches into
- * the JDK's own native stack -- and the only part whose metadata had to be
+ * the JDK's own native stack, and the only part whose metadata had to be
  * recorded rather than generated.
  *
- * A headless runner has no output device, and that refusal is not a failure
- * here. It is also not the same thing as a missing metadata entry, and the
- * difference is the whole point: JavaSound saying "no such line" means the
- * mixer machinery ran and found nothing, while a missing entry arrives as a
- * registration error or a link failure. So the two kinds JavaSound uses for an
- * absent device are reported, and anything else fails the check rather than
- * passing for a headless runner.
+ * Whether the refusal means anything cannot be read off the refusal. A machine
+ * with no output device and an image with no audio backend in it answer the
+ * same way, with the same IllegalArgumentException naming no matching line:
+ * with no mixer there is nothing to refuse specifically. Reading the exception
+ * class is therefore not a test, and a check that tried it passed on macOS
+ * while the sink was in fact dead in the image there.
+ *
+ * So the caller says. SKINEMA_CHECK_REQUIRE_AUDIO=1 means this machine has a
+ * line the JVM can open, and the image failing to open it is a failure rather
+ * than a report. Nothing else here needs that qualifier, because every other
+ * path depends on the metadata alone.
  */
 private fun openAudioLine() {
     val outcome = runCatching { JavaSoundSink().use { it.open(PcmFormat.floor(48_000)) } }
@@ -162,10 +165,11 @@ private fun openAudioLine() {
         say("audio line: open")
         return
     }
-    if (refusal !is LineUnavailableException && refusal !is IllegalArgumentException) {
-        fail("the audio line failed with ${refusal.javaClass.name}: ${refusal.message}")
+    val detail = "${refusal.javaClass.simpleName}: ${refusal.message}"
+    if (System.getenv("SKINEMA_CHECK_REQUIRE_AUDIO") == "1") {
+        fail("the audio line was held to open on this machine and did not ($detail)")
     }
-    say("audio line: no device here (${refusal.javaClass.simpleName}: ${refusal.message})")
+    say("audio line: did not open ($detail)")
 }
 
 /** A stream a consumer hands over whole: seekable, so each side reads it through a cursor. */

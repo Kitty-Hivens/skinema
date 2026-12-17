@@ -415,6 +415,19 @@ jobs:
           - os: windows-latest
             platform: windows-x64
     runs-on: ${{ matrix.os }}
+    # The audio sink is REPORTED here rather than held open, and no row sets
+    # SKINEMA_CHECK_REQUIRE_AUDIO, because no hosted runner can carry that
+    # check: the ubuntu and windows images have no output device at all (the
+    # test job's own notes say the same of snd-dummy), and the one runner that
+    # does have a device is macOS, where native-image copies no audio library
+    # into the image -- its build artifacts list the executable and nothing
+    # else, while Linux gets libjsound.so and Windows jsound.dll. So the sink
+    # cannot open in a macOS image whatever the metadata says, and the JVM on
+    # that same runner opens a line happily. A developer machine with a device
+    # is where the sink is held to open, with
+    # SKINEMA_CHECK_REQUIRE_AUDIO=1 ./gradlew :skinema-core:nativeCheck; that
+    # is how the Linux side was proven. What this job keeps watching for is
+    # the day a macOS image stops saying it.
     # An image takes two to five minutes to build on top of the bundle
     # download, and a hosted runner's package manager has hung before.
     timeout-minutes: 40

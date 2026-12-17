@@ -8,6 +8,12 @@
 # tracing run: `./gradlew :skinema-core:nativeAgentRun` writes what it observed
 # to build/native-agent, and the entries below were taken from there.
 #
+# Recorded on linux-x64 and confirmed identical by a macOS run, so these are
+# the entries rather than one platform's. Which does not make the sink work
+# everywhere: native-image copies no audio library into a macOS image at all,
+# so there it cannot open whatever is registered here (see the README and the
+# native job in build.yml).
+#
 # Every entry is conditional on JavaSoundSink: a consumer playing through a
 # sink of their own (the `sink` parameter) never pulls the platform's audio
 # stack into their image. The mixer provider is looked up through the service
