@@ -1,0 +1,34 @@
+# The JDK entries skinema's own code needs in a native image, one JSON entry
+# per line, merged into the shipped reachability-metadata.json by
+# NativeImageMetadataTest.
+#
+# Only JavaSound is here. The libav* and libass surface is generated from the
+# bindings themselves, so it never needs recording; what JavaSoundSink reaches
+# in java.desktop is the JDK's own, and native-image learns it only from a
+# tracing run: `./gradlew :skinema-core:nativeAgentRun` writes what it observed
+# to build/native-agent, and the entries below were taken from there.
+#
+# Recorded on linux-x64 and confirmed identical by a macOS run, so these are
+# the entries rather than one platform's. Which does not make the sink work
+# everywhere: native-image copies no audio library into a macOS image at all,
+# so there it cannot open whatever is registered here (see the README and the
+# native job in build.yml).
+#
+# Every entry is conditional on JavaSoundSink: a consumer playing through a
+# sink of their own (the `sink` parameter) never pulls the platform's audio
+# stack into their image. The mixer provider is looked up through the service
+# file, and the three constructors and addFormat are called BY the platform's
+# own native code as it enumerates what the device can do -- hence
+# jniAccessible rather than plain reflection.
+#
+# The port mixer rides along because opening a line enumerates every mixer the
+# platform offers, the volume controls included.
+
+REFLECTION
+{"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "type": "com.sun.media.sound.DirectAudioDevice", "jniAccessible": true, "methods": [{"name": "addFormat", "parameterTypes": ["java.util.Vector", "int", "int", "int", "float", "int", "boolean", "boolean"]}]}
+{"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "type": "com.sun.media.sound.DirectAudioDeviceProvider$DirectAudioDeviceInfo", "jniAccessible": true, "methods": [{"name": "<init>", "parameterTypes": ["int", "int", "int", "java.lang.String", "java.lang.String", "java.lang.String", "java.lang.String"]}]}
+{"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "type": "com.sun.media.sound.PortMixerProvider$PortMixerInfo", "jniAccessible": true, "methods": [{"name": "<init>", "parameterTypes": ["int", "java.lang.String", "java.lang.String", "java.lang.String", "java.lang.String"]}]}
+{"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "type": "java.lang.Boolean", "jniAccessible": true, "methods": [{"name": "getBoolean", "parameterTypes": ["java.lang.String"]}]}
+
+RESOURCES
+{"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "glob": "META-INF/services/javax.sound.sampled.spi.MixerProvider"}

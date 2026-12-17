@@ -11,7 +11,6 @@ import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.invoke.MethodHandle
 import java.lang.invoke.MethodHandles
-import java.lang.invoke.MethodType
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -53,6 +52,18 @@ internal fun loadFailureMessage(lib: LibavLibrary, path: String, dir: String?): 
     }
     return "cannot load $path: $where"
 }
+
+/**
+ * The get_format callback [Libav.chooseHwFormat] backs, declared for the
+ * GraalVM metadata.
+ *
+ * TOP LEVEL, for the reason the paragraph above gives: touching [Libav] runs
+ * its initializer, which loads the native libraries, and what a native image
+ * has to be told about this library must be readable on a machine that has
+ * none of them.
+ */
+internal val chooseHwFormatUpcall =
+    Upcall.Static(Libav::class.java, "chooseHwFormat", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS))
 
 object Libav {
 
@@ -193,6 +204,10 @@ object Libav {
     }
 
     private fun fn(lib: LibavLibrary, name: String, descriptor: FunctionDescriptor): MethodHandle {
+        // Recorded here rather than at the call sites below: this is the only
+        // place the av* handles are bound, so a shape cannot reach the linker
+        // without reaching the GraalVM metadata with it (see [Foreign]).
+        Foreign.downcall(descriptor)
         val symbol = lookups.getValue(lib).find(name).orElseThrow {
             UnsatisfiedLinkError("${lib.fileName(Os.current())} exports no '$name'")
         }
@@ -578,14 +593,8 @@ object Libav {
         return slot.reinterpret(JAVA_INT.byteSize()).get(JAVA_INT, 0)
     }
 
-    private val getFormatStub: MemorySegment = linker.upcallStub(
-        MethodHandles.lookup().findStatic(
-            Libav::class.java, "chooseHwFormat",
-            MethodType.methodType(Integer.TYPE, MemorySegment::class.java, MemorySegment::class.java),
-        ),
-        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS),
-        Arena.global(),
-    )
+    // This object's own lookup, because the target is private to it.
+    private val getFormatStub: MemorySegment = chooseHwFormatUpcall.stub(MethodHandles.lookup(), Arena.global())
 
     /** The get_format upcall to install at AVCodecContext.get_format for hw decode. */
     fun getFormatUpcall(): MemorySegment = getFormatStub

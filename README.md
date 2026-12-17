@@ -118,6 +118,44 @@ On JDK 24+ launch with `--enable-native-access=ALL-UNNAMED` (or grant
 your named module): skinema's FFM calls -- and Skiko's, if you use
 Compose -- are restricted methods that otherwise warn on every run.
 
+**GraalVM native image.** `skinema-core`'s jar ships its reachability metadata
+in `META-INF/native-image/dev.hivens/skinema-core/`, which `native-image` picks
+up on its own: every foreign call shape the bindings use, the four callbacks
+FFmpeg and libass make back into the library, and the JDK entries the built-in
+audio sink needs. It also unlocks `SharedArenaSupport` for the image, which a
+forward-only stream's shared demuxer needs in order to release its native state
+at the close. Pass `--enable-native-access=ALL-UNNAMED` to `native-image` as
+well.
+
+The natives bundle is deliberately *not* registered as an image resource: a
+binary carrying its own copy of FFmpeg is tens of megabytes of duplicate on a
+machine that has the libraries anyway. So in an image `NativeBundle` finds
+nothing on the classpath and the loader goes to the system libraries, or to the
+directory named by `skinema.libav.dir` / `SKINEMA_LIBAV_DIR` -- point that at
+the av* set you ship beside the binary. A consumer who does want the bundle
+inside the image registers `dev/hivens/skinema/natives/**` as a resource in
+their own metadata.
+
+`JavaSoundSink` asks one more thing of the image, and it is the JDK's doing
+rather than skinema's: `native-image` writes `libjsound` next to the
+executable, and the platform's audio code looks for it under `java.home`, which
+an image does not set. Run with `-Djava.home=<the directory holding
+libjsound>`, or play through a sink of your own.
+
+On macOS there is nothing to point it at. `native-image` copies no audio
+library into a macOS image at all -- Linux gets `libjsound.so` and Windows
+`jsound.dll`, macOS gets neither -- so the built-in sink cannot open there
+however the image is run, and the refusal reads exactly like a machine with no
+device. Hand `VideoPlayer` a `sink` of your own and play through your audio
+library. Linux is proven on a machine with a real device; Windows gets its
+library the same way and has not been proven on one.
+
+What holds the metadata to the code: it is generated from the bindings
+themselves and compared against the committed file by a test, and a check
+program is built as a native image in CI and run -- a file, a seekable stream,
+a forward-only one, a rendered subtitle frame and an audio line, which is every
+path here that reaches the linker.
+
 ## Platforms
 
 Every tier ships for eight platforms -- x64 and arm64 on all three desktop

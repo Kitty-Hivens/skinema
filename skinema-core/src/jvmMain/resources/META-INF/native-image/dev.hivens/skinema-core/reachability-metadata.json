@@ -1,0 +1,77 @@
+{
+  "reflection": [
+    {
+      "type": "dev.hivens.skinema.libav.AvioSource",
+      "methods": [
+        { "name": "readPacket", "parameterTypes": ["java.lang.foreign.MemorySegment", "java.lang.foreign.MemorySegment", "int"] },
+        { "name": "seekPacket", "parameterTypes": ["java.lang.foreign.MemorySegment", "long", "int"] }
+      ]
+    },
+    {
+      "type": "dev.hivens.skinema.libav.Libav",
+      "methods": [
+        { "name": "chooseHwFormat", "parameterTypes": ["java.lang.foreign.MemorySegment", "java.lang.foreign.MemorySegment"] }
+      ]
+    },
+    {"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "type": "com.sun.media.sound.DirectAudioDevice", "jniAccessible": true, "methods": [{"name": "addFormat", "parameterTypes": ["java.util.Vector", "int", "int", "int", "float", "int", "boolean", "boolean"]}]},
+    {"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "type": "com.sun.media.sound.DirectAudioDeviceProvider$DirectAudioDeviceInfo", "jniAccessible": true, "methods": [{"name": "<init>", "parameterTypes": ["int", "int", "int", "java.lang.String", "java.lang.String", "java.lang.String", "java.lang.String"]}]},
+    {"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "type": "com.sun.media.sound.PortMixerProvider$PortMixerInfo", "jniAccessible": true, "methods": [{"name": "<init>", "parameterTypes": ["int", "java.lang.String", "java.lang.String", "java.lang.String", "java.lang.String"]}]},
+    {"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "type": "java.lang.Boolean", "jniAccessible": true, "methods": [{"name": "getBoolean", "parameterTypes": ["java.lang.String"]}]}
+  ],
+  "resources": [
+    {"condition": {"typeReached": "dev.hivens.skinema.audio.JavaSoundSink"}, "glob": "META-INF/services/javax.sound.sampled.spi.MixerProvider"}
+  ],
+  "foreign": {
+    "downcalls": [
+      { "returnType": "jdouble", "parameterTypes": ["void*"] },
+      { "returnType": "jint", "parameterTypes": ["jint", "void*", "jlong"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "jint", "jint", "jint", "void*", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "jint", "jlong", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "jint", "void*", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "jint", "void*", "void*", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "jint", "jint", "void*", "jint", "jint", "jint", "void*"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "jint", "jint", "void*", "void*"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "jint", "void*", "jint", "jint", "jint", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "jint", "void*", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "jlong"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*", "jint", "jint", "void*", "void*"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*", "void*", "void*", "void*"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*", "void*"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*"] },
+      { "returnType": "jint", "parameterTypes": ["void*"] },
+      { "returnType": "jint", "parameterTypes": [] },
+      { "returnType": "jlong", "parameterTypes": ["void*", "jlong", "jint"] },
+      { "returnType": "void", "parameterTypes": ["jint"] },
+      { "returnType": "void", "parameterTypes": ["void*", "jint", "jint"] },
+      { "returnType": "void", "parameterTypes": ["void*", "jint"] },
+      { "returnType": "void", "parameterTypes": ["void*", "void*", "jint", "jlong", "jlong"] },
+      { "returnType": "void", "parameterTypes": ["void*", "void*", "jint"] },
+      { "returnType": "void", "parameterTypes": ["void*", "void*", "void*", "jint", "void*", "jint"] },
+      { "returnType": "void", "parameterTypes": ["void*", "void*", "void*", "jint"] },
+      { "returnType": "void", "parameterTypes": ["void*", "void*", "void*"] },
+      { "returnType": "void", "parameterTypes": ["void*", "void*"] },
+      { "returnType": "void", "parameterTypes": ["void*"] },
+      { "returnType": "void*", "parameterTypes": ["jint", "jint", "jint", "jint", "jint", "jint", "jint", "void*", "void*", "void*"] },
+      { "returnType": "void*", "parameterTypes": ["jint"] },
+      { "returnType": "void*", "parameterTypes": ["jlong"] },
+      { "returnType": "void*", "parameterTypes": ["void*", "jint", "jint", "void*", "void*", "void*", "void*"] },
+      { "returnType": "void*", "parameterTypes": ["void*", "jint", "jint"] },
+      { "returnType": "void*", "parameterTypes": ["void*", "jint"] },
+      { "returnType": "void*", "parameterTypes": ["void*", "void*", "jlong", "void*"] },
+      { "returnType": "void*", "parameterTypes": ["void*", "void*", "void*", "jint"] },
+      { "returnType": "void*", "parameterTypes": ["void*", "void*"] },
+      { "returnType": "void*", "parameterTypes": ["void*"] },
+      { "returnType": "void*", "parameterTypes": [] }
+    ],
+    "upcalls": [
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*"] },
+      { "returnType": "jlong", "parameterTypes": ["void*", "jlong", "jint"] },
+      { "returnType": "void", "parameterTypes": ["jint", "void*", "void*", "void*"] }
+    ]
+  }
+}

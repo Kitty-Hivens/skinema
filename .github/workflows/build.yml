@@ -388,6 +388,143 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # The check program built as a GraalVM native image against skinema-core's
+  # jar and the reachability metadata that jar ships, then run. That is what a
+  # consumer's native build sees: a foreign shape, an upcall target or a JDK
+  # entry missing from the metadata fails at the call, which no JVM run can
+  # show. Every path of the library that reaches the foreign linker is driven
+  # once -- a file, a seekable stream through the avio upcalls, a forward-only
+  # stream through the shared demuxer (which closes a shared arena, the one
+  # thing the jar's native-image.properties unlocks an option for), libass with
+  # its silencing callback, and the JavaSound sink.
+  #
+  # Three platforms rather than seven. What the metadata describes is this
+  # library's own call surface, which is identical everywhere; what differs per
+  # platform is the JDK half, and that is JavaSound alone. The agent output is
+  # uploaded because that half can only be RECORDED, per platform -- the
+  # entries committed in the test resources were taken from such a run.
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: macos-15
+            platform: macos-arm64
+          - os: windows-latest
+            platform: windows-x64
+    runs-on: ${{ matrix.os }}
+    # The audio sink is REPORTED here rather than held open, and no row sets
+    # SKINEMA_CHECK_REQUIRE_AUDIO, because no hosted runner can carry that
+    # check: the ubuntu and windows images have no output device at all (the
+    # test job's own notes say the same of snd-dummy), and the one runner that
+    # does have a device is macOS, where native-image copies no audio library
+    # into the image -- its build artifacts list the executable and nothing
+    # else, while Linux gets libjsound.so and Windows jsound.dll. So the sink
+    # cannot open in a macOS image whatever the metadata says, and the JVM on
+    # that same runner opens a line happily. A developer machine with a device
+    # is where the sink is held to open, with
+    # SKINEMA_CHECK_REQUIRE_AUDIO=1 ./gradlew :skinema-core:nativeCheck; that
+    # is how the Linux side was proven. What this job keeps watching for is
+    # the day a macOS image stops saying it.
+    # An image takes two to five minutes to build on top of the bundle
+    # download, and a hosted runner's package manager has hung before.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      # GraalVM is both the image builder and the Gradle JVM here, so the
+      # toolchain resolves to it and nativeCheckBuild finds native-image
+      # through JAVA_HOME without being told. Community rather than Oracle's
+      # build: same image, a licence a library can depend on.
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+        with:
+          java-version: '25'
+          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      # The CLI generates the clips the check decodes; libass and libva are the
+      # host libraries the full bundle expects, as in the test job.
+      - name: Install ffmpeg CLI (fixtures), libass
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Linux)
+              sudo apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 \
+                -o Acquire::http::Timeout=30 update
+              sudo apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 \
+                -o Acquire::http::Timeout=30 install -y ffmpeg libass9 libva2
+              ;;
+            Windows) choco install -y ffmpeg ;;
+            macOS)   brew install ffmpeg libass ;;
+          esac
+
+      # The same bundle the test job runs against, resolved the same way: the
+      # tag follows nativesVersion, and the cache key tracks the asset's upload
+      # time because the rolling release replaces bytes in place.
+      - name: Resolve the bundle tag and revision
+        id: natives-rev
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          nv=$(sed -n 's/^nativesVersion=//p' gradle.properties)
+          tag="natives-${nv%%-*}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          rev=$(gh api "repos/${{ github.repository }}/releases/tags/$tag" \
+            --jq '[.assets[] | select(.name == "skinema-natives-full-${{ matrix.platform }}.tar.gz")][0].updated_at' \
+            2>/dev/null | tr -dc '0-9TZ:-' || true)
+          echo "rev=${rev:-run-${{ github.run_id }}}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the trimmed natives bundle
+        id: libav-cache
+        uses: actions/cache@v6
+        with:
+          path: libav-bundle
+          key: skinema-${{ steps.natives-rev.outputs.tag }}-full-${{ matrix.platform }}-${{ steps.natives-rev.outputs.rev }}
+
+      - name: Download the trimmed natives bundle
+        if: steps.libav-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.natives-rev.outputs.tag }}
+        run: |
+          mkdir -p libav-bundle
+          curl -fsSL -o bundle.tar.gz \
+            "https://github.com/${{ github.repository }}/releases/download/$TAG/skinema-natives-full-${{ matrix.platform }}.tar.gz"
+          tar -xzf bundle.tar.gz -C libav-bundle
+
+      - name: Point skinema at the bundle under test
+        shell: bash
+        run: |
+          base="$PWD"
+          if [ "${{ runner.os }}" = "Windows" ]; then base="$(pwd -W)"; fi
+          echo "SKINEMA_LIBAV_DIR=$base/libav-bundle" >> "$GITHUB_ENV"
+
+      - name: Build and run the native image
+        shell: bash
+        run: ./gradlew :skinema-core:nativeCheck -Pskinema.android=false
+
+      # What the JVM run observed, which is the only way the JDK half of the
+      # metadata is learned. Kept even when the check failed, since a failure
+      # on the JavaSound step is exactly when it is wanted.
+      - name: Record what the JVM run observes
+        if: always()
+        shell: bash
+        run: ./gradlew :skinema-core:nativeAgentRun -Pskinema.android=false
+
+      - name: Keep the agent output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-agent-${{ matrix.platform }}
+          path: skinema-core/build/native-agent/
+          if-no-files-found: warn
+          retention-days: 14
+
   # The Android target: both libraries compiled for it, the demo app built,
   # and the device suites run on an emulator, since MediaCodec, the GL
   # bridge and ExoPlayer exist on a device and nowhere else. One current API
