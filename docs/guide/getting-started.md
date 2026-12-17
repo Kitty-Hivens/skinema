@@ -7,7 +7,7 @@ integration module (it brings `-core` and `-skiko` transitively) plus
 the native runtime for every platform you ship:
 
 ```kotlin
-implementation("dev.hivens:skinema-compose:0.10.0")   // brings -core and -skiko
+implementation("dev.hivens:skinema-compose:0.10.1")   // brings -core and -skiko
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-x64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-arm64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-musl-x64")
@@ -22,9 +22,9 @@ The two versions move independently, so take the pair the release notes name.
 plus a repack revision, because the bundles change far less often than the
 library does. It is not expected to match the library version, and the
 soname the loader asks for is what ties a library release to a bundle:
-0.10.0 is the n9.1 line, and an FFmpeg 8 bundle will not resolve against it.
+0.10.1 is the n9.1 line, and an FFmpeg 8 bundle will not resolve against it.
 
-0.10.0 compiles against Skiko 0.156.1, the copy Compose Multiplatform 1.13.0
+0.10.1 compiles against Skiko 0.156.1, the copy Compose Multiplatform 1.13.0
 ships. Skiko is `compileOnly`, so what runs is your Compose's own copy, which
 makes 1.13 a floor rather than a preference, and it moved in 0.10.0. On
 Compose 1.12 take 0.9.0, on anything older 0.7.0. On Android the same bump
@@ -58,7 +58,7 @@ coordinates through the module metadata and needs nothing of that.
 
 ### On Android
 
-The same `implementation("dev.hivens:skinema-compose:0.10.0")` resolves to the
+The same `implementation("dev.hivens:skinema-compose:0.10.1")` resolves to the
 Android build, with no natives to add and nothing else on this page applying:
 the engine there is Media3 on the platform's decoders, and minSdk is 29. See
 [android.md](android.md).
@@ -127,6 +127,39 @@ one of:
 or grant your own named module. If you use Compose, Skiko needs the
 same grant, so `ALL-UNNAMED` is the simple choice for an application
 launcher.
+
+## A GraalVM native image
+
+`skinema-core`'s jar carries its own reachability metadata under
+`META-INF/native-image/dev.hivens/skinema-core/`, so `native-image` needs no
+configuration from you for the library itself: every foreign call shape, the
+callbacks FFmpeg and libass make back into it, and the JDK entries the audio
+sink needs are all declared there, along with the `SharedArenaSupport` option
+a forward-only stream's demuxer needs. Pass
+`--enable-native-access=ALL-UNNAMED` to `native-image` as well as to the
+launcher.
+
+Two things are yours to arrange:
+
+- **The natives.** The bundle is deliberately not registered as an image
+  resource, because a binary carrying its own FFmpeg duplicates tens of
+  megabytes on a machine that has the libraries anyway. In an image the
+  classpath probe finds nothing, so point `skinema.libav.dir` or
+  `SKINEMA_LIBAV_DIR` at the av* set you ship beside the binary, or let it
+  fall through to a system FFmpeg of the pinned major. To put the bundle
+  inside the image instead, register `dev/hivens/skinema/natives/**` as a
+  resource in your own metadata.
+- **The audio sink**, if you use the built-in one. `native-image` writes
+  `libjsound` next to the executable and the platform's audio code looks for
+  it under `java.home`, which an image does not set, so run with
+  `-Djava.home=<the directory holding libjsound>`. On macOS that library is
+  not written at all and the sink cannot open however the image is run --
+  there, hand `VideoPlayer` a `sink` of your own and play through your audio
+  library.
+
+Everything else is exercised in a real image on Linux, macOS and Windows
+before each release: a file, a seekable stream, a forward-only stream, a
+rendered subtitle frame and an audio line.
 
 ## Your first player
 
