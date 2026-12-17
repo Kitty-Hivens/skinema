@@ -1,8 +1,10 @@
 package dev.hivens.skinema.ass
 
 import dev.hivens.skinema.Debug
+import dev.hivens.skinema.libav.Foreign
 import dev.hivens.skinema.libav.Libav
 import dev.hivens.skinema.libav.Os
+import dev.hivens.skinema.libav.Upcall
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
@@ -13,8 +15,6 @@ import java.lang.foreign.ValueLayout.JAVA_BYTE
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.invoke.MethodHandle
-import java.lang.invoke.MethodHandles
-import java.lang.invoke.MethodType
 
 /**
  * Hand-written downcalls to libass -- the ASS/SSA renderer behind text
@@ -43,6 +43,13 @@ object Ass {
         Os.MAC -> "lib$base.$major.dylib"
         Os.WINDOWS -> "lib$base-$major.dll"
     }
+
+    /**
+     * The message callback that silences libass. Declared on the object rather
+     * than inside [Bindings], so it reaches the GraalVM metadata on a machine
+     * that cannot load libass at all.
+     */
+    private val SILENCE = Upcall.Empty(FunctionDescriptor.ofVoid(JAVA_INT, ADDRESS, ADDRESS, ADDRESS))
 
     private class Bindings {
         private val linker = Linker.nativeLinker()
@@ -78,6 +85,9 @@ object Ass {
         private val ass = lookup("ass", 9)
 
         private fun fn(name: String, descriptor: FunctionDescriptor): MethodHandle {
+            // The one place libass handles are bound, so recording here covers
+            // every shape the GraalVM metadata has to carry (see [Foreign]).
+            Foreign.downcall(descriptor)
             val symbol = ass.find(name).orElseThrow { UnsatisfiedLinkError("libass exports no '$name'") }
             return linker.downcallHandle(symbol, descriptor)
         }
@@ -109,21 +119,8 @@ object Ass {
             FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS),
         )
 
-        // The silencing stub: MethodHandles.empty IS the no-op -- no
-        // reflection, nothing to keep alive but the stub itself.
-        val silentStub: MemorySegment = linker.upcallStub(
-            MethodHandles.empty(
-                MethodType.methodType(
-                    Void.TYPE,
-                    Int::class.javaPrimitiveType,
-                    MemorySegment::class.java,
-                    MemorySegment::class.java,
-                    MemorySegment::class.java,
-                ),
-            ),
-            FunctionDescriptor.ofVoid(JAVA_INT, ADDRESS, ADDRESS, ADDRESS),
-            Arena.global(),
-        )
+        // The silencing stub: nothing to keep alive but the stub itself.
+        val silentStub: MemorySegment = SILENCE.stub(Arena.global())
 
         init {
             val v = version.invoke() as Int

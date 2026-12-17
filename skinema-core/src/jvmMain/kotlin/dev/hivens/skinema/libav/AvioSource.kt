@@ -3,14 +3,12 @@ package dev.hivens.skinema.libav
 import dev.hivens.skinema.Debug
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
-import java.lang.foreign.Linker
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.ADDRESS
 import java.lang.foreign.ValueLayout.JAVA_BYTE
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.invoke.MethodHandles
-import java.lang.invoke.MethodType
 
 /**
  * Wraps a [MediaSource] in a custom AVIOContext so the demuxer pulls bytes
@@ -26,7 +24,6 @@ import java.lang.invoke.MethodType
 internal class AvioSource(arena: Arena, private val source: MediaSource) {
 
     private val scratch = ByteArray(LibavAbi.AVIO_BUFFER_SIZE)
-    private val linker = Linker.nativeLinker()
 
     // Mirror of the source's byte position, so a SEEK_CUR can resolve to an
     // absolute offset without the source having to track it.
@@ -42,23 +39,10 @@ internal class AvioSource(arena: Arena, private val source: MediaSource) {
 
     private val freed = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private val readStub: MemorySegment = linker.upcallStub(
-        MethodHandles.lookup().bind(
-            this, "readPacket",
-            MethodType.methodType(Integer.TYPE, MemorySegment::class.java, MemorySegment::class.java, Integer.TYPE),
-        ),
-        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT),
-        arena,
-    )
+    // This class's own lookup: the stubs bind methods of this instance.
+    private val readStub: MemorySegment = READ.stub(MethodHandles.lookup(), this, arena)
 
-    private val seekStub: MemorySegment = linker.upcallStub(
-        MethodHandles.lookup().bind(
-            this, "seekPacket",
-            MethodType.methodType(java.lang.Long.TYPE, MemorySegment::class.java, java.lang.Long.TYPE, Integer.TYPE),
-        ),
-        FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG, JAVA_INT),
-        arena,
-    )
+    private val seekStub: MemorySegment = SEEK.stub(MethodHandles.lookup(), this, arena)
 
     private val buffer = Libav.avMalloc(LibavAbi.AVIO_BUFFER_SIZE.toLong())
 
@@ -159,5 +143,20 @@ internal class AvioSource(arena: Arena, private val source: MediaSource) {
         ptrPtr.set(ADDRESS, 0, context)
         Libav.avioContextFree(ptrPtr)
         runCatching { source.close() }.onFailure { Debug.trace("closing the consumer's source", it) }
+    }
+
+    private companion object {
+        // Declared here rather than per instance, so initialising this class
+        // puts both callbacks in the GraalVM metadata even though their stubs
+        // are built per decode session.
+        private val READ = Upcall.Bound(
+            AvioSource::class.java, "readPacket",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT),
+        )
+
+        private val SEEK = Upcall.Bound(
+            AvioSource::class.java, "seekPacket",
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG, JAVA_INT),
+        )
     }
 }
