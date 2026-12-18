@@ -322,17 +322,17 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 // The bindings are valid for exactly one set of FFmpeg soname majors
-// (LibavLibrary), and the natives ride their own version line -- so the two
+// (LibavLibrary), and the natives ride their own version line, so the two
 // coordinates are coupled but a build cannot see it: Gradle resolves them
 // independently and a stale natives pin fails at RUNTIME, per platform, down a
 // fail-closed path a consumer may never notice. This constraint puts the
 // coupling in the published metadata, so bumping the library raises the natives
-// with it -- and it holds for the classifier form the natives are consumed as.
+// with it, and it holds for the classifier form the natives are consumed as.
 //
 // `strictly`, not `require`. Both pin the version a consumer gets by default,
 // but `require` is a floor: it blocks only the downgrade half, so a consumer
 // naming a bundle from a LATER FFmpeg line silently keeps it, and that is the
-// direction the breakage actually comes from -- the library asks for the
+// direction the breakage actually comes from: the library asks for the
 // soname majors of its own line and finds none of them. `strictly` turns that
 // into a resolution conflict at build time instead of a load failure at
 // runtime. A range would be worse still: it resolves to whatever revision is
@@ -471,7 +471,7 @@ tasks.register<Exec>("nativeCheck") {
  * The same program on the JVM under the native-image tracing agent, writing
  * what it observed to build/native-agent. The libav and libass surface is
  * generated from the bindings and never needs recording; what this is for is
- * the JDK's own entries, which differ per platform -- JavaSoundSink's reach
+ * the JDK's own entries, which differ per platform: JavaSoundSink's reach
  * into java.desktop. The entries kept in the test resources came from here.
  */
 tasks.register<Exec>("nativeAgentRun") {
@@ -489,7 +489,7 @@ tasks.register<Exec>("nativeAgentRun") {
     doFirst {
         val java = File(home.get(), if (windowsHost) "bin/java.exe" else "bin/java")
         check(File(java.parentFile, "native-image").exists() || File(java.parentFile, "native-image.cmd").exists()) {
-            "$java is not a GraalVM -- the tracing agent ships with no other JDK"
+            "$java is not a GraalVM, and the tracing agent ships with no other JDK"
         }
         (this as Exec).commandLine(
             java.absolutePath,
