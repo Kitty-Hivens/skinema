@@ -119,8 +119,8 @@ SKINEMA_WRITE_NATIVE_METADATA=1 ./gradlew :skinema-core:jvmTest \
 ```
 
 A callback is declared as an `Upcall` next to the code that installs it,
-never by calling `upcallStub` directly -- a stub built anywhere else is
-missing from the metadata, and the same test says so. To check the result
+never by calling `upcallStub` directly, because a stub built anywhere else
+is missing from the metadata, and the same test says so. To check the result
 the way a consumer meets it, `./gradlew :skinema-core:nativeCheck` builds
 the check program as a native image and runs it; it needs GraalVM, taken
 from `GRAALVM_HOME`, `JAVA_HOME` or the JVM Gradle runs on.

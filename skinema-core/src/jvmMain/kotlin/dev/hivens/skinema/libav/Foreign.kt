@@ -15,7 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * time, so the shipped metadata has to name every downcall shape and every
  * upcall this library can create. Written by hand that file goes stale the
  * first time a binding is added, and the failure lands in a consumer's native
- * build rather than here -- so the file is generated from what the bindings
+ * build rather than here, so the file is generated from what the bindings
  * themselves record, and a test compares it against the committed copy.
  *
  * What it costs at run time is this list: the distinct descriptors bound in the
@@ -44,8 +44,8 @@ internal object Foreign {
  * A native callback, declared where the code that installs it lives.
  *
  * Two things about one have to reach a native image: the [descriptor], which
- * the image needs to build the stub for, and -- where the target is looked up
- * through a [MethodHandles.Lookup] -- the method itself, which an image keeps
+ * the image needs to build the stub for, and, where the target is looked up
+ * through a [MethodHandles.Lookup], the method itself, which an image keeps
  * only when it is registered for reflection. Both come from here, and a
  * declaration registers itself when its owner's class is initialised, so a
  * callback this library can create cannot be missing from the metadata.
@@ -92,7 +92,7 @@ internal sealed class Upcall(val descriptor: FunctionDescriptor) {
     /**
      * A callback that does nothing, which is a whole answer where a native
      * library takes no NULL for one. [MethodHandles.empty] IS the no-op, so
-     * there is no method to register -- only the shape.
+     * there is no method to register, only the shape.
      */
     class Empty(descriptor: FunctionDescriptor) : Upcall(descriptor) {
         fun stub(arena: Arena): MemorySegment = stubOf(MethodHandles.empty(descriptor.toMethodType()), arena)

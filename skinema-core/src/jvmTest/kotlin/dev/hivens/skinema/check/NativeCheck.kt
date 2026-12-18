@@ -23,7 +23,7 @@ import kotlin.system.exitProcess
  *
  * A native image resolves only the foreign calls and reflective lookups the
  * metadata registers, so a missing entry is a failure at the call rather than
- * at the build -- which is why this program exists and why it runs rather than
+ * at the build, which is why this program exists and why it runs rather than
  * only builds. It lives in the test source set, so it stays out of the
  * published jar and keeps `internal` access to the shared demuxer.
  *
@@ -102,7 +102,7 @@ private fun decodeForwardOnlyStream(input: Path) {
 
 /**
  * libass: its own set of downcalls, and the no-op message callback that
- * silences it -- the one upcall with no method behind it.
+ * silences it, the one upcall with no method behind it.
  */
 private fun renderSubtitles() {
     if (!Ass.available) {

@@ -228,7 +228,7 @@ abstract class NativeCheckFixtures : DefaultTask() {
         )
         // The same material as a live muxer writes it, for the forward-only
         // path: no duration up front, and an index a reader meets as it goes.
-        // An mp4 cannot serve that -- its index sits at the end of the file.
+        // An mp4 cannot serve that: its index sits at the end of the file.
         ffmpeg(
             "live.mkv", *picture, *sound,
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "10", "-bf", "0",
@@ -376,7 +376,7 @@ tasks.named<Test>("jvmTest") {
 // at the consumer. Not part of `check`: an image takes minutes to build.
 //
 // Needs GraalVM, taken from GRAALVM_HOME, then JAVA_HOME, then the JVM Gradle
-// itself runs on -- which on a machine whose JDK 25 is a GraalVM needs no
+// itself runs on, which on a machine whose JDK 25 is a GraalVM needs no
 // configuration at all.
 val graalHome = providers.environmentVariable("GRAALVM_HOME")
     .orElse(providers.environmentVariable("JAVA_HOME"))
@@ -391,7 +391,7 @@ val nativeCheckImage = layout.buildDirectory.file(
 /**
  * The media the check decodes, generated as the suite's fixtures are: a file
  * with picture and sound, and the same material muxed as a live stream is
- * written -- no duration up front -- for the forward-only path. An mp4 will
+ * written, with no duration up front, for the forward-only path. An mp4 will
  * not do for that one: its index sits at the end of the file, so a reader that
  * cannot seek never finds it.
  */
@@ -431,7 +431,7 @@ val nativeCheckBuild = tasks.register<Exec>("nativeCheckBuild") {
     doFirst {
         val nativeImage = File(home.get(), if (windows) "bin/native-image.cmd" else "bin/native-image")
         check(nativeImage.exists()) {
-            "no native-image at $nativeImage -- point GRAALVM_HOME at a GraalVM, or run Gradle on one"
+            "no native-image at $nativeImage, point GRAALVM_HOME at a GraalVM or run Gradle on one"
         }
         (this as Exec).commandLine(
             nativeImage.absolutePath,
@@ -459,7 +459,7 @@ tasks.register<Exec>("nativeCheck") {
             // The JDK's audio stack loads libjsound through java.home, which a
             // native image does not set, and the build writes that library next
             // to the executable. Without this the sink refuses to open and the
-            // JavaSound half of the metadata goes unexercised -- which is also
+            // JavaSound half of the metadata goes unexercised, and it is also
             // what a consumer using this sink has to do (see the README).
             "-Djava.home=" + image.get().asFile.parentFile.absolutePath,
             fixtures.get().absolutePath,

@@ -18,7 +18,7 @@
 # sink of their own (the `sink` parameter) never pulls the platform's audio
 # stack into their image. The mixer provider is looked up through the service
 # file, and the three constructors and addFormat are called BY the platform's
-# own native code as it enumerates what the device can do -- hence
+# own native code as it enumerates what the device can do, hence
 # jniAccessible rather than plain reflection.
 #
 # The port mixer rides along because opening a line enumerates every mixer the
