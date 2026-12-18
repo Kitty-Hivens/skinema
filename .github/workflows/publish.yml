@@ -1,11 +1,12 @@
 name: Publish
 
 # Publishing is deliberate, never a side effect of a push. Libraries go out
-# when a vX.Y.Z tag lands; the natives only on an explicit dispatch, and only
-# when their bundles actually changed -- republishing the ~211 MiB of unchanged
-# platform jars with every release is what put dev.hivens over Maven Central's
-# size cap (ROADMAP M17). Both jobs run in the maven-central environment, so
-# the credentials stay behind whatever approval that environment requires.
+# when a vX.Y.Z tag lands. The natives go out only on an explicit dispatch,
+# and only when their bundles actually changed, since republishing the ~211
+# MiB of unchanged platform jars with every release is what put dev.hivens
+# over Maven Central's size cap (ROADMAP M17). Both jobs run in the
+# maven-central environment, so the credentials stay behind whatever approval
+# that environment requires.
 on:
   push:
     tags: ["v*"]
@@ -22,7 +23,7 @@ on:
 
 # Serialised on purpose. Two runs of this would each pass the guard --
 # repo1 lags the portal by tens of minutes, so the already-published
-# check cannot see the other run -- and both would upload, against a
+# check cannot see the other run, and both would upload, against a
 # monthly size cap this account is already at.
 concurrency:
   group: publish-${{ github.event.inputs.target || 'libraries' }}
@@ -33,6 +34,11 @@ jobs:
     if: github.event_name == 'push' || inputs.target == 'libraries'
     runs-on: ubuntu-latest
     environment: maven-central
+    # For the release page below, and on this job alone: the natives job reads
+    # the rolling release and writes nothing. natives.yml declares the same
+    # right at the top of the file, so the default here is not write.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -45,7 +51,7 @@ jobs:
 
       # Nothing else on this path proves the code works. A tag can be pushed to
       # a commit the Build workflow never saw, or one where it was red, and the
-      # publication is signed and auto-released -- to a coordinate that can
+      # publication is signed and auto-released, to a coordinate that can
       # never be reissued. Run the suite here rather than trusting that someone
       # looked, and run it before the signing key enters the job.
       #
@@ -72,7 +78,7 @@ jobs:
       - name: Build and test before publishing anything
         env:
           # What the decode tier must load, and the ceiling its linux row
-          # measures -- the same pair the Build matrix holds that row to.
+          # measures, the same pair the Build matrix holds that row to.
           SKINEMA_REQUIRE_CAPS: "decode,webp,subs,formats,encav1,encopus,cea608"
           SKINEMA_MAX_SKIPPED: "60"
         run: ./gradlew build
@@ -95,7 +101,7 @@ jobs:
           # path already stripped the v. Either way the version starts with a
           # digit, and a leading v would publish coordinates nobody can consume.
           case "$v" in
-            "") echo "::error::no version -- a dispatched run must pass one"; exit 1 ;;
+            "") echo "::error::no version, and a dispatched run must pass one"; exit 1 ;;
             [0-9]*) ;;
             *) echo "::error::version '$v' does not start with a digit"; exit 1 ;;
           esac
@@ -118,14 +124,25 @@ jobs:
           nv=$(sed -n 's/^nativesVersion=//p' gradle.properties)
 
           if curl -fsI -o /dev/null "$base/skinema-core/$v/skinema-core-$v.pom"; then
-            echo "::error::dev.hivens:skinema-core:$v is already on Central -- versions are immutable"
+            echo "::error::dev.hivens:skinema-core:$v is already on Central, and versions are immutable"
             exit 1
           fi
           if ! curl -fsI -o /dev/null "$base/skinema-natives/$nv/skinema-natives-$nv.pom"; then
-            echo "::error::skinema-natives $nv is not on Central yet -- publish the natives first"
+            echo "::error::skinema-natives $nv is not on Central yet, publish the natives first"
             exit 1
           fi
           echo "publishing $v against natives $nv"
+
+      # Rendered before anything is signed, because the upload cannot be
+      # undone: a tag whose version has no CHANGELOG section stops here rather
+      # than leaving a published version with no release page behind it, which
+      # a rerun could not fix, since the guard above refuses a version already
+      # on Central.
+      - name: Render the release notes
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.v }}
+        run: python3 .github/scripts/changelog_section.py CHANGELOG.md "$VERSION" > release-notes.md
 
       - name: Publish core, skiko and compose
         shell: bash
@@ -141,6 +158,22 @@ jobs:
           ./gradlew publishLibraries \
             -PappVersion="$VERSION" \
             --no-configuration-cache
+
+      # The release page for the tag, with that version's CHANGELOG section as
+      # its notes. After the upload, so a page never announces artifacts that
+      # failed to publish, and only for a pushed tag, since a dispatched run
+      # has no tag to hang a release on. The title is the bare version, which
+      # is how every release in this repository is titled.
+      - name: Release page
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.v }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$VERSION" \
+            --notes-file release-notes.md \
+            --verify-tag
 
   natives:
     if: github.event_name == 'workflow_dispatch' && inputs.target == 'natives'
@@ -178,7 +211,7 @@ jobs:
 
           if curl -fsI -o /dev/null \
             "https://repo1.maven.org/maven2/dev/hivens/skinema-natives/$nv/skinema-natives-$nv.pom"; then
-            echo "::error::skinema-natives $nv is already on Central -- bump the revision in gradle.properties"
+            echo "::error::skinema-natives $nv is already on Central, bump the revision in gradle.properties"
             exit 1
           fi
 
@@ -188,7 +221,7 @@ jobs:
           for tier in core decode full; do
             # Must match skinema-natives/build.gradle.kts. A platform missing
             # here passes the guard, passes the immutability check, and fails
-            # inside the publish -- after the environment approval, with the
+            # inside the publish, after the environment approval, with the
             # signing key already in the job.
             for platform in linux-x64 linux-arm64 linux-musl-x64 linux-musl-arm64 windows-x64 windows-arm64 macos-arm64; do
               name="skinema-natives-$tier-$platform.tar.gz"
@@ -200,8 +233,8 @@ jobs:
               fi
               echo "$line"
 
-              # Presence is not enough. The tag rolls -- a targeted rebuild
-              # replaces one asset and leaves the rest -- so all 24 can be
+              # Presence is not enough. The tag rolls, since a targeted rebuild
+              # replaces one asset and leaves the rest, so all 24 can be
               # there while some came from a different FFmpeg line or a
               # different feature set. Read each bundle's own manifest instead
               # of trusting the file name, because these bytes become 24
