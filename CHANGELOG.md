@@ -1,0 +1,39 @@
+# Changelog
+
+The notes each release goes out with. `.github/scripts/changelog_section.py`
+renders a version's section into the GitHub release page, so a tag whose
+version has no section here stops the publish before it uploads anything.
+
+Releases before 0.10.1 have their notes on the
+[releases page](https://github.com/Kitty-Hivens/skinema/releases) and were
+written there rather than here, so this file starts where the rendering does.
+The reasoning behind each change, which is a different thing from what a
+release contains, lives in ROADMAP.md.
+
+## [0.10.1] - 2026-12-18
+
+**GraalVM native image support.** `skinema-core`'s jar now carries its own
+reachability metadata, which `native-image` picks up with no configuration from
+you: every foreign call shape the bindings use, the four callbacks FFmpeg and
+libass make back into the library, and the JDK entries the built-in audio sink
+needs. It also unlocks `SharedArenaSupport`, which a forward-only stream's
+shared demuxer needs in order to release its native state at the close.
+
+Two things stay yours to arrange. The natives bundle is deliberately not
+registered as an image resource, because a binary carrying its own FFmpeg
+duplicates tens of megabytes on a machine that has the libraries anyway: point
+`skinema.libav.dir` or `SKINEMA_LIBAV_DIR` at the av* set you ship beside the
+binary, or let it fall through to a system FFmpeg of the pinned major. And the
+built-in `JavaSoundSink` needs `-Djava.home=<the directory holding libjsound>`,
+because `native-image` writes that library next to the executable while the
+platform's audio code looks for it under `java.home`. On macOS no audio library
+is written into the image at all, so there the built-in sink cannot open and a
+consumer hands `VideoPlayer` a `sink` of their own.
+
+The metadata is generated from the bindings and held against the committed file
+by a test, and a check program is built as a native image in CI on Linux, macOS
+and Windows and run over every path that reaches the linker: a file, a seekable
+stream, a forward-only stream, a rendered subtitle frame and an audio line.
+
+No API changes. `skinema-natives` stays at `9.1-1`, so pair this release with
+the bundles you already have.
