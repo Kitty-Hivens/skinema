@@ -393,7 +393,7 @@ jobs:
   # consumer's native build sees: a foreign shape, an upcall target or a JDK
   # entry missing from the metadata fails at the call, which no JVM run can
   # show. Every path of the library that reaches the foreign linker is driven
-  # once -- a file, a seekable stream through the avio upcalls, a forward-only
+  # once: a file, a seekable stream through the avio upcalls, a forward-only
   # stream through the shared demuxer (which closes a shared arena, the one
   # thing the jar's native-image.properties unlocks an option for), libass with
   # its silencing callback, and the JavaSound sink.
@@ -401,7 +401,7 @@ jobs:
   # Three platforms rather than seven. What the metadata describes is this
   # library's own call surface, which is identical everywhere; what differs per
   # platform is the JDK half, and that is JavaSound alone. The agent output is
-  # uploaded because that half can only be RECORDED, per platform -- the
+  # uploaded because that half can only be RECORDED, per platform, and the
   # entries committed in the test resources were taken from such a run.
   native:
     strategy:
@@ -420,8 +420,8 @@ jobs:
     # check: the ubuntu and windows images have no output device at all (the
     # test job's own notes say the same of snd-dummy), and the one runner that
     # does have a device is macOS, where native-image copies no audio library
-    # into the image -- its build artifacts list the executable and nothing
-    # else, while Linux gets libjsound.so and Windows jsound.dll. So the sink
+    # into the image (its build artifacts list the executable and nothing
+    # else), while Linux gets libjsound.so and Windows jsound.dll. So the sink
     # cannot open in a macOS image whatever the metadata says, and the JVM on
     # that same runner opens a line happily. A developer machine with a device
     # is where the sink is held to open, with

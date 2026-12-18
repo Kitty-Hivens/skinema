@@ -2106,7 +2106,7 @@ README once the library is usable.
   `upcallStub` outside `Foreign.kt`, fails the suite, and the declaration
   count is held against the registry so a callback in a class the test does
   not initialise cannot drop out. `chooseHwFormatUpcall` is a top-level value
-  for the reason `loadFailureMessage` is one -- touching `Libav` loads the
+  for the reason `loadFailureMessage` is one: touching `Libav` loads the
   libraries, and what a native image has to be told must be readable on a
   machine that has none.
 
@@ -2120,10 +2120,10 @@ README once the library is usable.
 
   **Verified in a real image rather than by inspection**, which is the whole
   point of the check: `:skinema-core:nativeCheck` builds a check program
-  against the jar and RUNS it -- a file with hardware decode, a seekable
-  stream through the avio upcalls, a forward-only stream through the shared
-  demuxer, a rendered subtitle frame and an audio line -- on Linux, macOS and
-  Windows in CI. Only the JDK half of the metadata cannot be generated, and
+  against the jar and RUNS it, on Linux, macOS and Windows in CI: a file with
+  hardware decode, a seekable stream through the avio upcalls, a forward-only
+  stream through the shared demuxer, a rendered subtitle frame and an audio
+  line. Only the JDK half of the metadata cannot be generated, and
   `:skinema-core:nativeAgentRun` records it; a macOS run recorded the same
   four entries as Linux, so the file is not one platform's.
 
@@ -2140,8 +2140,8 @@ README once the library is usable.
   check read that exception as "no device here" and passed on macOS while the
   sink was dead there. So the caller says instead
   (`SKINEMA_CHECK_REQUIRE_AUDIO=1` means a line the JVM can open exists
-  here), no CI row sets it -- the two runners with no device cannot carry it
-  and the one with a device is the one whose image cannot use it -- and a
+  here), and no CI row sets it, because the two runners with no device cannot
+  carry it and the one with a device is the one whose image cannot use it. A
   developer machine with a device is where it is held, which is where the
   Linux side was proven.
 
@@ -2311,7 +2311,7 @@ and a release that moves it says so in its notes -- 0.10.0 did.
   answered by construction, not by a platform test: every `libraryLookup`
   takes `Arena.global()`, so the libraries load once and stay for the life of
   the process. There is no unload path whose semantics could differ per OS.
-  That is the choice rather than an oversight -- a decode thread outlives any
+  That is the choice rather than an oversight: a decode thread outlives any
   single player, and an upcall stub freed while FFmpeg still holds the
   pointer is a crash rather than an error.
 
@@ -2319,9 +2319,9 @@ and a release that moves it says so in its notes -- 0.10.0 did.
   which was true of the two that existed when it was written (libass's
   silencer and get_format, both process-lived) and has not been true since
   M15. The two avio callbacks are bound per source and live in the arena of
-  the session that made them -- a confined one for a decoder, M24's SHARED
-  one for a stream's demuxer -- because a stub must die with the source it
-  reads, not outlive it for the process. The stated reasoning is unaffected,
+  the session that made them (a confined one for a decoder, M24's SHARED one
+  for a stream's demuxer), because a stub must die with the source it reads
+  rather than outlive it for the process. The stated reasoning is unaffected,
   since those stubs are freed exactly when FFmpeg has stopped holding them.
   What it does affect is a native image, which supports closing a shared
   arena only under `SharedArenaSupport`: see M25. What IS per-OS is LOADING, and each half of it has its own gate:

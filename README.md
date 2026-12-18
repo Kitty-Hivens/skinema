@@ -143,18 +143,18 @@ an image does not set. Run with `-Djava.home=<the directory holding
 libjsound>`, or play through a sink of your own.
 
 On macOS there is nothing to point it at. `native-image` copies no audio
-library into a macOS image at all -- Linux gets `libjsound.so` and Windows
-`jsound.dll`, macOS gets neither -- so the built-in sink cannot open there
-however the image is run, and the refusal reads exactly like a machine with no
+library into a macOS image at all (Linux gets `libjsound.so`, Windows
+`jsound.dll`, macOS neither), so the built-in sink cannot open there however
+the image is run, and the refusal reads exactly like a machine with no
 device. Hand `VideoPlayer` a `sink` of your own and play through your audio
 library. Linux is proven on a machine with a real device; Windows gets its
 library the same way and has not been proven on one.
 
 What holds the metadata to the code: it is generated from the bindings
 themselves and compared against the committed file by a test, and a check
-program is built as a native image in CI and run -- a file, a seekable stream,
-a forward-only one, a rendered subtitle frame and an audio line, which is every
-path here that reaches the linker.
+program is built as a native image in CI and run over every path here that
+reaches the linker: a file, a seekable stream, a forward-only one, a rendered
+subtitle frame and an audio line.
 
 ## Platforms
 

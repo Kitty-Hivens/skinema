@@ -41,7 +41,7 @@ class NativeImageMetadataTest {
         Fixtures.assumeDecodeEnvironment()
         // Not Fixtures.assumeSubtitleRendering: what this needs is the libass
         // handles bound, not a bundle that can also decode a subtitle stream.
-        assumeTrue(Ass.available, "libass not loadable here -- its downcall shapes would be missing")
+        assumeTrue(Ass.available, "libass not loadable here, so its downcall shapes would be missing")
         forceBindings()
 
         val expected = render()
@@ -121,7 +121,7 @@ class NativeImageMetadataTest {
 
     /**
      * The same for the downcall shapes, which are recorded as the handles are
-     * bound -- so this one does load the libraries. [Ass] swallows its own
+     * bound, so this one does load the libraries. [Ass] swallows its own
      * load failure, hence the gate above rather than here.
      */
     private fun forceBindings() {
