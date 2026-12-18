@@ -1,8 +1,8 @@
-# skinema -- roadmap and working memory
+# skinema roadmap and working memory
 
 This file is the project's memory. Decisions land here together with their
 reasoning so work can resume after any pause without re-deriving them. When
-a decision changes, edit the entry and say why -- do not silently rewrite.
+a decision changes, edit the entry and say why, rather than silently rewriting it.
 
 ## 1. Why this exists
 
@@ -14,7 +14,7 @@ smallest honest stack: FFmpeg for decoding (the only realistic cross-format
 engine), hand-written FFM bindings (no JNI, no generated monster), Skia
 images out, a composable on top.
 
-Primary consumer: the Nexira launcher -- animated and video backgrounds,
+Primary consumer: the Nexira launcher, with animated and video backgrounds,
 later transparent video overlays for its widget system. The consumer shapes
 every scope call below: a background renderer may refuse a weird file; an
 editor may not. We are the former.
@@ -23,7 +23,7 @@ editor may not. We are the former.
 
 - **Consumer-shaped, product-clean.** The API grows under consumer-shaped
   pressure from a harness inside this repo (the demo grown into a
-  background testbed), never against imagination -- but the primary
+  background testbed), never against imagination, but the primary
   consumer adopts only published artifacts once the hard problem is
   solved end-to-end, natives included. The product is not a test bench,
   and a half-solved library is worth less than none.
@@ -45,7 +45,7 @@ editor may not. We are the former.
 ```
 skinema-core      FFM bindings + demux/decode loop + pacing primitives
                   emits VideoFrame(buffer RGBA, width, height, ptsNanos)
-                  zero UI dependencies -- usable from any frontend
+                  zero UI dependencies, usable from any frontend
 skinema-skiko     VideoFrame -> org.jetbrains.skia.Image (one memcpy)
 skinema-compose   VideoSurface composable, redraws on the player's changes
 ```
@@ -72,13 +72,13 @@ tells a hidden window.)
 
 Audio (designed now, built later): pacing depends only on the `MediaClock`
 interface. Silent playback runs on the wall-time `PlaybackClock`; when a
-player gains sound, its audio sink becomes the clock -- a DAC consumes
+player gains sound, its audio sink becomes the clock, because a DAC consumes
 samples at its own immutable rate, so audio masters and video follows,
 never the reverse. Bolting sound onto a video API built around a wall
 clock is how players end up with two competing clocks; the seam exists
 precisely so nothing inverts later. Each player owns its sink and syncs
 itself; simultaneous sources stay independent because the OS audio server
-(PipeWire / WASAPI / CoreAudio) mixes client streams -- there is
+(PipeWire / WASAPI / CoreAudio) mixes client streams, and there is
 deliberately no global media clock and no in-process mixer. Volume policy
 and ducking across sources are the consumer's domain. swresample and the
 audio decoders sit in the pin and the trimmed-build whitelist for exactly
@@ -87,7 +87,7 @@ this.
 ## 4. FFmpeg pin
 
 Pinned line: **FFmpeg n9.1.x, LGPL, shared** (pinned 2026-12; n9.0.x from 2026-08, n8.1.x before that).
-The n8.1 -> n9.0 move changed no struct offset the bindings read -- only the
+The n8.1 -> n9.0 move changed no struct offset the bindings read, only the
 six sonames and `AV_CODEC_ID_VP9`, both re-captured with the oracle.
 
 The n9.0 -> n9.1 move inside the major changed less still, and that is measured
@@ -110,8 +110,8 @@ library is still on 9.0 is unaffected.
 
 Rules:
 
-- Load by exact soname (`libavformat.so.63`), never the bare name -- majors
-  coexist on real systems and the unversioned symlink belongs to -dev
+- Load by exact soname (`libavformat.so.63`), never the bare name, because
+  majors coexist on real systems and the unversioned symlink belongs to -dev
   packages. The table lives in `LibavLibrary` with a matching test.
 - `avformat_version()` (and siblings) are checked right after load; a major
   mismatch is a clean refusal, not a compatibility dance.
@@ -139,24 +139,24 @@ h264, hevc, vp8, vp9, av1 (libdav1d for software decode, since the native
 av1 decoder has no software path and runs only behind a hwaccel: corrected
 2026-09-27, this said the native decoder was too slow, see M11), mjpeg,
 png, webp; audio decoders aac, ac3/eac3, alac, opus, vorbis, mp3, flac and
-WAV pcm (s16/s24/s32/float -- the real-life set
+WAV pcm (s16/s24/s32/float, the real-life set
 added 2026-06-11: movie-rip tracks, m4a lossless, DAW exports);
 libswscale + libswresample; libavfilter trimmed to exactly the
 playback-rate chain (atempo + abuffer/abuffersink, added in M8);
 subtitle demuxers (ass, srt, webvtt, sup) and decoders (ass/ssa,
 srt/subrip, mov_text, webvtt, pgssub, dvdsub) since M9. The M9 bundles
 also carry libass (shared, soname 9; static freetype + harfbuzz folded
-in, symbols hidden) and fribidi (shared -- LGPL must not fold into the
-libass binary; the webp-pair preload pattern resolves it). Linux links
+in, symbols hidden) and fribidi (shared, because LGPL must not fold into the
+libass binary, and the webp-pair preload pattern resolves it). Linux links
 the system fontconfig (universal on desktops); Windows uses DirectWrite,
-macOS CoreText. libunibreak is deliberately off -- optional, and a
+macOS CoreText. libunibreak is deliberately off, being optional, and a
 system copy must not become a silent dependency. Expected size: 11-15 MB
 per platform against ~70 MB for a full build.
 
 Modular tiers (M16, 2026-06): the whitelist above is the union, not a
 single fixed bundle. `tools/build-natives.sh` assembles it from a FEATURES
-set -- each feature gates both its source-built dependency and its slice of
-the demuxer/decoder/parser/encoder/muxer list -- so one script produces
+set, where each feature gates both its source-built dependency and its slice
+of the demuxer/decoder/parser/encoder/muxer list, so one script produces
 three curated tiers, because some support (the libass stack above all)
 weighs a lot and not every consumer wants it. The always-on base is the
 core playback set (H.264/HEVC, the native audio decoders, the still images,
@@ -172,8 +172,8 @@ Three of the five encoder features carry no GPL surface, so they ride
 `decode` as well as `full`. `enc-vaapi` (M13) is the hardware H.264/HEVC
 encoder, whose codec lives in the GPU driver; it is Linux/VAAPI only and a
 no-op elsewhere. `enc-av1` (SVT-AV1) and `enc-opus` (libopus) are BSD
-software encoders and run everywhere. So the LGPL tier can WRITE -- AV1
-video, Opus/AAC/FLAC audio, and H.264/HEVC through the GPU on Linux -- and
+software encoders and run everywhere. So the LGPL tier can WRITE AV1
+video, Opus/AAC/FLAC audio, and H.264/HEVC through the GPU on Linux, and
 what the GPL tier buys is specifically SOFTWARE H.264 and HEVC.
 
 The `formats` feature is every native decoder, demuxer, parser and bitstream
@@ -198,7 +198,7 @@ the encoders and muxers still named one by one, so the bundle is broad on the
 way in and narrow on the way out.
 
 A bundle stays LGPL until `enc-h264` or `enc-hevc` pulls in GPL x264/x265, so
-`core` and `decode` are LGPL and only `full` is GPL -- the LGPL path is a
+`core` and `decode` are LGPL and only `full` is GPL. The LGPL path is a
 first-class tier now, for writing as well as reading, not "ship your own
 FFmpeg". enc-hevc (x265) ships on every platform since the source patch that
 answered issue #22 (x265 4.1 sets pre-3.5 cmake policies to OLD, which cmake
@@ -208,7 +208,7 @@ natives module publishes each as the classifier `<tier>-<platform>`.
 
 ## 5. Bindings
 
-Surface: roughly 30 functions -- avformat_open_input,
+Surface: roughly 30 functions, namely avformat_open_input,
 avformat_find_stream_info, av_find_best_stream, av_read_frame,
 av_seek_frame, avformat_close_input; avcodec_find_decoder,
 avcodec_alloc_context3, avcodec_parameters_to_context, avcodec_open2,
@@ -241,13 +241,13 @@ Known traps (each verified the hard way elsewhere; do not rediscover):
    failed call answers with an errno while FFmpeg's log names the cause, so
    the level is a knob (`skinema.libav.log` / `SKINEMA_LIBAV_LOG`) that
    stays quiet unless a run asks. See issue 116.
-3. FFM pointer dereferences need `.reinterpret(size)` -- a raw pointer read
+3. FFM pointer dereferences need `.reinterpret(size)`, since a raw pointer read
    yields a zero-length segment and an IndexOutOfBoundsException on first
    access.
 4. `MethodHandle.invoke`, not `invokeExact`, and that is measured rather
    than assumed. `invokeExact` needs every call site's static types to match
    its handle exactly, and a mismatch is a `WrongMethodTypeException` at
-   runtime rather than a compile error -- across two hundred bindings. What
+   runtime rather than a compile error, across two hundred bindings. What
    it buys here is nothing: 50M calls of a trivial native function came out
    at 9 to 13 ns per call either way, the difference inside the run-to-run
    noise and negative in two of three rounds. Nothing here calls libav per
@@ -267,12 +267,12 @@ UI side:        latest-frame mailbox; acquire the freshest; drop late
 
 - Decoded video is YUV; swscale converts to RGBA at one chokepoint. The
   whole format zoo collapses there.
-- 1080p RGBA is ~8 MB/frame, ~250 MB/s at 30 fps -- trivial memcpy
+- 1080p RGBA is ~8 MB/frame, ~250 MB/s at 30 fps, trivial memcpy
   bandwidth, but **buffers must be reused** (double/triple buffering);
   allocating per frame churns the GC.
-- On the Skiko side every `Image` must be closed BY THE LIBRARY -- Skia
+- On the Skiko side every `Image` must be closed BY THE LIBRARY, since Skia
   objects hold native memory and waiting for the finalizer is a leak in
-  practice -- and the only question is when. Not when it is replaced: the
+  practice, and the only question is when. Not when it is replaced: the
   drawing thread may still be painting with it, and freeing it there is a
   native crash rather than a wrong picture. When nothing can name it any
   more, which is one live borrow per side (M19).
@@ -288,7 +288,7 @@ GIF / APNG / animated WebP through the same pipeline (covers the consumer's
 Out (explicitly, revisit only with a consumer in hand): ~~hardware decode
 and GPU YUV shaders~~ (hardware decode landed in M11; zero-copy GPU->Skia
 interop still deferred); network sources and custom AVIO; Dolby Vision
-profile 5 (proprietary colorspace -- out of scope forever unless
+profile 5 (a proprietary colorspace, out of scope forever unless
 licensing changes).
 
 Audio is not in v0.1 but is no longer indefinite: the clock seam is in
@@ -300,8 +300,8 @@ upstream; even a full build refuses files its own encoder produced), so
 skinema covers it with a second tiny FFM binding: libwebp's
 WebPAnimDecoder (`dev.hivens.skinema.webp`, ~7 downcalls, its own oracle
 at tools/webp-oracle.c). FrameSources routes RIFF/WEBP there when
-libwebpdemux is loadable -- frames arrive as RGBA with millisecond
-timestamps, no swscale -- and falls back to libav otherwise (stills
+libwebpdemux is loadable, where frames arrive as RGBA with millisecond
+timestamps and no swscale, and falls back to libav otherwise (stills
 decode, animations fail closed). The capability is optional by design:
 the trimmed bundles will carry libwebp + libwebpdemux; until then,
 system copies serve. The animated-background category is therefore
@@ -314,7 +314,7 @@ FFmpeg already absorbs 25 years of malformed files. What leaks through to
 us: VFR timing, rotation side-data (phone videos), 10-bit/HDR pixel
 formats, alpha, files FFmpeg itself rejects. Policy: correctness for the
 common 95 percent, graceful skip for the rest, and compatibility bugs are
-triaged at the maintainer's discretion -- this is stated plainly in the
+triaged at the maintainer's discretion, which is stated plainly in the
 README once the library is usable.
 
 ## 9. Testing
@@ -323,12 +323,12 @@ README once the library is usable.
   no natives involved.
 - Semantic integration tests: tiny fixture videos generated by the ffmpeg
   CLI at test time (not committed binaries), decoded through the real
-  bindings, asserted on meaning -- frame counts, exact pts grids, solid-
-  color pixels within tolerance, alpha survival -- rather than pixel
+  bindings, asserted on meaning (frame counts, exact pts grids, solid-
+  color pixels within tolerance, alpha survival) rather than on pixel
   checksums: swscale is not bit-exact across versions and SIMD paths, so
   hard checksums would pin an implementation detail. Tests skip (not
   fail) where the CLI or the pinned libraries are absent. Decode is
-  deterministic computation -- unlike GUI/OS-integration native code, it
+  deterministic computation, and unlike GUI/OS-integration native code it
   is genuinely CI-testable, including on macOS runners (both archs)
   standing in for hardware we do not own.
 - The bindings layer stays small enough to read in one sitting; that is a
@@ -340,14 +340,14 @@ README once the library is usable.
 - FFmpeg: licensed per tier (the modular FEATURES, section 4). `core` carries
   no encoders. `decode` carries every encoder that adds no GPL surface: the
   VAAPI hardware H.264/HEVC pair (M13), whose codec runs in the GPU driver, and
-  since M18 the BSD SVT-AV1 and libopus plus FFmpeg's own AAC and FLAC -- so it
+  since M18 the BSD SVT-AV1 and libopus plus FFmpeg's own AAC and FLAC, so it
   is the complete LGPL WRITER as well as the complete LGPL player. What `full`
   adds is specifically the x264/x265 SOFTWARE encoders, which are GPL, so
   `--enable-gpl` flips only that tier's build (M10 records the encode pivot,
   M12 the software subsystem, M13 the LGPL GPU path, M16 the GPL tier, M18 the
   line moving to where it belongs). **Dynamically linked shared libraries
   only**, license texts shipped (the GPL text on `full`, LGPL on the rest), and
-  the source of the exact build referenced -- our own CI artifact, since every
+  the source of the exact build referenced, which is our own CI artifact, since every
   dependency is built here from a pinned tarball with a recorded sha256 and no
   third party's binary enters a bundle (section 13). Static linking is off the
   table. A consumer needing LGPL takes `core` or `decode`; only one shipping
@@ -364,8 +364,8 @@ README once the library is usable.
 - Natives delivery is asynchronous by design: every platform build
   uploads independently to the rolling `natives-<ffmpeg version>` release
   the moment it passes its on-runner acceptance suite. A queued or broken
-  platform delays only itself -- never a release, never the other
-  platforms -- and a rebuild replaces just its own asset. Matches the
+  platform delays only itself, never a release and never the other
+  platforms, and a rebuild replaces just its own asset. Matches the
   platform tier model: a missing community-tier build degrades that
   platform, nothing else. macos-x64 was cross-compiled on the arm runner
   and shipped without an on-metal acceptance run, an arm JVM being unable to
@@ -379,26 +379,26 @@ README once the library is usable.
 
 ## 11. Milestones
 
-- **M0 -- spike: DONE (2026-06-10).** Linux, system FFmpeg 8.1.1, through
+- **M0 (spike): DONE (2026-06-10).** Linux, system FFmpeg 8.1.1, through
   the real hand-written bindings (`Libav`/`VideoDecoder`, offsets from
   `tools/layout-oracle.c`). Results: H.264/mp4 (1/15360 base) and VP9/webm
   (1/1000 base) both decode with pts landing exactly on the frame grid
   (verified against testsrc2's burned-in timecode); 1080p30 H.264
   decode+swscale-to-RGBA costs ~10.6 ms/frame on the dev machine, ~94 fps
-  capacity -- 30 fps playback uses about a third of one core, comfortably
+  capacity, so 30 fps playback uses about a third of one core, comfortably
   inside the background budget. Verdict: Panama-FFmpeg is routine, not
   pain. Bindings call through adapting `MethodHandle.invoke`; tightening
   hot paths to `invokeExact` is an M1 option, not a need at this cost
   profile. Run it: `./gradlew :skinema-demo:spike -Pinput=<video>
   -Pout=<dir> [-Pframes=N]`.
-- **M1 -- core: DONE (2026-06-10).** PlaybackClock (pausable/seekable media
+- **M1 (core): DONE (2026-06-10).** PlaybackClock (pausable/seekable media
   clock, fake-clock tested), TripleBuffer (tear-free latest-frame exchange,
   zero copies), VideoPlayer (dedicated decode thread, producer-paced by
   pts, loop-on-EOF, frame-precise seek via keyframe + decode-forward,
   fail-closed Failed state covering open and mid-decode errors), decoder
   seek/flush bindings, `skinema.libav.dir`/`SKINEMA_LIBAV_DIR` bundled-
   natives override, Linux CI against the pinned BtbN n8.1 runtime.
-  Resolved on the way: core ships with NO coroutine dependency -- the
+  Resolved on the way: core ships with NO coroutine dependency, and the
   consumer polls `acquireFrame()` on its own cadence and reads `state`;
   adapters belong to skinema-compose. Found on the way: the native
   vp8/vp9 decoders silently drop the webm alpha side-channel. Software
@@ -407,33 +407,33 @@ README once the library is usable.
   2026-09-27: this said "for those streams", and the swap was never limited
   to alpha ones, which is also why AUTO never reached the GPU for VP8/VP9.
   See M11.)
-- **M2 -- skiko + compose: DONE (2026-06-10); the consumer wired it in
+- **M2 (skiko + compose): DONE (2026-06-10), and the consumer wired it in
   2026-08.** VideoFrameImage raster-copies a frame into a Skia image and
   closes the previous one (straight/UNPREMUL alpha); deliberately
-  core-independent -- it takes width/height/bytes, so skinema-compose is
+  core-independent, since it takes width/height/bytes, so skinema-compose is
   what ties core and skiko together. VideoSurface pumps frames on
   `withFrameNanos` (a hidden window stops polling for free), scales via
   pure `destinationRect` (Cover/Fit, unit-tested), and draws nothing
-  before the first frame or after a failure -- fallback visuals stay the
+  before the first frame or after a failure, so fallback visuals stay the
   consumer's job. skinema-demo plays a file in a bare Compose window:
-  `./gradlew :skinema-demo:run -Pvideo=<file>` -- verified live against
+  `./gradlew :skinema-demo:run -Pvideo=<file>`, verified live against
   the 1080p fixture. Pins follow the consumer: Compose 1.11.0, Skiko
   0.144.6, and skiko stays compileOnly (the consumer's Compose provides
   it at runtime). M2 closes here: the early Nexira wiring originally
-  planned for this milestone is deliberately dropped -- co-developing the
+  planned for this milestone is deliberately dropped, because co-developing the
   product against a moving API doubles every change, so the launcher
   adopts a published artifact after M4 instead (see the adoption bar
   below).
-- **M3 -- natives pipeline: DONE (2026-06-10).** Landed:
+- **M3 (natives pipeline): DONE (2026-06-10).** Landed:
   the trimmed build recipe (`tools/build-natives.sh`) proven locally --
   8.7 MB for all five libraries against ~70 MB full, suite green against
   it in strict mode; fixtures moved from mpeg4 to libx264 because tests
   must exercise exactly the shipped whitelist (mpeg4 is not in it, and
   h264 was never suite-covered before); SKINEMA_REQUIRE_CAPS makes CI
   fail loudly instead of skip-faking green; the test matrix runs
-  Linux/Windows (pinned BtbN via the dir override -- the same mechanism
+  Linux/Windows (pinned BtbN via the dir override, the same mechanism
   the bundles use) and macOS (brew, until our mac builds land), all
-  three green; packaging decided and implemented -- per-platform
+  three green; packaging decided and implemented as per-platform
   classifier jars with an index.txt, deployed by NativeBundle into a
   fingerprint-keyed per-user cache (atomic rename, crash/race-safe,
   upgrades never overwrite mapped libraries), load precedence
@@ -449,7 +449,7 @@ README once the library is usable.
   1080p30 soak with zero overrides set. The windowed harness
   (`:skinema-demo:harness`) runs several players at once, surfaces
   unmount/remount while players keep running, and renders a failed
-  source as the consumer's fallback cell -- which immediately earned its
+  source as the consumer's fallback cell, which immediately earned its
   keep: core's volatile `state` is invisible to composition, so
   skinema-compose grew `rememberPlayerState` (frame-clock poll, one
   volatile read per frame). CI dogfoods the shipped bundles: the test
@@ -458,47 +458,47 @@ README once the library is usable.
   bundle path = 103k frames with RSS FALLING from 161 to 99 MB (the JVM
   returned memory mid-run) while a 24-player stress saturated the same
   machine; 96 surface mount/unmount cycles hold a flat post-GC heap
-  baseline (263-269 MB) with RSS an asymptote -- the harness's churn
+  baseline (263-269 MB) with RSS an asymptote, and the harness's churn
   mode exists for exactly this question. 24 simultaneous 1080p30 players
   pace at ~5.8 cores and ~94 MB RSS each.
-- **M4 -- publish: DONE (2026-06-10, tag v0.1.0).** The libtray recipe
+- **M4 (publish): DONE (2026-06-10, tag v0.1.0).** The libtray recipe
   verbatim: vanniktech maven.publish 0.36.0 to the Central Portal,
   gpg-cmd signing, shared POM config in the root for every module that
   applies the plugin. skinema-core/-skiko/-compose publish as libraries;
   skinema-natives publishes an (empty) main jar with the four platform
   bundles attached as classifiers, assembled straight from the rolling
-  natives release -- libwebp included on every platform. README is the
+  natives release, libwebp included on every platform. README is the
   public face: usage, format table, the behavior contract, the compat
   policy, licensing. Release flow: tag vX.Y.Z, then
   `publishToMavenCentral -PappVersion=X.Y.Z --no-configuration-cache`.
   The adoption bar now lacks only its last clause: an API that holds
   still for a full milestone, counting from 0.1.0.
-- **M5 -- audio: core DONE (2026-06-10).** AudioDecoder (decode +
+- **M5 (audio): core DONE (2026-06-10).** AudioDecoder (decode +
   swresample to S16LE stereo at the source rate; flac decodes
   sample-exact, aac with its priming/padding), PcmSink (JavaSound in
-  production, a deterministic fake for CI -- runners have no audio
+  production, a deterministic fake for CI, since runners have no audio
   device), AudioClock (media time = samples the DAC consumed; pause and
   underrun freeze it by construction; detachToWallTime is the failure
   hatch so a dead audio thread cannot freeze video), AudioPipeline (own
   thread + confined arena, blocking sink writes ARE the pacing,
   sample-precise seek cropping, drain-then-wrap looping). VideoPlayer
   grows `audio` and `setVolume`; with sound on, the audio clock masters
-  pacing and video never re-anchors it -- loop wraps wait for the audio
+  pacing and video never re-anchors it, so loop wraps wait for the audio
   side to restart time. Audio-only files play frameless through the
   normal lifecycle. The sync proof is a test: a manually-advanced fake
   DAC releases exactly the frames up to its position. The video-facing
-  API gained only additive parameters with defaults -- the adoption
+  API gained only additive parameters with defaults, so the adoption
   bar's stability clause holds.
 
   Player-control polish followed the core (commits 3895e42..ab9cf55):
   the seek/landing handshake (audio freezes its sink at the anchor until
   the video side reports its decode-forward landing, so video lands
   against standing time instead of chasing a running clock); seek
-  coalescing (a burst supersedes the landing in progress -- one landing
+  coalescing (a burst supersedes the landing in progress, so one landing
   at the final target, not one per press); `seekBy` accumulating against
   an always-valid intended playhead, NOT the live clock (the clock stands
   at the old anchor mid-landing, so reading it made backward bursts land
-  at the wrong place, sometimes walking upward -- measured and fixed via
+  at the wrong place, sometimes walking upward, measured and fixed via
   the `:skinema-demo:seekbench` tool); resume re-anchoring audio to the
   on-screen frame; the `State.Seeking` advertisement for a loading
   affordance; and the landing drop-run decoding without converting
@@ -506,7 +506,7 @@ README once the library is usable.
 
   The intermittent post-seek freeze ("то работает, то нет",
   load-dependent, present at both the 100 ms and 200 ms line buffers) is
-  ROOT-CAUSED as of 2026-06-11 -- a full-library audit found it in plain
+  ROOT-CAUSED as of 2026-06-11, and a full-library audit found it in plain
   logic, not device jitter. With an audio-mastered clock, video parks in
   awaitClockWrap after its EOF until the audio wraps time; commands
   arriving during the park were handled with decoder = null, so a seek
@@ -514,7 +514,7 @@ README once the library is usable.
   half the duration froze the picture until the audio reached its own
   end of stream; a nearer target self-healed behind a catch-up chase.
   The window opens on every loop wrap (the audio tail plus its drain
-  latency, which stretches under load -- hence the load dependence), so
+  latency, which stretches under load, hence the load dependence), so
   live seeking hit it intermittently. Fixed: park commands run against
   the real decoder and a landed seek ends the park, with a deterministic
   regression test built on a bounded blocking sink.
@@ -523,11 +523,11 @@ README once the library is usable.
   resolve on the decode thread (a seekBy/stamp TOCTOU could eat one
   press of a burst); the seek prefill is deferred until the sink runs
   again (a cropped remainder larger than the line buffer block-wrote a
-  stopped line -- a self-deadlock, since the start() that frees it lives
+  stopped line, a self-deadlock, since the start() that frees it lives
   on the same thread, and FLAC allows 65535-sample blocks); the EOF
   drain became a clock-based wait that stays on the command queue
   (sink.drain() deafened the audio thread for the whole buffered tail,
-  exactly inside the wrap window -- drain() left PcmSink with it); and
+  exactly inside the wrap window, and drain() left PcmSink with it); and
   AudioClock clamps media time monotonic between re-anchors (some
   backends reconcile framePosition non-monotonically around a
   flush/restart). SKINEMA_DEBUG_SEEK additionally prints the sink
@@ -538,7 +538,7 @@ README once the library is usable.
   video landing finishes BEFORE the audio thread processes its half of
   the seek (it reads commands only between blocking writes), the pace
   loop computes the next frame's wait against the still-running
-  pre-seek clock and sleeps the whole seek distance -- a +10s press
+  pre-seek clock and sleeps the whole seek distance, so a +10s press
   froze the picture for exactly ten seconds over normally playing
   sound, and nothing wakes that sleep when the audio anchors the clock
   moments later. Codec asymmetry explained the "mp4 freezes, webm does
@@ -561,9 +561,9 @@ README once the library is usable.
   the lever is a smaller buffer on a lower-latency backend, not clock
   fiction. Nothing blocks 0.2.0 anymore.
 
-- **M6 -- DONE (released as 0.3.0, 2026-06-12).** The real-life audio
-  codec set -- ac3/eac3, alac, 24/32-bit
-  and float WAV pcm -- is in: whitelisted, natives rebuilt on all four
+- **M6: DONE (released as 0.3.0, 2026-06-12).** The real-life audio
+  codec set (ac3/eac3, alac, 24/32-bit
+  and float WAV pcm) is in: whitelisted, natives rebuilt on all four
   platforms onto the rolling release (each through its on-runner
   acceptance gate), decoder tests dogfooding the shipped bundles green
   across the test matrix. Files from the wild (movie-rip audio tracks,
@@ -577,7 +577,7 @@ README once the library is usable.
   inventory lasts. The architecture is a third actor: presentation
   moved off the decode thread to a per-player pacer thread that waits
   out each queued frame's pts and publishes by swapping arrays with
-  the mailbox's writing slot -- no pixel copy anywhere on the path. A
+  the mailbox's writing slot, with no pixel copy anywhere on the path. A
   single-threaded queue (fill and release interleaved on the decode
   thread) was designed first and REJECTED on review: a stalled decode
   blocks the publisher itself, so inventory cannot present during the
@@ -585,12 +585,12 @@ README once the library is usable.
   arrays, the clock and the mailbox; the FFM arena stays confined to
   the decode thread. Rules that came with inventory: seeks flush the
   queue and land through it as forced frames (published past the
-  pacer's state gate and late policy); EOF actions -- loop wrap, the
-  clock-wrap park, Ended -- first wait for the pacer to drain the
+  pacer's state gate and late policy); EOF actions (loop wrap, the
+  clock-wrap park, Ended) first wait for the pacer to drain the
   tail; a backward clock jump without a seek is a loop wrap, and a
   stranded pre-wrap tail (video outlasting audio) presents at the wrap
   instead of a lap later. One deliberate behavior change at any depth:
-  pause no longer drops the in-flight frame -- it presents after
+  pause no longer drops the in-flight frame, which presents after
   resume from inventory, which is strictly better. Depth 1 is
   otherwise today's semantics and stays the default; backgrounds keep
   it, a player scenario passes 3-5 (each step of depth is a full RGBA
@@ -599,16 +599,16 @@ README once the library is usable.
   A live-feel pass followed (2026-06-12), driven by the user skipping
   through a 60 fps 1080p AV1 webm. Found and fixed, in order: the
   pacer's pace waits were uninterruptible parks, so a landing paid up
-  to the 50 ms re-check (queue mutations now wake them -- a mutation
+  to the 50 ms re-check (queue mutations now wake them, through a mutation
   tick plus monitor waits); the fill side discovered a freed cell only
   via its 20 ms command-poll timeout, capping production below 60 fps
   and degrading high-rate content to the guard-frame slideshow (the
-  pacer now drops a RoomFreed token into the command queue -- 1113 ->
+  pacer now drops a RoomFreed token into the command queue, taking 1113 ->
   3547 frames/min on that webm); video decode opened single-threaded,
   the codec-context default, putting a 5.5 s AV1 keyframe gap at ~1.5 s
   of seek landing (threads=auto cuts it ~3x; one new av_opt_set
-  downcall). What remained is structural -- an exact seek must decode
-  forward from the keyframe -- so seeks grew the standard player
+  downcall). What remained is structural, since an exact seek must decode
+  forward from the keyframe, so seeks grew the standard player
   answers: exact landings publish their keyframe immediately as a
   preview while the run works, and seek/seekBy gained an additive
   `exact = false` that lands on the keyframe outright, sound and the
@@ -616,19 +616,19 @@ README once the library is usable.
   request would run a keyframe interval ahead of the picture). The
   demo's skip buttons are inexact; scrubbing stays exact.
 
-- **M7 -- player surface (released as 0.4.0, 2026-06-12):** durationNanos on
-  VideoPlayer -- the container-reported value, the stream's own as the
+- **M7 (player surface, released as 0.4.0, 2026-06-12):** durationNanos on
+  VideoPlayer, which is the container-reported value, the stream's own as the
   fallback, null for animated webp (WebPAnimInfo declares none, and a
   full decode up front is the only way to learn it; after one full lap
-  the final frame's end time IS the duration -- a cheap future upgrade
+  the final frame's end time IS the duration, a cheap future upgrade
   if a consumer ever scrubs a looping webp). Frameless playback takes
   the audio side's value. The demo grew a timeline: dragging scrubs
   with inexact keyframe landings, release settles with an exact seek --
   both seek modes in their intended roles. The nonzero start_time edge
   (TS captures, IPTV) was recorded here as documented-not-handled, and is
   handled: both decoders normalize the timeline to a zero origin against
-  the CONTAINER's start_time -- the minimum across streams, so video and
-  audio cannot drift apart -- and every seek re-applies the offset before
+  the CONTAINER's start_time, the minimum across streams, so video and
+  audio cannot drift apart, and every seek re-applies the offset before
   asking libav (`formatStartTimeNanos`, VideoDecoder). The entry said no
   supported format does this in practice; DVB ended that, since a
   broadcast recording is exactly a TS capture.
@@ -642,8 +642,8 @@ README once the library is usable.
   playhead (the line plays its buffered tail through any slower
   ordering and the rebase would step the mastered clock backward --
   the one move the pacer's invariants forbid), and open the new
-  decoder BEFORE closing the old (every failure -- unopenable track,
-  track shorter than the playhead -- then means "nothing changed": the
+  decoder BEFORE closing the old (every failure, an unopenable track or a
+  track shorter than the playhead, then means "nothing changed": the
   old sound resumes, no fallback branches). A successful switch
   reopens the sink at the new rate and re-anchors through
   AudioClock.rebase, the one synchronized point where a rate change
@@ -656,22 +656,22 @@ README once the library is usable.
   different mechanism and out of scope). Found and fixed on the way: a
   file whose only video stream is the attached picture used to PLAY
   the cover as one-frame video and advertise Ended while the sound ran
-  on -- such files now refuse the video open and go frameless. Known
+  on. Such files now refuse the video open and go frameless. Known
   risk, recorded not handled: a JavaSound blocking write on a dead
   device raises nothing, and the failure hatch (detachToWallTime)
-  fires only on exceptions -- a vanished device can freeze the
+  fires only on exceptions, so a vanished device can freeze the
   pipeline silently. On PipeWire the server masks unplugs by rerouting;
   bare ALSA and Windows are where it would bite. A wall-deadline
   watchdog around the write (the tail-wait pattern) is the fix when
   the platform pass comes.
 
-- **M8 -- color correctness and playback control (released as 0.5.0, 2026-06-13):** the
+- **M8 (color correctness and playback control, released as 0.5.0, 2026-06-13):** the
   RGBA chokepoint honors what frames declare: the YUV matrix
   (BT.709/601/2020 and friends, via sws_setColorspaceDetails) and the
   sample range. swscale's silent default is BT.601/limited for
   everything, so every BT.709 (HD) file had been decoding through the
-  wrong matrix -- a small but measurable shift, strongest in saturated
-  greens -- and full-range streams played with crushed levels. Streams
+  wrong matrix, a small but measurable shift, strongest in saturated
+  greens, and full-range streams played with crushed levels. Streams
   that declare nothing take the convention players agree on: HD
   geometry means BT.709, smaller means BT.601. Sources with no YUV
   matrix at all (paletted gif, rgba apng) refuse the details call and
@@ -680,14 +680,14 @@ README once the library is usable.
   Playback rate followed: `setRate`, 0.5x-4x, pitch preserved. The
   engine is atempo behind hand-written avfilter bindings (the pin's
   sixth library; the trim carries exactly the atempo chain), wrapped
-  as TempoFilter on the audio thread's one write path -- at 1.0 the
+  as TempoFilter on the audio thread's one write path, where at 1.0 the
   stretcher does not exist and PCM flows untouched. The clocks gained
   the factor (AudioClock: media advance = device frames x tempo/rate;
   PlaybackClock scales wall deltas) with the same re-anchor rule as
   every other mutation: the new scale applies only forward. A live
-  change is handled as a mini-seek -- freeze the sink, read the
+  change is handled as a mini-seek (freeze the sink, read the
   playhead, rebuild the stretcher, re-scale the clock, re-crop the
-  stream -- because the line's buffered tail was stretched at the OLD
+  stream), because the line's buffered tail was stretched at the OLD
   tempo, and re-anchoring over it would leave a permanent A/V offset
   of the tail length times the tempo delta. Rejected on the same
   grounds: avfilter_graph_send_command for a smooth in-graph tempo
@@ -696,38 +696,38 @@ README once the library is usable.
 
   Frame stepping closed the milestone: stepForward/stepBackward, both
   leaving the player paused on the stepped frame with time (sound
-  included) re-anchored there. Forward is cheap -- the queue's head
+  included) re-anchored there. Forward is cheap, since the queue's head
   promotes to forced (a new FrameQueue.forceHead), or one frame
   decodes when inventory is empty. Backward is honest about VFR: the
   previous frame's pts is only knowable by decoding from the keyframe
   toward the shown one, so it runs that pass first and then lands an
-  ordinary exact seek on the answer -- a keyframe run's cost,
+  ordinary exact seek on the answer, at a keyframe run's cost,
   advertised through State.Seeking like any landing. The discovery
   pass keeps the pts run it decoded: which pts precedes which is a
   static property of the file, so the memo never invalidates and a
   repeated backstep pays one run, not two. Step landings skip the
-  keyframe preview -- for a one-frame step it is a backward picture
+  keyframe preview, because for a one-frame step it is a backward picture
   jump, not feedback. Repeated backsteps on sparse-keyframe content
   still cost a decode run each; the only lever past that is a frame
   cache (tens of MB at 1080p), not taken.
 
   linux-arm64 joined the platform matrix: a fifth bundle on the
   rolling natives release, built and acceptance-tested on GitHub's
-  free arm64 runners (real metal, full suite -- no cross-build
+  free arm64 runners (real metal, full suite, no cross-build
   caveat), a fifth classifier jar on the publication, a fifth row in
   the test matrix. The loader side needed nothing: nativesPlatform()
   has mapped aarch64 since M3.
 
   Rotation closed the section-8 leak-through: phone footage's display
   matrix surfaces as rotationDegrees (clockwise-to-apply, snapped to
-  the quarter grid -- av_display_rotation_get reports the matrix's
+  the quarter grid, since av_display_rotation_get reports the matrix's
   counterclockwise angle, display applies the inverse), and
   VideoSurface rotates at draw time: Cover/Fit math runs on the
   displayed (swapped) dimensions, the canvas turns about the rect's
-  center, and the pixels are never touched -- a transform, not a
+  center, and the pixels are never touched: a transform, not a
   transpose.
 
-- **M9 -- subtitles (released as 0.5.0, 2026-06-13):** the full tier in one epic --
+- **M9 (subtitles, released as 0.5.0, 2026-06-13):** the full tier in one epic,
   libass-rendered text (ASS/SSA native, SRT/mov_text/WebVTT converted),
   bitmap tracks (PGS, dvdsub), external files, track enumeration and
   live selection; off by default, the pipeline starts lazily on first
@@ -737,7 +737,7 @@ README once the library is usable.
   rules that carry seeks: the demux refill gates on ANY stream's pts
   (subtitle packets are sparse; a subtitle-pts gate reads unbounded
   interleaved data deaf to commands), and the libass track flush policy
-  is per-codec -- native ASS packets embed stable ReadOrders that libass
+  is per-codec: native ASS packets embed stable ReadOrders that libass
   dedups across replays, converted codecs re-number from a decoder
   counter that resets on flush, so their track flushes on EVERY
   reposition and the 10s preroll (matroska cues align to video
@@ -746,18 +746,18 @@ README once the library is usable.
   the landing cue into a ReadOrder collision and dedup eats the NEW
   event. The ASS style header comes from the opened decoder context's
   subtitle_header (converted decoders synthesize it there; codecpar
-  extradata stays empty) -- the one direct AVCodecContext read in the
+  extradata stays empty), the one direct AVCodecContext read in the
   bindings. Track switching always spawns a fresh pipeline: subtitles
   own no device, replacement IS the switch. Bitmap display sets convert
   to premultiplied patches once at decode time and live in a window
   schedule (a window closes at its own end, the packet duration, or the
-  next event -- num_rects == 0 is the pgs clear); the PGS fixture is a
+  next event, where num_rects == 0 is the pgs clear); the PGS fixture is a
   synthesized .sup stream-copied into mkv, since no PGS encoder exists
   anywhere and dvdsub's encoder cannot take text input either. The Ass
   binding is optional like the webp pair (Ass.available; text refuses,
   bitmap plays on) and carries skinema's first FFM upcall: libass logs
   to stderr unless a callback is set and NULL is a no-op, so a
-  MethodHandles.empty stub silences it -- never dereferencing its
+  MethodHandles.empty stub silences it, never dereferencing its
   arguments, va_list as an opaque pointer. mkv font attachments feed
   ass_add_font before the renderer initializes; VideoSurface composites
   the overlay inside the video's own rotation transform, mapped onto the
@@ -772,26 +772,27 @@ README once the library is usable.
   exclude-libs to the two static archives fixed it. That false-green
   generalized the gate: SKINEMA_REQUIRE_CAPS lists the capabilities a
   bundle must load (decode,subs,webp), enforced in BOTH build.yml and
-  natives.yml -- so a broken bundle fails before it uploads, in the
-  workflow that built it -- plus a CapabilitiesTest asserting each
+  natives.yml, so a broken bundle fails before it uploads, in the
+  workflow that built it, plus a CapabilitiesTest asserting each
   listed capability loads independently of any fixture, the antidote to
   a skip reading as green. That gate then caught Windows shipping no
   libass at all: MinGW libtool refuses to fold a static archive into a
   DLL, so the static freetype/harfbuzz fold that works on Linux/macOS
   left the Windows libass DLL unbuildable. On Windows freetype and
   harfbuzz now ship as their own DLLs (the loader preloads them), and
-  the four MinGW runtime libraries the bundle links -- zlib, bzip2,
+  the four MinGW runtime libraries the bundle links (zlib, bzip2,
   libiconv, winpthread, a pre-M3 gap the runner's PATH had masked for
-  the av* DLLs too -- ride in the bundle and are preloaded by name. The
+  the av* DLLs too) ride in the bundle and are preloaded by name. The
   Windows CI test strips mingw/msys from PATH so a green run proves the
   bundle is self-contained, not leaning on the toolchain.
 
-- **M10 -- direction change: encode + hardware (decided 2026-06-22).** The
+- **M10 (direction change): encode + hardware, decided 2026-06-22.** The
   charter widens past decode-only software playback: the consumer now needs
   encoding/transcoding and GPU acceleration. Two consequences are recorded
   before any code so later work does not re-litigate them. Licensing:
   software H.264/HEVC encode means x264/x265, which are GPL, so the shipped
-  FFmpeg flips to `--enable-gpl` and the natives become GPL -- accepted. The
+  FFmpeg flips to `--enable-gpl` and the natives become GPL, which is
+  accepted. The
   README's LGPL paragraph and section 10 are rewritten only when GPL natives
   actually ship (an encode milestone), never before, so the public face
   never claims a licence the bundles do not yet carry. GPU encoders
@@ -801,11 +802,11 @@ README once the library is usable.
   beyond it). Sequence: M11 GPU decode, M12 software encode + mux, M13 GPU
   encode, M14 transcode/record; CPU decode is the existing engine.
 
-- **M11 -- hardware decode (DONE, 2026-06-22; negotiation corrected 2026-08-18; decoder choice corrected 2026-09-27).**
+- **M11 (hardware decode): DONE, 2026-06-22. Negotiation corrected 2026-08-18, decoder choice corrected 2026-09-27.**
   VideoDecoder grew an opt-in GPU path behind `HwAccel` (OFF default / AUTO /
   REQUIRE), threaded through FrameSources and a VideoPlayer `hardware`
   parameter; `VideoPlayer.hardwareActive` (and `FrameSource.hardwareActive`)
-  report whether it engaged -- the only signal for a feature a GPU-less CI
+  report whether it engaged, the only signal for a feature a GPU-less CI
   cannot test. AUTO tries VAAPI then NVDEC (Linux), D3D11VA then DXVA2
   (Windows), VideoToolbox (macOS): a decoder hw config is matched with
   avcodec_get_hw_config, the device created with av_hwdevice_ctx_create, and
@@ -813,7 +814,7 @@ README once the library is usable.
   pins the hw surface format (falling through to the software format is the
   graceful no-device answer). Decoded GPU frames download via
   av_hwframe_transfer_data into a reused sw frame, props copied so HDR/matrix
-  detection still reads true, then run the existing swscale chokepoint -- so
+  detection still reads true, then run the existing swscale chokepoint, so
   the RGBA8888 contract is identical on every path. AUTO falls back per file
   (no device, unsupported codec, a per-frame software frame); REQUIRE fails
   closed. The convert=false drop-run reads pts/geometry off the raw frame
@@ -830,10 +831,10 @@ README once the library is usable.
   Corrected 2026-08-18, and the correction is the lesson: the surface to
   negotiate for was scoped to the thread that opened the file, and a
   frame-threaded decoder negotiates on a worker of its own, where a
-  thread-scoped value is absent -- so get_format fell through to the software
+  thread-scoped value is absent, so get_format fell through to the software
   entry and the GPU was never used, on any platform, from the day this landed
-  beside `threads=auto`. Nothing caught it because every signal in reach --
-  `hardwareActive`, the pts grid, the pixels -- reports the REQUEST or a
+  beside `threads=auto`. Nothing caught it because every signal in reach,
+  `hardwareActive`, the pts grid, the pixels, reports the REQUEST or a
   result software decode produces identically; only the decoded frame's own
   pixel format distinguishes the two, and nothing looked at it. The target now
   rides AVCodecContext.opaque, which libav leaves alone and frame threading
@@ -841,7 +842,7 @@ README once the library is usable.
   against the surface a device was opened for. Verified on a shipped bundle
   (skinema-natives 9.0.1-1, full tier, linux-x64) against real VAAPI: frames
   arrive as AV_PIX_FMT_VAAPI and download through av_hwframe_transfer_data,
-  which closes this milestone's bundle-pending note -- the trimmed natives do
+  which closes this milestone's bundle-pending note, since the trimmed natives do
   carry the platform hwaccels (VAAPI adds a libva system dependency on Linux,
   like fontconfig). NVDEC/NVENC/QSV/AMF and zero-copy GPU->Skiko interop are
   deferred.
@@ -877,12 +878,12 @@ README once the library is usable.
   1080p" was the misreading behind all of it: that decoder is not slow, it
   cannot decode without a device.
 
-- **M12 -- software encode + mux (DONE, 2026-06-22; the bundle followed in M16/M18).**
+- **M12 (software encode + mux): DONE, 2026-06-22, and the bundle followed in M16/M18.**
   The push-side inverse of the decode pipeline. `MediaWriter`
   (dev.hivens.skinema.encode) takes a `VideoEncodeConfig` (encoder name,
   geometry, fps, bitrate, private options), opens the muxer inferred from the
-  output extension, and accepts RGBA8888 frames -- reverse-swscaled to
-  YUV420P, encoded, interleaved into the container -- with `finish` draining
+  output extension, and accepts RGBA8888 frames, reverse-swscaled to
+  YUV420P, encoded and interleaved into the container, with `finish` draining
   the encoder and writing the trailer. One confined Arena on the calling
   thread; fail-closed (an unknown encoder or any libav refusal throws and
   leaves nothing allocated). GLOBAL_HEADER is set when the muxer wants it,
@@ -896,7 +897,7 @@ README once the library is usable.
   interleaved_write_frame, write_trailer, free_context); ABI for the
   AVCodecContext write fields, AVOutputFormat.flags, AVStream.index and the
   packet/format pointers from the oracle. Audio rides the same writer: an
-  optional `AudioEncodeConfig` adds a second stream -- interleaved S16LE
+  optional `AudioEncodeConfig` adds a second stream, interleaved S16LE
   stereo reverse-swresampled to the encoder's planar format and chunked to
   its frame_size, both streams interleaved by the muxer, both encoders
   drained at finish. Audio encoders (native AAC, libopus, FLAC) are
@@ -913,9 +914,9 @@ README once the library is usable.
   are still absent, so the writer's AV1 and Opus paths have no encoder to
   reach outside a system build.
 
-- **M13 -- GPU encode (DONE, 2026-06-30).** MediaWriter drives a hardware
+- **M13 (GPU encode): DONE, 2026-06-30.** MediaWriter drives a hardware
   encoder on the GPU without a new class: a named encoder ("h264_vaapi",
-  "hevc_vaapi") is recognized through avcodec_get_hw_config -- the first config
+  "hevc_vaapi") is recognized through avcodec_get_hw_config, where the first config
   that takes an AVHWFramesContext gives the surface format and device type, the
   SAME detection for VAAPI, QSV or an NVENC cuda pool, so a future backend
   needs only its encoder enabled in the build, no code here. For a hw encoder
@@ -926,7 +927,7 @@ README once the library is usable.
   reverse-swscales RGBA -> NV12 into a staging frame, draws a fresh surface
   (av_hwframe_get_buffer), uploads it (av_hwframe_transfer_data) and encodes
   that; the software path is unchanged (RGBA -> YUV420P, sent directly). Hw
-  encode is fail-closed -- a device that will not open or an upload the driver
+  encode is fail-closed: a device that will not open or an upload the driver
   refuses throws, NO silent software fallback (the codec name is the explicit
   request); teardown unrefs the pool and device after the codec drops its own
   refs and frees the GPU frame. New bindings: av_hwframe_ctx_alloc/init,
@@ -935,11 +936,11 @@ README once the library is usable.
   tools/layout-oracle.c: AVCodecContext.hw_frames_ctx, the AVHWFramesContext
   struct (format/sw_format/width/height/initial_pool_size), AVBufferRef.data,
   AV_PIX_FMT_NV12 and the HW_FRAMES_CTX method bit. Licensing: the VAAPI
-  encoder lives in the GPU driver (Mesa/iHD), so it is LGPL -- build-natives.sh
+  encoder lives in the GPU driver (Mesa/iHD), so it is LGPL, and build-natives.sh
   decouples the GPL flip from "has any encoder" so only x264/x265 set it, and a
   new `enc-vaapi` feature enables h264_vaapi/hevc_vaapi (plus the muxers and
   native aac/flac) with NO --enable-gpl. It rides the decode and full tiers
-  (Linux only; a no-op elsewhere -- NVENC/QSV/AMF/VideoToolbox need extra SDKs
+  (Linux only, a no-op elsewhere, since NVENC/QSV/AMF/VideoToolbox need extra SDKs
   and stay a follow-up), giving GPU H.264/HEVC output in an LGPL bundle.
   Validated end to end on real VAAPI (an Intel Iris Xe dev box): RGBA frames ->
   h264_vaapi/mp4 decoded back, solid colour within tolerance (MediaWriterHwTest,
@@ -951,8 +952,8 @@ README once the library is usable.
   UNVALIDATED on a real GPU in CI (no GPU runners, issue #29); the other
   backends are a build-flag-plus-verification round each on their hardware.
 
-- **M14 -- transcode (DONE, 2026-08-20; recording NOT built).** `Transcoder`
-  joins the two halves that had existed separately -- it reads a file through
+- **M14 (transcode): DONE, 2026-08-20, recording NOT built.** `Transcoder`
+  joins the two halves that had existed separately: it reads a file through
   the decode side and writes another through `MediaWriter`. It is a class
   here rather than a snippet in the guide because the join carries two traps
   a consumer cannot see from outside, and both are timing. ONE ORIGIN: the
@@ -971,7 +972,7 @@ README once the library is usable.
   deliberately does NOT do is copy streams: every frame leaves the decoder as
   RGBA and enters the encoder as RGBA, two swscale passes and a chroma
   generation apiece. That is stated in the class and the guide rather than
-  hidden -- a caller who already has the codec they want is better served by
+  hidden, because a caller who already has the codec they want is better served by
   not decoding at all, and that is the thing this cannot do. `cancel()` stops
   at the next frame and still writes the trailer, so a cancelled run leaves a
   shorter file that plays rather than a broken one. The other half of M10's
@@ -979,31 +980,31 @@ README once the library is usable.
   and `--disable-network` plus the absent capture devices (`--disable-avdevice`)
   mean it would be a new subsystem rather than a wiring job.
 
-- **M15 -- custom AVIO input (streaming primitive, 2026-06-23).** VideoDecoder
+- **M15 (custom AVIO input, the streaming primitive, 2026-06-23).** VideoDecoder
   gains `open(MediaSource)` beside `open(Path)`: a public `MediaSource`
-  (read/seek/size) lets a consumer feed bytes -- segments, a download, memory
-  -- and the demuxer pulls them through a custom AVIOContext. read/seek are FFM
+  (read/seek/size) lets a consumer feed bytes (segments, a download, memory)
+  and the demuxer pulls them through a custom AVIOContext. read/seek are FFM
   upcalls bound per-source (`AvioSource`), the project's second and third
   logic-bearing upcalls after get_format; the av_malloc'd bounce buffer is
   freed by hand after avformat_close_input (avio_context_free leaves it). The
   open path was refactored to share its tail (`openVideo`) between the Path and
   MediaSource entries. `--disable-network` is untouched: skinema still performs
   no I/O of its own; every byte comes from the consumer. This is the primitive
-  the streaming companion needs -- ABR/HLS/DASH live in that separate library,
+  the streaming companion needs, and ABR/HLS/DASH live in that separate library,
   not the decoder. Validated by decoding a file through a MediaSource (matching
   the path decode frame for frame) on both a seekable in-memory source and a
   forward-only one (the live-stream shape). AudioDecoder gained the same seam
-  (`openOrNull(MediaSource)`), so audio-only streams -- a music-radio feed --
+  (`openOrNull(MediaSource)`), so audio-only streams such as a music-radio feed
   play through it, validated the same way (chunk grid match, plus the
   no-audio null path still releasing the avio context). A VideoPlayer entry
   point is the remaining piece and a deeper design: a player runs SEPARATE
-  video and audio demuxers, so one byte stream cannot feed both -- it needs a
+  video and audio demuxers, so one byte stream cannot feed both, and it needs a
   `() -> MediaSource` factory (a fresh reader per decoder; fine for a
   buffered/seekable source, not a forkable live one) or a single unified
   demux. That decision belongs with the streaming consumer.
 
-- **M16 -- GPL encode bundle (DONE; the series closed in M18, 2026-06-23).** The trimmed natives flip to `--enable-gpl` and gain the x264
-  H.264 encoder (static, folded in like dav1d/libvpx -- no runtime
+- **M16 (GPL encode bundle): DONE, and the series closed in M18, 2026-06-23.** The trimmed natives flip to `--enable-gpl` and gain the x264
+  H.264 encoder (static, folded in like dav1d/libvpx, so no runtime
   dependency), the libx264/aac/flac encoders and the mov/mp4/matroska/webm
   muxers, so a SHIPPED bundle runs MediaWriter, not only a full system
   FFmpeg. README and section 10 are rewritten for the GPL bundle (skinema
@@ -1019,26 +1020,26 @@ README once the library is usable.
   build patches those policy lines out of x265's own CMakeLists before
   configuring rather than pinning an old cmake into three CI images.
 
-- **M17 -- natives on their own version line (2026-07-15).** `skinema-natives`
+- **M17 (natives on their own version line, 2026-07-15).** `skinema-natives`
   stops riding the library's version and publishes as `<ffmpeg>-<revision>`
   (`nativesVersion` in gradle.properties, first cut `8.1.1-1`); a library
-  release runs `publishLibraries` and ships core/skiko/compose only -- the bare
+  release runs `publishLibraries` and ships core/skiko/compose only, since the bare
   `publishToMavenCentral` swept the bundles in with them. Forced by Maven
   Central's publishing limits: free publishing is capped per organization at
-  ~78 MB of release size a month (plus ~1167 files and 7 releases -- the 90th
+  ~78 MB of release size a month (plus ~1167 files and 7 releases, the 90th
   percentile of all publishers), hard-enforced from 2026-08-11. dev.hivens ran
   287.9 MiB in June and 317.8 MiB in the first six days of July: 369% and 407%
   of the size cap, June also over on files (1990). The overage is one artifact.
   The 24 tier/platform bundles are ~211 MiB per release; everything else in the
-  namespace -- core, skiko, compose, libtray, libnotify, libvault -- is ~0.4 MiB
+  namespace (core, skiko, compose, libtray, libnotify, libvault) is ~0.4 MiB
   together. Nearly all of it bought nothing: versioning the bundles with the
   library republished all 18 even when the bytes were identical. 0.6.0 -> 0.6.1
   changed 0 of 18 (a swscale fix that lives in Kotlin; 158 MiB re-uploaded for
-  nothing) and 0.6.1 -> 0.6.2 changed 6 of 18 (the Windows liblzma repack -- the
+  nothing) and 0.6.1 -> 0.6.2 changed 6 of 18 (the Windows liblzma repack, since the
   12 linux/macos jars were byte-identical), both checkable against the `.sha1`
   files on repo1. Decoupled, a release that leaves the bundles alone costs
   ~0.4 MiB. What this does NOT fix: a release that does change them still costs
-  ~211 MiB that month, ~2x the free cap, because the matrix is real -- 8
+  ~211 MiB that month, ~2x the free cap, because the matrix is real: 8
   platforms x 3 licence tiers, and trimming it means dropping platforms or the
   LGPL-only tiers, which is what those tiers exist for. That residue is the
   exemption request to central-support, and it is the whole ask: ~0 most months,
@@ -1046,17 +1047,17 @@ README once the library is usable.
   per-platform artifactIds (`skinema-natives-linux-x64` and friends, each on its
   own version) would have made the Windows-only repack cost 66 MiB and slipped
   under the cap, but it splits the namespace into eight artifacts whose versions
-  drift apart in the consumer's build file, and a new FFmpeg pin -- the ordinary
-  reason bundles change -- touches every platform and costs the same 211 MiB
+  drift apart in the consumer's build file, and a new FFmpeg pin, the ordinary
+  reason bundles change, touches every platform and costs the same 211 MiB
   either way.
 
-- **M18 -- the LGPL tier learns to write (2026-08-27).** The licence line was
+- **M18 (the LGPL tier learns to write, 2026-08-27).** The licence line was
   drawn in the wrong place. `full` was "the tier that encodes" and `decode`
   "the tier that plays", so a consumer who needed to write a file took on GPL
   whether or not the codec they actually wanted was GPL. Two BSD encoders move
   the line to where it belongs: SVT-AV1 (`enc-av1`) and libopus (`enc-opus`)
   are built static and folded in like x264, add no GPL surface, and therefore
-  ride `decode` as well as `full` -- the argument `enc-vaapi` already made in
+  ride `decode` as well as `full`, the argument `enc-vaapi` already made in
   M13. What `full` buys is now specifically SOFTWARE H.264 and HEVC, which is
   what x264 and x265 are.
 
@@ -1068,8 +1069,8 @@ README once the library is usable.
   Both dependencies are pinned from two hosts, and the two cases differ.
   libopus publishes a release tarball that is byte-identical from xiph and from
   the GitHub release, so one digest covers both. SVT-AV1 publishes no release
-  tarball at all -- only GitLab's on-demand archive, the same shape that took
-  dav1d and x264 down mid-matrix -- so the second source is GitHub's mirror,
+  tarball at all, only GitLab's on-demand archive, the same shape that took
+  dav1d and x264 down mid-matrix, so the second source is GitHub's mirror,
   both hosts GENERATE an archive, and the two differ in bytes and root name
   while extracting to the same 1292 files. Both digests are recorded and the
   directory is normalised after unpacking. FFmpeg 9.1's wrapper carries
@@ -1079,7 +1080,7 @@ README once the library is usable.
   The muxers gained the three audio-only containers, and `MediaWriter` gained a
   second entry point to fill them: `open(path, audio)` beside
   `open(path, video, audio)`. An overload rather than a nullable video
-  parameter, so a writer with no streams at all cannot be asked for -- each
+  parameter, so a writer with no streams at all cannot be asked for: each
   overload requires one and `open(path, null)` does not compile. `writeFrame`
   on an audio-only writer is refused by name, the way `writeAudio` already
   refuses on one opened without sound.
@@ -1097,22 +1098,22 @@ README once the library is usable.
   guard worked; the second declaration should not have existed, and the
   workflow now passes TIER and lets the script decide.
 
-- **M19 -- the borrow rule, and the things the library did without saying so
-  (2026-08-29).** One defect class and one audit, and they turned out to be the
+- **M19 (the borrow rule, and the things the library did without saying so,
+  2026-08-29).** One defect class and one audit, and they turned out to be the
   same subject: a library that behaves correctly and does not say what it is
   doing is a library a consumer builds the wrong thing against.
 
   `VideoFrameImage` retired every superseded Skia image into a queue that only
   `reclaim` drained. A caller who never called it got no error, no ceiling and
-  no signal beyond process size -- the queue holds a strong reference, so the
+  no signal beyond process size, since the queue holds a strong reference, so the
   images were neither freed nor collectable and a heap profiler shows none of
   it. Measured at 1080p: two hundred frames took resident memory from 250 MB to
   1796 MB, and one `reclaim` returned it to 245. A warning was added first and
   was not enough, which is what issue #65 said: it made the mistake visible
   rather than impossible.
 
-  What could not be closed eagerly was real -- the drawing thread may still be
-  painting and only it knows when it is done -- but it can only be painting
+  What could not be closed eagerly was real, since the drawing thread may still
+  be painting and only it knows when it is done, but it can only be painting
   with the one it took most recently. Reading `image` records that one, and a
   publish frees every superseded image except it. **One live borrow per side**,
   and native memory bounded whatever the caller does. `reclaim` stays and stops
@@ -1122,13 +1123,13 @@ README once the library is usable.
   on the getter alone, which is unsound in the direction the tests already
   covered: `update` returns the image too, so a single-threaded caller holds one
   the getter never issued. And recording the publish as well, the other way
-  round, is redundant rather than harmless -- the value `update` returns IS the
+  round, is redundant rather than harmless, because the value `update` returns IS the
   current image and the current image is never among the retired ones, so the
   bound is ONE superseded frame, not two. That was found by re-deriving the
   invariant rather than by testing, and it removed a field.
 
   `SubtitleOverlayImage` closed on the spot, which quietly made its `update` the
-  drawing thread's alone -- while the compose guide tells you, correctly, to
+  drawing thread's alone, while the compose guide tells you, correctly, to
   raster FRAMES off that thread. A consumer generalising from one sibling to the
   other frees overlay pixels under a draw: a native crash, not a wrong picture.
   It answers the same way now. Its `close` deliberately does not follow: on the
@@ -1139,15 +1140,16 @@ README once the library is usable.
   The API gained the two openings a consumer could not build from outside,
   because both live in the window between the constructor returning and the
   player getting going. `startPaused` settles Paused directly, never through
-  Playing -- the pacer is running by then, so the transient would be observable
-  -- and commits the first frame FORCED, the way a landing is, because a paused
-  start that showed nothing is a black rectangle. `volume` is on the line before
-  the first sample: the audio thread opens the device and writes its first chunk
-  on its own schedule, so a `setVolume` after the constructor has already lost.
+  Playing, since the pacer is running by then and the transient would be
+  observable, and commits the first frame FORCED, the way a landing is,
+  because a paused start that showed nothing is a black rectangle. `volume` is
+  on the line before the first sample: the audio thread opens the device and
+  writes its first chunk on its own schedule, so a `setVolume` after the
+  constructor has already lost.
 
   Its other half was a defect. A line starts at whatever gain the device gives
   it and nothing put the volume back, so a muted player came back at FULL the
-  moment anything reopened one -- a track switch, or a device-loss recovery,
+  moment anything reopened one, a track switch or a device-loss recovery,
   which is the worse of the two because nobody asked for it. The pipeline holds
   the value now and applies it inside `openLine`. Kept there rather than in the
   sink because the sink is a seam a consumer implements, and remembering a value
@@ -1156,8 +1158,8 @@ README once the library is usable.
   `setSubtitleCanvasSize` was not idempotent, whatever its unchanged arguments
   suggested: it queued unconditionally and the size was compared on the subtitle
   thread, after that thread had been woken to read the command. A consumer
-  posting from its draw loop -- the natural place, since the displayed rect is
-  known there -- handed an unbounded queue sixty announcements a second, and a
+  posting from its draw loop, the natural place, since the displayed rect is
+  known there, handed an unbounded queue sixty announcements a second, and a
   pump that reads a non-empty queue as work pending refills a packet at a time
   and never reaches its own render cadence. The guard moved to the caller's
   side, where every caller gets it; the surface's private copy of the same rule
@@ -1191,19 +1193,19 @@ README once the library is usable.
   what someone thought to assert. A document that has drifted from the code
   asserts nothing at all, and a consumer believes it.
 
-- **M20 -- closed captions, and the path that is not a stream (2026-08-29).**
+- **M20 (closed captions, and the path that is not a stream, 2026-08-29).**
   Issue #11 tracked three formats and they turned out to be three different
   answers. DVB shipped with the subtitle work and the issue had simply gone
   stale on it. TTML is not reachable: FFmpeg 9.1 has a TTML encoder and
   muxer and NO decoder, so reading one would mean an XML parser and a text
-  layout of our own rather than a whitelist entry -- a subsystem, for a format
+  layout of our own rather than a whitelist entry, a subsystem, for a format
   the consumer's inputs do not contain. CEA-608/708 is the one that was worth
   building, and the issue's own note said why it would be different: it rides
   inside the video bitstream rather than beside it.
 
   So the whitelist entry is one decoder, `ccaption`, with no demuxer and no
-  parser. The h264 and hevc decoders extract A53 SEI unconditionally -- core
-  behaviour, not a build option -- and hang it off each decoded frame, so what
+  parser. The h264 and hevc decoders extract A53 SEI unconditionally, as core
+  behaviour rather than a build option, and hang it off each decoded frame, so what
   the bundle has to carry is only the thing that turns those bytes into cues.
   It selects the ASS infrastructure the text tracks already bring and emits
   ASS, so the render path is the one that exists. Its capability is named
@@ -1221,8 +1223,8 @@ README once the library is usable.
   is verified by something that is not it: the test reads the result back
   through FFmpeg's own caption path (the movie filter's subcc output), so a
   fixture only this code agrees with fails. Mutation-checked against three
-  things the format itself checks -- parity, the ATSC identifier, and
-  process_cc_data_flag -- each of which leaves FFmpeg reading nothing.
+  things the format itself checks (parity, the ATSC identifier, and
+  process_cc_data_flag), each of which leaves FFmpeg reading nothing.
 
   Discovery is LAZY, and that is a decision rather than an omission. No
   container can be asked whether a file has captions, so the track appears
@@ -1234,7 +1236,7 @@ README once the library is usable.
   take is the one `durationNanos` already takes on an animated webp.
 
   The pipeline grew a mode rather than a sibling. A caption session opens no
-  format context, seeks no demuxer and has no horizon -- the decode thread
+  format context, seeks no demuxer and has no horizon: the decode thread
   hands payloads over and paces it by construction. The queue between them is
   bounded and DROPPING, because the producer is the thread that paces the
   picture and a subtitle side that fell behind must never become back-pressure
@@ -1242,7 +1244,7 @@ README once the library is usable.
   replay what was never in a container.
 
   Two things the round cost that are worth keeping. The first full natives
-  matrix since three merges found the core tier's skip ceiling stale -- the
+  matrix since three merges found the core tier's skip ceiling stale, which is the
   backstop working as designed, saying a suite had gone quieter than the
   tier's shape explained, because the shape had changed. And behind it sat a
   RACY test of mine: the canvas-announcement test asserted a caller-side
@@ -1252,7 +1254,7 @@ README once the library is usable.
   now, and asserting liveness out loud so a dead pipeline says so rather than
   making someone read a CI log.
 
-- **M21 -- the window redraws when there is something new (2026-09-28).**
+- **M21 (the window redraws when there is something new, 2026-09-28).**
   `VideoSurface` and `rememberPlayerState` each polled the player on every
   Compose frame, and a `withFrameNanos` loop is a frame asked for on every
   refresh. So the window redrew at the display's rate whatever the file's: a
@@ -2160,12 +2162,12 @@ the published full-tier bundle with GPU decode, 214692 frames at 29.8 fps,
 `hardwareActive` true throughout. What it took to answer honestly is worth
 recording, because two shorter runs answered it wrongly first. An instantaneous
 RSS is a sawtooth whose teeth depend on where the collector happened to be, so
-the tool reports the LOW-WATER MARK -- and even that needs a long enough run:
+the tool reports the LOW-WATER MARK, and even that needs a long enough run:
 warm-up here lasts twenty-five minutes, which is why a thirty-minute run's
 windows all contain climb and reported drift that was not there.
 
 Over two hours the floor climbs to 334 and holds nine samples, to 366 and
-holds, then to 391 where it sits for THIRTY consecutive samples -- half an
+holds, then to 391 where it sits for THIRTY consecutive samples, half an
 hour flat. It reaches 408, and then falls: 402, 397, 397, 397, 348, 291. A
 hundred and seventeen megabytes handed back to the operating system, after
 which it climbs gently again.
@@ -2179,20 +2181,20 @@ is not a benchmark and must not be quoted as one: the same machine has since
 been found to degrade over its own uptime for reasons outside this project, so
 a throughput number from it means "did not fall behind" and nothing more. The
 FLOOR is the measurement, and a floor is what it is whether the run is fast or
-slow -- which is why that is the quantity the tool reports.
+slow, which is why that is the quantity the tool reports.
 
 ### What that run did NOT cover, and the gate that follows
 
 `SoakMain`'s only consumer-side call was `acquireFrame`, so the run exercised
 decode, pacing and the mailbox and stopped there. It never built a Skia image.
-That left `VideoFrameImage` -- the one component whose whole job is holding
-native memory, and the memory a heap profiler cannot account for -- outside
+That left `VideoFrameImage`, the one component whose whole job is holding
+native memory, and the memory a heap profiler cannot account for, outside
 the run that exists to prove native memory does not grow. The run also predates
 the rewrite of that class and of its overlay sibling.
 
 So the soak now carries `-PsoakImages=true`, which puts frames through a real
 `VideoFrameImage` in the shape a consumer uses it: the loop rasters, because it
-holds the frames, and a second thread draws -- reclaiming and reading at a
+holds the frames, and a second thread draws, reclaiming and reading at a
 screen's cadence. That is the Compose surface's split with the roles named the
 other way round, and it is what puts the borrow across a thread boundary rather
 than leaving it a single-threaded exercise.
@@ -2207,7 +2209,7 @@ shape and the only thing that exercises the audio thread, its watchdog and a
 device handle held for hours.
 
 Run it with `-Phardware=OFF`. The question is whether the image holder
-accumulates, and that does not depend on where the frame came from -- while GPU
+accumulates, and that does not depend on where the frame came from, while GPU
 decode puts the frame download on the same memory bus the compositor uses,
 which makes the run intrusive on a desktop for no gain in what it measures.
 
@@ -2290,12 +2292,12 @@ Compose and Skiko are ONE pin in two lines, and a bot that reads the catalog
 cannot know it. Skiko is `compileOnly` here on purpose (section 10's
 single-sourcing), so the copy that runs is the one the consumer's Compose
 brings; the catalog's number decides only what this repo compiles and tests
-against. Move Compose alone and the two disagree -- in this repo first, where
+against. Move Compose alone and the two disagree, in this repo first, where
 `skinema-compose`'s tests resolve the Skia API transitively from Compose while
 naming the native runtime by the catalog's version, which is how one version's
 classes end up over another's natives. Because Skiko is the consumer's copy,
 compiling against 0.156.1 makes Compose 1.13 a FLOOR rather than a preference,
-and a release that moves it says so in its notes -- 0.10.0 did.
+and a release that moves it says so in its notes, as 0.10.0 did.
 
 ## 13. Open questions
 
@@ -2303,7 +2305,7 @@ and a release that moves it says so in its notes -- 0.10.0 did.
   skinema-compose owns the adaptation.
 - ~~dav1d in trimmed builds: build it ourselves or take BtbN's?~~ settled
   by M3 and everything after it: every source dependency is built here,
-  static, from a pinned tarball with a recorded sha256 -- dav1d and libvpx
+  static, from a pinned tarball with a recorded sha256, dav1d and libvpx
   included. BtbN builds no macOS at all, which decided it, and taking a
   third party's binary would put a component in the bundle whose contents
   no check in this repo can state.
@@ -2329,13 +2331,13 @@ and a release that moves it says so in its notes -- 0.10.0 did.
   the `$ORIGIN` and `@loader_path` rewrites the bundle build asserts, and
   the host-dependency surface declared in tools/bundle-surface.txt.
 - ~~The intermittent post-seek freeze~~ root-caused and fixed 2026-06-11
-  (the awaitClockWrap park hole -- M5 section). The extrapolation
+  (the awaitClockWrap park hole, M5 section). The extrapolation
   question is decided against (M5 section); the ~one-buffer post-seek
   hold stays by choice. ~~A read-ahead frame queue~~ shipped in M6
   (`readAheadFrames` and the pacer-thread architecture; reasoning in
   the M6 milestone entry). The catch-up residue is resolved
   (2026-06-11): runs ride the convert=false drop-run behind a pure
-  publish policy -- frames later than 250 ms drop unconverted, a
+  publish policy, where frames later than 250 ms drop unconverted, a
   starvation guard surfaces one per 150 ms, so a chase costs bare
   decode and an overloaded machine degrades to a slideshow instead of
   a freeze.
@@ -2344,20 +2346,20 @@ and a release that moves it says so in its notes -- 0.10.0 did.
   consumer rather than by this file, and settled the way it hoped: the two
   libraries split by whether the picture moves. Coil keeps static images --
   it fetches over the network and decodes through Skia, which is what it is
-  good at -- and everything that moves goes through skinema, which is stated
+  good at, and everything that moves goes through skinema, which is stated
   in the consumer's own build file. What forced the split is not a
   preference: `coil-gif` is Android-only and does not resolve on desktop at
   all, so there was no animated path in Coil to keep.
 
   It is a normal published dependency, not a source include: `skinema-compose`
   and `skinema-skiko` at 0.7.0, `skinema-natives` at 8.1.1-1, and the `decode`
-  tier -- the same one M18 taught to write. Only the HOST classifier ships,
+  tier, the same one M18 taught to write. Only the HOST classifier ships,
   because bundling all of them put ~35 MB of other platforms' libraries into
   every package. Eleven files use it, audio among them.
 
   That closes the first two clauses of the adoption bar below: on Central with
   bundled natives for its platforms, and adopted as an artifact. The third --
-  a milestone without breaking changes -- is the one still running.
+  a milestone without breaking changes, is the one still running.
 - GPU zero-copy interop: **waits on a Vulkan backend rather than on demand**,
   which is a change from "revisit when a consumer needs it". Hardware DECODE
   shipped in M11; what is left is the round trip, since every hardware frame is
@@ -2366,7 +2368,7 @@ and a release that moves it says so in its notes -- 0.10.0 did.
 
   Checked against the pinned Skiko rather than assumed, and re-checked the same
   way when the pin moved to 0.150.1: `BackendTexture` exposes `makeGL` and
-  nothing else -- no Metal, no D3D, no Vulkan variant -- and `Image` exposes
+  nothing else (no Metal, no D3D, no Vulkan variant), and `Image` exposes
   `adoptTextureFrom` with no YUV or YUVA factory at all. `GraphicsApi` lists
   `VULKAN` and the jar carries zero Vulkan implementation: a constant with no
   executor. `DirectContext` does expose `resetGL`/`resetGLAll`, so handing GL
@@ -2375,14 +2377,14 @@ and a release that moves it says so in its notes -- 0.10.0 did.
 
   Where it does move next is worth naming, since this entry gates on it: Skiko
   0.151.0 adds a graphite module, Skia's second-generation backend. Compose
-  1.12.0 ships 0.150.1, so it is not here yet -- but the version that brings it
+  1.12.0 ships 0.150.1, so it is not here yet, but the version that brings it
   is the one to re-read this section against, rather than waiting for a Vulkan
   entry to appear under the name this entry predicted.
 
   Two blockers follow, and the second is the expensive one. **One door, three
   bridges**: `makeGL` needs a GL context, which exists on all three platforms
   but is the default only on Linux, and the import into it is per-platform
-  regardless -- DMA-BUF through EGL, `WGL_NV_DX_interop2`, IOSurface through
+  regardless: DMA-BUF through EGL, `WGL_NV_DX_interop2`, IOSurface through
   `CGLTexImageIOSurface2D`. **Skia cannot take NV12**: with no YUV texture
   entry, the two planes become two GL textures and the conversion is a shader
   WE write, running on Skia's own context, where GL state and Skia's cache
@@ -2400,9 +2402,9 @@ and a release that moves it says so in its notes -- 0.10.0 did.
   parallel output from a module that deliberately has no UI dependency, since
   `skinema-core` emits RGBA bytes and a texture handle is not bytes.
 
-  The measurement that would settle whether it is worth doing at all -- the
+  The measurement that would settle whether it is worth doing at all, namely the
   per-frame cost of the download plus the swscale pass against the frame budget
-  at 1080p and at 4K -- has not been taken. Tracked in the interop issue, open
+  at 1080p and at 4K, has not been taken. Tracked in the interop issue, open
   and marked for help.
 
 - TTML / SMPTE-TT / DFXP: **reachable, and deferred past 1.0 by scope rather
@@ -2411,14 +2413,14 @@ and a release that moves it says so in its notes -- 0.10.0 did.
   there: the stream demuxes (TTML in mp4 arrives as `stpp` / `codec_name=ttml`,
   each packet a complete XML document), fixtures are GENERATABLE by the CLI
   (`-c:s ttml`), so the rule that fixtures are built at test time is met with
-  no special machinery -- unlike the closed captions of M20, whose generator
+  no special machinery, unlike the closed captions of M20, whose generator
   had to write A53 bytes into a bitstream by hand. A standalone `.ttml` file is
   refused as input, so external files would need their own reader; on the JVM
   that is a text file.
 
   What is missing is one thing: a TTML to ASS converter, which is how FFmpeg's
   own text decoders work and what a `ttmldec` would be. It needs no dependency
-  here -- `javax.xml.stream` is in the standard library -- and would be pure
+  here, since `javax.xml.stream` is in the standard library, and would be pure
   Kotlin, testable with no natives, which is the shape section 3 keeps the
   Libav facade for.
 
@@ -2430,13 +2432,13 @@ and a release that moves it says so in its notes -- 0.10.0 did.
 
   **The gate is scope.** "TTML in general" is a trap: a file using a feature
   the converter does not map renders WRONG rather than not at all, which is the
-  shape refused everywhere else here -- the same reason M20 rejected supporting
+  shape refused everywhere else here, and the same reason M20 rejected supporting
   only the closed captions that ride as a container track. A defensible version
   picks one profile, IMSC1 text or EBU-TT-D, and refuses the rest by name.
   Tracked in the subtitle coverage issue, open and marked for help.
 
 - HDR: PQ and HLG are tone-mapped to SDR in software on the RGBA path
-  (ToneMap.kt) -- detected by color_trc, swscaled to 16-bit RGBA, then
+  (ToneMap.kt), detected by color_trc, swscaled to 16-bit RGBA, then
   inverse-EOTF -> extended-Reinhard knee against BT.2408 diffuse white
   -> BT.2020->709 -> sRGB, all LUT-driven so the hot loop carries no
   per-pixel pow. The avfilter+tonemap route (zimg/libplacebo) was

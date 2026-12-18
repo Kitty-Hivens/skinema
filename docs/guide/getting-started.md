@@ -32,7 +32,7 @@ asks for `compileSdk` 37.1 or later, which Compose 1.13.0's artifacts
 require of whoever depends on them.
 
 The natives classifier is `<tier>-<platform>`: pick one tier per platform.
-`decode` (used here) is the complete LGPL build -- the whole player, and every
+`decode` (used here) is the complete LGPL build: the whole player, and every
 encoder that adds no GPL surface; `core` trims to the modern decode essentials;
 `full` adds the software H.264 and HEVC encoders and is GPL because they are.
 See the README for what each tier carries and its license.
@@ -71,12 +71,12 @@ decode set (LGPL); `decode` adds the libass subtitle stack, every format
 FFmpeg decodes natively, and the encoders that carry no GPL surface --
 AV1, Opus, AAC, FLAC and the VAAPI pair (LGPL); `full` adds libx264 and
 libx265 and is GPL for them alone. On first use the matching jar unpacks
-into a per-user cache keyed by a content fingerprint -- atomic and safe
+into a per-user cache keyed by a content fingerprint, atomic and safe
 across concurrent processes.
 
 Without a natives jar on the classpath, skinema falls back to the
 system's FFmpeg libraries (matched by exact soname). That is convenient
-for development on Linux but is **not** what you ship -- a user machine
+for development on Linux but is **not** what you ship: a user machine
 has no guarantee of a matching FFmpeg. Always ship the classifier jars
 for your target platforms.
 
@@ -90,7 +90,7 @@ Precedence is property, then environment, then the unpacked bundle,
 then the system loader.
 
 On NixOS the bundle needs one step, because loading by absolute path places
-only the library itself -- the libraries IT needs still go through the normal
+only the library itself: the libraries IT needs still go through the normal
 search, and the nix store is not on it. The `core` tier asks for nothing but
 the C library and works untouched; the desktop tiers additionally want libva
 (GPU decode) and fontconfig (subtitle text), so they need those store paths
@@ -111,7 +111,7 @@ consuming app).
 If you would rather use a system FFmpeg than the bundle, point
 `SKINEMA_LIBAV_DIR` at a directory collecting the libraries (a `symlinkJoin`
 of `ffmpeg` + `libass`). The soname is pinned, so the package must
-match the pinned major -- with the n9.1 pin that is `ffmpeg_9`
+match the pinned major: with the n9.1 pin that is `ffmpeg_9`
 (`libavcodec.so.63`); `ffmpeg_8` ships `.so.62` and will not resolve.
 
 ## The native-access flag
@@ -180,7 +180,7 @@ VideoSurface(player, Modifier.fillMaxSize(), scale = VideoScale.Cover)
 from the constructor: an unplayable file surfaces as
 `VideoPlayer.State.Failed`, not an exception. Watch `player.state` (see
 [video-player.md](video-player.md)) and show your own fallback when it
-fails. Close the player when you are done with it -- it holds a decode
+fails. Close the player when you are done with it, since it holds a decode
 thread and native memory:
 
 ```kotlin
@@ -202,10 +202,10 @@ player guarantees.
 
 ## Next steps
 
-- Sound: [audio.md](audio.md) -- pass `audio = true`.
-- Subtitles: [subtitles.md](subtitles.md) -- off by default, enabled
+- Sound: [audio.md](audio.md), pass `audio = true`.
+- Subtitles: [subtitles.md](subtitles.md), off by default and enabled
   per track.
 - Seeking, rate, stepping, metadata: [video-player.md](video-player.md).
-- A playlist: [video-player.md](video-player.md) -- `setSource` puts the
+- A playlist: [video-player.md](video-player.md), where `setSource` puts the
   next file on the player you already have, so the queue and its order
   stay yours.

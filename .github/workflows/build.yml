@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           # Every platform tests against OUR trimmed bundles from the
-          # rolling natives release -- CI dogfoods exactly the bytes that
+          # rolling natives release, so CI dogfoods exactly the bytes that
           # ship to users, loaded through the same SKINEMA_LIBAV_DIR
           # mechanism the classifier jars use. It pulls the full tier: the
           # superset bundle exercises decode, subtitles, webp, the extended
@@ -127,7 +127,7 @@ jobs:
           # It was thirty-one, and nine of the difference were tests that could
           # not build their fixture at all: Homebrew's ffmpeg carries neither
           # the libwebp nor the libaom-av1 encoder, so webp and AV1 decode --
-          # shipped in every tier that carries them -- had never once been
+          # shipped in every tier that carries them, had never once been
           # exercised on this platform, invisible until this counter printed
           # it. They take a second route now (PNG frames through img2webp, y4m
           # through SvtAv1EncApp, both installed above), neither of which asks
@@ -139,7 +139,7 @@ jobs:
           # and the run says what the documentation does not: a VideoToolbox
           # device OPENS here (surface 157) and then every frame comes back in
           # software. So the GPU is not passed to the guest, and this row is
-          # not GPU coverage -- but it is the only machine in the matrix that
+          # not GPU coverage, but it is the only machine in the matrix that
           # exercises a device open, the format negotiation and the fallback
           # on a second backend, which is worth more than skipping the lot.
           # SKINEMA_REQUIRE_HWACCEL is deliberately NOT set: that one says the
@@ -152,8 +152,8 @@ jobs:
             maxSkipped: 23
           # The musl bundles are published like every other platform and were
           # the only ones no test here ever loaded. They run inside Alpine,
-          # because the question is whether a musl JVM can load them -- a
-          # glibc runner cannot answer it. Scoped to :skinema-core:jvmTest rather
+          # because the question is whether a musl JVM can load them, which a
+          # glibc runner cannot answer. Scoped to :skinema-core:jvmTest rather
           # than the whole build for the same reason the natives workflow is:
           # skiko ships no musl native, so :skinema-skiko cannot run there.
           - os: ubuntu-latest
@@ -171,15 +171,15 @@ jobs:
           # The tier the consumer actually ships, run through the same suite.
           # Every other row here takes `full`, which nobody deploys: the
           # launcher takes `decode`, and until this row existed that tier saw
-          # only its own acceptance run inside natives.yml -- one pass, on the
+          # only its own acceptance run inside natives.yml: one pass, on the
           # runner that built it, under a ceiling deliberately loose enough to
           # cover the leanest tier. So the bundle that reaches people had less
           # scrutiny than the one that does not.
           #
           # linux-x64 rather than all eight: what differs between the tiers is
           # which components are compiled in, and that is identical across
-          # platforms. What differs BETWEEN platforms -- loading, the import
-          # closure, the symbol floors -- is asserted per platform and per tier
+          # platforms. What differs BETWEEN platforms (loading, the import
+          # closure, the symbol floors) is asserted per platform and per tier
           # by the natives build itself, before anything uploads.
           #
           # No 'encode' capability: that probes libx264, which is exactly what
@@ -208,7 +208,7 @@ jobs:
     env:
       # The capabilities CI holds mandatory on this platform: a bundle
       # that cannot load one fails the build instead of silently skipping
-      # the suites that need it -- a skip reads as green. See Fixtures and
+      # the suites that need it, since a skip reads as green. See Fixtures and
       # CapabilitiesTest.
       SKINEMA_REQUIRE_CAPS: "${{ matrix.caps }}"
       # How many tests may skip before the build calls it a collapse rather
@@ -233,10 +233,10 @@ jobs:
 
       # Fixture generation needs a full-build CLI (libx264); the libraries
       # under test come from the natives release below. The GL/X11/font
-      # set serves skiko's native in the :skinema-skiko tests -- the
+      # set serves skiko's native in the :skinema-skiko tests, and the
       # arm64 runner image ships without it, unlike x64. System libass
       # exercises the subtitle suites until the bundles carry their own
-      # (Windows has no system libass -- its subs coverage starts with
+      # (Windows has no system libass, so its subs coverage starts with
       # the rebuilt bundles).
       - name: Install ffmpeg CLI (fixtures), skiko's GL stack, libass
         if: matrix.libc != 'musl'
@@ -258,15 +258,15 @@ jobs:
             Windows) choco install -y ffmpeg ;;
             # webp and svt-av1 are the fixture builders' second route: this
             # runner's ffmpeg carries neither libwebp nor libaom, so the
-            # animated-WebP and AV1 suites had no fixture to build and skipped
-            # -- decoders that ship in every tier, never exercised here.
+            # animated-WebP and AV1 suites had no fixture to build and skipped:
+            # decoders that ship in every tier, never exercised here.
             macOS)   brew install ffmpeg libass webp svt-av1 ;;
           esac
 
       # The tag comes from nativesVersion, the way the publish workflow reads
       # it: a literal here kept testing the previous bundle after a pin bump,
       # green the whole time. The rolling release also clobbers assets in
-      # place, so the cache key must track the asset's upload time -- a fixed
+      # place, so the cache key must track the asset's upload time, since a fixed
       # suffix kept serving stale bundles after every natives re-dispatch.
       - name: Resolve the bundle tag and revision
         id: natives-rev
@@ -310,8 +310,8 @@ jobs:
       # Both tables, because there are two. The guide's copy went unchecked
       # and drifted a whole tier behind the one in the README.
       # The full tier specifically, not merely linux-x64. Both claims files are
-      # written against full as the superset -- it is the only build carrying
-      # both the GPL software encoders and the VAAPI ones -- so running them
+      # written against full as the superset, the only build carrying both
+      # the GPL software encoders and the VAAPI ones, so running them
       # against a leaner tier reports its missing components as broken claims.
       # Which is exactly what the decode row did on its first run: correct
       # check, wrong gate, and the row earned its keep by finding it.
@@ -357,7 +357,7 @@ jobs:
           # Windows: make CI the clean machine. Drop the mingw/msys dirs
           # from PATH so the bundled DLLs' MinGW runtime imports (zlib1,
           # libwinpthread-1, libiconv-2, libbz2-1, liblzma-5) can resolve
-          # ONLY from the bundle, never the toolchain -- a green run here is real
+          # ONLY from the bundle, never the toolchain, so a green run here is real
           # proof the Windows bundle is self-contained, not an artifact
           # of the runner happening to carry those DLLs. java is found via
           # JAVA_HOME, ffmpeg via choco, both outside the stripped dirs.
@@ -370,7 +370,7 @@ jobs:
           ./gradlew build -Pskinema.android=false
 
       # The XML the counter reads, kept for the runs where the count itself
-      # raises a question -- which suites skipped, and why. Uploaded even on
+      # raises a question: which suites skipped, and why. Uploaded even on
       # failure, since that is when it is worth having.
       - name: Keep the test reports
         if: always()
