@@ -2079,6 +2079,72 @@ README once the library is usable.
   shows rather than anything the player reports. They are kept as reasoned
   fixes and recorded as such.
 
+- **M25: the jar tells a native image what it does (2026-12-17).** A GraalVM
+  native image resolves only the foreign calls and reflective lookups
+  registered at build time, so every one of them has to be declared or the
+  call fails in a consumer's binary and nowhere else. `skinema-core`'s jar
+  carries that declaration under
+  `META-INF/native-image/dev.hivens/skinema-core/`, which `native-image`
+  reads without a consumer configuring anything: 43 downcall shapes across
+  libav and libass, the four callbacks those libraries make back into this
+  library (get_format, the two avio ones, libass's silencer), the three of
+  those whose method is found through a `MethodHandles.Lookup` and therefore
+  has to survive as reflection, and the JDK entries JavaSoundSink reaches in
+  java.desktop. It also unlocks `SharedArenaSupport`, which M24's shared
+  demuxer needs: it keeps its native state in a shared arena and CLOSES it,
+  which an image refuses without that option.
+
+  **The file is generated, not written.** Written by hand it goes stale at
+  the next binding added, silently, and the failure lands in a consumer's
+  build rather than in this suite. So each binding object records its
+  descriptor at the one place it reaches the linker (`Foreign.downcall` in
+  `Libav.fn` and `Ass.Bindings.fn`), each callback is declared as an `Upcall`
+  next to the code that installs it, and `NativeImageMetadataTest` renders
+  the file from both and compares it against the committed copy
+  (`SKINEMA_WRITE_NATIVE_METADATA=1` rewrites it). The same test holds the
+  sources to those seams: a `downcallHandle` outside those two files, or an
+  `upcallStub` outside `Foreign.kt`, fails the suite, and the declaration
+  count is held against the registry so a callback in a class the test does
+  not initialise cannot drop out. `chooseHwFormatUpcall` is a top-level value
+  for the reason `loadFailureMessage` is one -- touching `Libav` loads the
+  libraries, and what a native image has to be told must be readable on a
+  machine that has none.
+
+  **The natives bundle is deliberately NOT registered as a resource.** A
+  binary carrying its own FFmpeg duplicates tens of megabytes on a machine
+  that has the libraries anyway, which is the common case for the platform
+  this is most used on. So in an image the classpath probe finds nothing,
+  `NativeBundle` returns null and the loader goes to the system set or to
+  `skinema.libav.dir`. A consumer who wants it inside the image registers the
+  glob in their own metadata, which the README says.
+
+  **Verified in a real image rather than by inspection**, which is the whole
+  point of the check: `:skinema-core:nativeCheck` builds a check program
+  against the jar and RUNS it -- a file with hardware decode, a seekable
+  stream through the avio upcalls, a forward-only stream through the shared
+  demuxer, a rendered subtitle frame and an audio line -- on Linux, macOS and
+  Windows in CI. Only the JDK half of the metadata cannot be generated, and
+  `:skinema-core:nativeAgentRun` records it; a macOS run recorded the same
+  four entries as Linux, so the file is not one platform's.
+
+  Two findings worth keeping. The JDK's audio code loads `libjsound` through
+  `java.home`, which an image does not set, so the built-in sink needs
+  `-Djava.home=<the directory holding it>`; and on macOS `native-image`
+  copies no audio library into the image at all (Linux gets `libjsound.so`,
+  Windows `jsound.dll`, macOS neither), so there the sink cannot open however
+  the image is run and a consumer brings their own. The second was found by
+  reading the two runs against each other rather than by the check failing:
+  an image with no audio backend and a machine with no device answer with the
+  same `IllegalArgumentException` naming no matching line, because with no
+  mixer there is nothing to refuse specifically. The first version of the
+  check read that exception as "no device here" and passed on macOS while the
+  sink was dead there. So the caller says instead
+  (`SKINEMA_CHECK_REQUIRE_AUDIO=1` means a line the JVM can open exists
+  here), no CI row sets it -- the two runners with no device cannot carry it
+  and the one with a device is the one whose image cannot use it -- and a
+  developer machine with a device is where it is held, which is where the
+  Linux side was proven.
+
 Adoption bar (the primary consumer): the launcher takes skinema as a
 normal published dependency once 0.x is on Maven Central with bundled
 natives for its official platforms, the background harness has survived
@@ -2201,17 +2267,24 @@ decides a question of this magnitude, and the profiler evidence is what closes
 it instead. The machine's own instability is the reason, and it is recorded
 outside this file.
 
-## 12. Version pins (2026-09)
+## 12. Version pins (2026-12)
 
 | Component | Version         | Note                                   |
 |-----------|-----------------|----------------------------------------|
 | JDK floor | 22              | java.lang.foreign final                |
 | Toolchain | 25 (LTS)        | foojay resolver fetches if absent      |
-| Kotlin    | 2.4.10          | matches the primary consumer           |
-| Compose   | 1.12.0          | matches the primary consumer           |
-| Skiko     | 0.150.1         | what Compose 1.12.0 ships; compileOnly |
-| Gradle    | 9.7.1 (wrapper) |                                        |
+| Kotlin    | 2.5.0           | matches the primary consumer           |
+| Compose   | 1.13.0          | matches the primary consumer           |
+| Skiko     | 0.156.1         | what Compose 1.13.0 ships; compileOnly |
+| AGP       | 9.5.3           | the Android target (M23)               |
+| Gradle    | 9.9.4 (wrapper) | hash pinned, read from Gradle's own    |
 | FFmpeg    | n9.1.x          | sonames in section 4                   |
+
+Read off `gradle/libs.versions.toml` and the wrapper properties rather than
+remembered: the table had stood at Kotlin 2.4.10, Compose 1.12.0, Skiko
+0.150.1 and Gradle 9.7.1 while the build had moved past all four, which is
+M19's lesson about a document that asserts nothing. The paragraph below still
+holds for the pair it is about, with 1.13 as the floor it names.
 
 Compose and Skiko are ONE pin in two lines, and a bot that reads the catalog
 cannot know it. Skiko is `compileOnly` here on purpose (section 10's
@@ -2221,8 +2294,8 @@ against. Move Compose alone and the two disagree -- in this repo first, where
 `skinema-compose`'s tests resolve the Skia API transitively from Compose while
 naming the native runtime by the catalog's version, which is how one version's
 classes end up over another's natives. Because Skiko is the consumer's copy,
-compiling against 0.150.1 makes Compose 1.12 a FLOOR rather than a preference,
-and a release that moves it says so in its notes.
+compiling against 0.156.1 makes Compose 1.13 a FLOOR rather than a preference,
+and a release that moves it says so in its notes -- 0.10.0 did.
 
 ## 13. Open questions
 
@@ -2236,12 +2309,22 @@ and a release that moves it says so in its notes.
   no check in this repo can state.
 - ~~Windows/macOS arena + library unloading behavior on session close~~
   answered by construction, not by a platform test: every `libraryLookup`
-  and both upcall stubs take `Arena.global()`, so the libraries load once
-  and stay for the life of the process. There is no unload path whose
-  semantics could differ per OS. That is the choice rather than an
-  oversight -- a decode thread outlives any single player, and an upcall
-  stub freed while FFmpeg still holds the pointer is a crash rather than an
-  error. What IS per-OS is LOADING, and each half of it has its own gate:
+  takes `Arena.global()`, so the libraries load once and stay for the life of
+  the process. There is no unload path whose semantics could differ per OS.
+  That is the choice rather than an oversight -- a decode thread outlives any
+  single player, and an upcall stub freed while FFmpeg still holds the
+  pointer is a crash rather than an error.
+
+  Edited 2026-12-17: this said "and both upcall stubs" take the global arena,
+  which was true of the two that existed when it was written (libass's
+  silencer and get_format, both process-lived) and has not been true since
+  M15. The two avio callbacks are bound per source and live in the arena of
+  the session that made them -- a confined one for a decoder, M24's SHARED
+  one for a stream's demuxer -- because a stub must die with the source it
+  reads, not outlive it for the process. The stated reasoning is unaffected,
+  since those stubs are freed exactly when FFmpeg has stopped holding them.
+  What it does affect is a native image, which supports closing a shared
+  arena only under `SharedArenaSupport`: see M25. What IS per-OS is LOADING, and each half of it has its own gate:
   the Windows preload list and import closure (tools/check-windows-bundle.sh),
   the `$ORIGIN` and `@loader_path` rewrites the bundle build asserts, and
   the host-dependency surface declared in tools/bundle-surface.txt.
