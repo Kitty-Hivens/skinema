@@ -214,6 +214,10 @@ where it knows nothing is in flight:
   wall speed against the reading the press came FROM;
 - a frame step, which anchors on the frame it stopped at so a resume
   continues from it;
+- the start of the first file, once its first picture is decoded and
+  published forced. The sound holds until then the way it holds through a
+  seek, and is released by the same `videoLanded()`. A file with no picture
+  releases it at once;
 - a paused start, where the first frame is decoded, published forced and
   the clock stopped on it;
 - a lap or the end while nobody watches the picture. The decoder is not

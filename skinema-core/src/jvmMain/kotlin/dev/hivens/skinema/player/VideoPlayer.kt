@@ -541,6 +541,7 @@ actual class VideoPlayer internal constructor(
                 // queued -- the decode thread is inside the video open at that
                 // moment, released by the very clock this pipeline published.
                 startPaused = startPaused,
+                awaitPicture = !startPaused,
                 channelPreference = audioChannels,
                 // Frameless alone: a landing reads the head of the queue for
                 // the seek that supersedes it, and a wake there would hide one.
@@ -1433,8 +1434,12 @@ actual class VideoPlayer internal constructor(
                 isDaemon = true
                 start()
             }
-            if (ownsClock) clock.start(0)
-            if (startPaused) enterStartPaused(current) else publishState(State.Playing)
+            if (startPaused) {
+                if (ownsClock) clock.start(0)
+                enterStartPaused(current)
+            } else {
+                enterStart(current)
+            }
             while (true) {
                 decodeLoop(current)
                 if (closing || state is State.Failed) break
@@ -2149,6 +2154,27 @@ actual class VideoPlayer internal constructor(
     }
 
     /**
+     * Starts the file with its first picture: time, sound and [State.Playing] all
+     * wait for it.
+     *
+     * A decoder can take a second and more to give one, a GPU's above all. Time
+     * that ran meanwhile put the picture that far behind before it had begun,
+     * and a machine with little to spare never made it up.
+     */
+    private fun enterStart(decoder: FrameSource) {
+        val first = decoder.nextFrame(convert = false)
+        if (first == null) {
+            eofPending = true
+        } else {
+            noteCaptions(decoder, first.ptsNanos)
+            enqueue(decoder, first, forced = true)
+        }
+        if (ownsClock) clock.start(0)
+        audioPipeline?.videoLanded()
+        publishState(State.Playing)
+    }
+
+    /**
      * Opens onto the first frame and stays on it.
      *
      * Straight to [State.Paused], never through [State.Playing]: the pacer is
@@ -2255,6 +2281,8 @@ actual class VideoPlayer internal constructor(
             clock.pause()
             publishState(State.Paused)
         } else {
+            // The sound has been holding for a picture this file does not have.
+            audioPipeline?.videoLanded()
             publishState(State.Playing)
         }
     }

@@ -30,6 +30,12 @@ channels: JavaSound has no gain control for such a line, and that is where mp3,
 aac, opus and vorbis usually end up. `JavaSoundSink` now scales the samples
 itself there.
 
+**A file starts with its first picture.** Time and sound used to start as soon
+as the file was open, ahead of the first picture by as long as the decoder took
+to give it: a fifth of a second on the CPU and a second and more on a GPU. The
+picture began that far behind, and on a file the machine can only just keep up
+with it stayed there. `state` now reads `Opening` until the picture is up.
+
 **A short exact seek no longer jumps back first.** The keyframe shown while the
 seek decodes was shown even when the picture on screen was nearer to the target,
 so pressing one spot of a paused timeline again and again blinked between two

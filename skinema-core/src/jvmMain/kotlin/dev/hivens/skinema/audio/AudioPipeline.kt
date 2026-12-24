@@ -48,6 +48,11 @@ internal class AudioPipeline(
      */
     private val startPaused: Boolean = false,
     /**
+     * Open holding, the way a seek holds, until [videoLanded] says the first
+     * picture is there, or that there is none to wait for.
+     */
+    private val awaitPicture: Boolean = false,
+    /**
      * How many channels to ask the device for. [ChannelPreference.Source] hands
      * over what the file has and lets the sink refuse; [ChannelPreference.Stereo]
      * folds first and asks for two. Either way the fold is swresample's, and
@@ -771,14 +776,15 @@ internal class AudioPipeline(
         theClock.start(opening.ptsNanos)
         clockFuture.complete(theClock)
         startWatchdog()
-        if (startPaused) {
+        if (startPaused || awaitPicture) {
             // Frozen before the first sample rather than after it. The chunk
             // is kept rather than dropped, because it is the start of the
-            // file: written on the first Resume, from the pending slot that
+            // file: written once the line runs, from the pending slot that
             // exists for exactly this -- a chunk that must not go into a
             // stopped line, since a stopped line never drains and the start()
             // that would revive it is on this same thread.
-            paused = true
+            paused = startPaused
+            awaitingLanding = awaitPicture
             freezeSink()
             pendingPcm = opening.pcm.copyOf(opening.byteCount)
         } else {
