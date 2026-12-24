@@ -2,10 +2,16 @@ package dev.hivens.skinema.audio
 
 import dev.hivens.skinema.core.AudioClock
 import dev.hivens.skinema.libav.Fixtures
+import dev.hivens.skinema.libav.MediaInput
+import dev.hivens.skinema.libav.MediaSource
 import dev.hivens.skinema.libav.ResolvedInput
+import dev.hivens.skinema.libav.resolve
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -546,11 +552,10 @@ class AudioPipelineTest {
             Thread.sleep(300)
             assertEquals(0, pipeline.activeAudioTrack, "a track that cannot open must not become active")
             assertEquals(44_100, sink.sampleRate, "the line stays on the old track")
-            // The switch freezes the line before it does anything else. A
-            // refusal that returns without lifting that freeze leaves silence
-            // against a clock still mastered by a device that has stopped --
-            // the shape every hang in this file has had.
-            assertTrue(awaitTrue { !sink.stopped }, "the refused switch must put the line back to playing")
+            // The file is opened before the line is touched, so what the line
+            // holds of the old track is still there to be heard.
+            assertTrue(!sink.stopped, "the refused switch must leave the line playing")
+            assertEquals(0, sink.flushes, "with everything it was holding")
         } finally {
             pipeline.close()
         }
@@ -904,6 +909,163 @@ class AudioPipelineTest {
                 clock.mediaNanos() > first,
                 "detached time must keep advancing while the device stays frozen",
             )
+        } finally {
+            sink.release()
+            pipeline.close()
+        }
+    }
+
+    private fun sameShapeTracks(name: String): Path = Fixtures.generate(
+        dir.resolve(name),
+        "-f", "lavfi", "-t", "30", "-i", "sine=frequency=440:sample_rate=44100",
+        "-f", "lavfi", "-t", "30", "-i", "sine=frequency=880:sample_rate=44100",
+        "-map", "0:a", "-map", "1:a", "-c:a", "flac",
+        "-disposition:a:0", "default",
+    )
+
+    @Test
+    fun `a track of the same shape goes on through the open line`() {
+        Fixtures.assumeDecodeEnvironment()
+        // Pinned from the start, so the track cannot count as played out first.
+        val sink = FakePcmSink().apply { positionFrames.set(0) }
+        val pipeline = AudioPipeline(ResolvedInput.File(sameShapeTracks("kept.mka")), sink)
+        try {
+            val clock = assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
+            sink.positionFrames.set(4_410)
+            assertTrue(awaitTrue { clock.mediaNanos() >= 100_000_000L })
+
+            pipeline.selectTrack(1)
+            assertTrue(awaitTrue { pipeline.activeAudioTrack == 1 }, "the switch must land")
+            assertTrue(awaitTrue { !sink.stopped && sink.bytesSinceLastFlush > 0 }, "the new track must reach a running line")
+            assertEquals(1, sink.opens, "the line must not be reopened for a shape it is already in")
+            assertEquals(1, sink.flushes, "what it held of the old track is dropped")
+            assertEquals(0, sink.writesWhileStopped, "nothing may be written into the freeze")
+            val pos = clock.mediaNanos()
+            assertTrue(pos in 99_000_000L..130_000_000L, "the playhead survives the switch, got ${pos}ns")
+        } finally {
+            pipeline.close()
+        }
+    }
+
+    @Test
+    fun `a track of the same shape stays silent under a pause`() {
+        Fixtures.assumeDecodeEnvironment()
+        val sink = FakePcmSink().apply { positionFrames.set(0) }
+        val pipeline = AudioPipeline(ResolvedInput.File(sameShapeTracks("kept-paused.mka")), sink)
+        try {
+            assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
+            pipeline.pause()
+            assertTrue(awaitTrue { sink.stopped }, "the pause must land")
+            pipeline.selectTrack(1)
+            assertTrue(awaitTrue { pipeline.activeAudioTrack == 1 }, "the switch must land")
+            Thread.sleep(150)
+            assertTrue(sink.stopped, "a switch is not a resume")
+            pipeline.resume()
+            assertTrue(awaitTrue { !sink.stopped && sink.bytesSinceLastFlush > 0 }, "and the resume still is one")
+        } finally {
+            pipeline.close()
+        }
+    }
+
+    /**
+     * The device took less than the file offered. The next file of the same
+     * shape would be offered the same way and answered the same way, so the
+     * line it would end up on is the one already open.
+     */
+    @Test
+    fun `a line the device narrowed is kept for the next file of that shape`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        fun song(name: String) = Fixtures.generate(
+            dir.resolve(name),
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "1", "-c:a", "libmp3lame",
+        )
+        val sink = FakePcmSink().apply { accepts = { it.encoding == PcmEncoding.S16LE } }
+        val pipeline = AudioPipeline(ResolvedInput.File(song("one.mp3")), sink)
+        try {
+            assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
+            assertTrue(sink.offered.size > 1, "the file must have been offered wider first, got ${sink.offered}")
+            val offered = sink.offered.size
+
+            assertNull(pipeline.setSource(ResolvedInput.File(song("two.mp3")), alone = true).get(5, TimeUnit.SECONDS))
+            assertEquals(offered, sink.offered.size, "nothing is left to negotiate")
+            val before = sink.totalBytes
+            pipeline.videoLanded(0)
+            assertTrue(awaitTrue { pipeline.hasEnded }, "the second file must play out")
+            val frames = (sink.totalBytes - before) / checkNotNull(sink.format).bytesPerFrame
+            assertTrue(frames in 40_000..50_000, "in the line's own shape, one second of it, got $frames frames")
+        } finally {
+            pipeline.close()
+        }
+    }
+
+    /**
+     * A slow open is the slow half of a switch, so the old file has to be what
+     * is heard while it lasts, with a picture beside the sound or without.
+     */
+    @Test
+    fun `the old file keeps sounding while the next one opens`() {
+        Fixtures.assumeDecodeEnvironment()
+        val gate = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        val channel = FileChannel.open(tone("slow.flac"))
+        val slow = object : MediaSource {
+            override fun seek(position: Long): Long = position.also { channel.position(it) }
+            override fun read(dst: ByteArray, offset: Int, length: Int): Int {
+                asked.countDown()
+                gate.await()
+                return channel.read(ByteBuffer.wrap(dst, offset, length))
+            }
+            override fun close() {
+                gate.countDown()
+                channel.close()
+            }
+        }
+        val next = MediaInput.Stream(slow).resolve()
+        val sink = FakePcmSink().apply { positionFrames.set(0) }
+        val pipeline = AudioPipeline(ResolvedInput.File(sameShapeTracks("playing.mka")), sink)
+        try {
+            assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
+            val switched = pipeline.setSource(next)
+            assertTrue(asked.await(5, TimeUnit.SECONDS), "the next file must be opening")
+            assertFalse(sink.stopped, "the line must not wait for it in silence")
+            assertEquals(0, sink.flushes, "nor lose what it holds")
+
+            gate.countDown()
+            assertNull(switched.get(5, TimeUnit.SECONDS))
+            assertTrue(sink.stopped, "the new file holds until the picture lands")
+            assertEquals(1, sink.opens)
+            assertEquals(0, sink.bytesSinceLastFlush, "with nothing of either file on the line")
+            pipeline.videoLanded(0)
+            assertTrue(awaitTrue { !sink.stopped && sink.bytesSinceLastFlush > 0 }, "and then plays")
+        } finally {
+            gate.countDown()
+            pipeline.close()
+            next.close()
+        }
+    }
+
+    /**
+     * What the last open agreed says nothing about a device that has gone
+     * since. The device here stops consuming and does not come back, so the
+     * watchdog closes the line and every reopen is refused.
+     */
+    @Test
+    fun `a lost line is not taken for an open one`() {
+        Fixtures.assumeDecodeEnvironment()
+        val sink = BoundedPcmSink(capacityFrames = 4_410, reopenable = false)
+        val pipeline = AudioPipeline(
+            ResolvedInput.File(sameShapeTracks("lost.mka")),
+            sink,
+            writeStallNanos = 200_000_000L,
+        )
+        try {
+            assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
+            assertTrue(awaitTrue { !pipeline.hasSoundLeft }, "the device must be lost")
+            assertFalse(pipeline.hasEnded, "with the track still unplayed")
+
+            val refused = pipeline.setSource(ResolvedInput.File(tone("next.flac")), alone = true).get(5, TimeUnit.SECONDS)
+            assertNotNull(refused, "with no device there is nothing to take the file on")
         } finally {
             sink.release()
             pipeline.close()

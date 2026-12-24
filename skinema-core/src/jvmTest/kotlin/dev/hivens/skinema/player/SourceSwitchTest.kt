@@ -20,6 +20,7 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -292,10 +293,10 @@ class SourceSwitchAudioTest {
         override fun close() = inner.close()
     }
 
-    private fun sounded(name: String, seconds: String, tracks: Int): Path {
+    private fun sounded(name: String, seconds: String, tracks: Int, rate: Int = 44_100): Path {
         val args = mutableListOf(
             "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=$rate",
             "-t", seconds, "-map", "0:v",
         )
         repeat(tracks) { args += listOf("-map", "1:a") }
@@ -314,7 +315,9 @@ class SourceSwitchAudioTest {
     fun `the sound follows the switch through the sink the player was given`() {
         Fixtures.assumeDecodeEnvironment()
         val one = sounded("one.mkv", "2", tracks = 1)
-        val two = sounded("two.mkv", "1", tracks = 2)
+        // Another rate, because a file the line is already open for never
+        // reaches the open this sink is slow in.
+        val two = sounded("two.mkv", "1", tracks = 2, rate = 48_000)
         val slow = SlowOpenSink(delayMs = 300)
         val sink = slow.inner
         VideoPlayer(MediaInput.File(one), loop = false, audio = true, sink = slow).use { p ->
@@ -611,6 +614,60 @@ class SourceSwitchAudioTest {
         } finally {
             closed.countDown()
             p.close()
+        }
+    }
+
+    @Test
+    fun `a picture's sound goes on through the open line when the shape is the same`() {
+        Fixtures.assumeDecodeEnvironment()
+        val one = sounded("one.mkv", "3", tracks = 1)
+        val two = sounded("two.mkv", "2", tracks = 2)
+        val sink = FakePcmSink()
+        VideoPlayer(MediaInput.File(one), loop = false, audio = true, sink = sink).use { p ->
+            assertTrue(awaitTrue { p.acquireFrame() != null && p.audioTracks.size == 1 }, "the first file must play")
+            val before = sink.totalBytes
+            p.setSource(MediaInput.File(two))
+            assertTrue(
+                awaitTrue { p.source == MediaInput.File(two) && p.state !is VideoPlayer.State.Opening },
+                "the switch must take, state=${p.state}",
+            )
+            assertEquals(2, p.audioTracks.size, "the new file's tracks must be published")
+            assertTrue(awaitTrue { sink.totalBytes > before }, "its sound must reach the line")
+            assertEquals(1, sink.opens, "which was never reopened")
+        }
+    }
+
+    /**
+     * The next song in a queue, both ways it is reached: over one still
+     * playing, and after one that has ended. The device takes a moment to open,
+     * as a real one does, and none of that moment may be heard.
+     */
+    @Test
+    fun `the next song starts without the line being reopened`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        val songs = listOf(tone("one.mp3", "4"), tone("two.mp3", "1"), tone("three.mp3", "2"))
+        val paced = PacedPcmSink(bufferFrames = 8_820)
+        val opens = AtomicInteger()
+        val sink = object : PcmSink by paced {
+            override fun open(format: PcmFormat) {
+                opens.incrementAndGet()
+                paced.open(format)
+            }
+        }
+        VideoPlayer(MediaInput.File(songs[0]), loop = false, audio = true, sink = sink).use { p ->
+            assertTrue(awaitTrue { p.positionNanos() > 500_000_000L }, "the first song must play")
+
+            p.setSource(MediaInput.File(songs[1]))
+            assertTrue(awaitTrue { p.source == MediaInput.File(songs[1]) && p.state is VideoPlayer.State.Playing }, "state=${p.state}")
+            assertTrue(p.positionNanos() < 400_000_000L, "from its start, at ${p.positionNanos() / 1_000_000}ms")
+            assertTrue(awaitTrue(5_000) { p.state is VideoPlayer.State.Ended }, "and to its end, state=${p.state}")
+
+            val played = paced.framePosition()
+            p.setSource(MediaInput.File(songs[2]))
+            assertTrue(awaitTrue(3_000) { p.positionNanos() in 300_000_000L..900_000_000L }, "at ${p.positionNanos() / 1_000_000}ms")
+            assertTrue(paced.framePosition() > played, "with its sound on the same line")
+            assertEquals(1, opens.get(), "one line for the whole queue")
         }
     }
 }

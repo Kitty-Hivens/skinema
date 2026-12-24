@@ -315,15 +315,27 @@ write path (bypassed at rate 1.0). Looping is drain-then-wrap: flush
 the stretcher, let the buffered tail play out, then seek to zero and
 re-anchor. Seeks crop the decoder output to the sample at the target.
 
-A source switch has two orders. Under a picture the line is stopped first
-and a file with no sound goes silent, since the picture is still something to
-play. With sound alone the file is opened and its first samples decoded
-before the line lets go of the old one, because only then can it be refused
-with the old one still playing. The decode thread waits for that answer
-without a limit, and breaks the new stream itself when a close arrives,
-since nothing else knows of it yet. A line that refuses the new file after
-the old one has left it is handed to device-loss recovery, which opens it
-again in the old file's shape.
+A source switch opens the new file and decodes its first samples before the
+line lets go of the old one. The open is the slow half and asks nothing of
+the line, so the old file is what sounds through it. What a file with nothing
+to play then means depends on the picture: under one the sound goes silent,
+since the picture is still something to play, and with sound alone the file
+is refused with the old one still playing. The decode thread waits for that
+answer without a limit, and breaks the new stream itself when a close
+arrives, since nothing else knows of it yet. A line that refuses the new file
+after the old one has left it is handed to device-loss recovery, which opens
+it again in the old file's shape.
+
+A track switch opens the new decoder first for the same reason. What still
+has to come after the freeze is reading the playhead.
+
+**The line outlives the file.** A switch reopens the device only when it has
+to. `keepsLine` keeps the open line for a file in the shape the line is in,
+and for one in the shape the line was negotiated from (`lineSource`): the
+ladder would walk the same rungs to the same answer. The kept line is
+frozen, flushed and started again. A line the watchdog closed is never kept,
+since `activeFormat` still names what the last open agreed and only a reopen
+finds out whether there is a device at all.
 
 The end of the sound reaches a frameless player as a `SoundEnded` wake, for
 the reason `RoomFreed` exists. It is sent from the pump's idle branch rather

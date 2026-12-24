@@ -24,6 +24,12 @@ says and as a player with a picture already did. It used to take the file, play
 nothing and end. A queue that skipped such a file by its `Ended` now has to look
 at `sourceFailure`: no `Ended` comes until the file before it is over.
 
+**A switch no longer reopens the audio device when it does not have to.** A file
+or an audio track of the shape the line is already open in goes on through that
+line, and the new one is opened while the old one still sounds. A file whose
+sound differs in rate, channels or sample format still reopens it. If you hand
+the player a `sink` of your own, expect one `open` to carry several files.
+
 **A sound-only player says `Ended` when the sound ends.** It used to look ten
 times a second, so a queue could start its next song up to a tenth of a second
 late, and a looping file could turn its lap as late.

@@ -157,6 +157,13 @@ internal class AudioPipeline(
     var activeFormat: PcmFormat? = null
         private set
 
+    /**
+     * The file's own shape the open line was negotiated from, or null when
+     * nothing vouches for one. The ladder answers the same shape the same way,
+     * so a file of it takes the line as it stands. See [keepsLine].
+     */
+    private var lineSource: PcmFormat? = null
+
     // The frame size that follows from [activeFormat]. Written by openLine
     // alone, which is the one place a line is opened, so the accounting below
     // can never be denominated in a frame size the device is not using.
@@ -759,10 +766,12 @@ internal class AudioPipeline(
      * play, which is the case the caller degrades on.
      */
     private fun openNegotiated(source: PcmFormat): PcmFormat {
+        lineSource = null
         val ladder = formatLadder(source, channelPreference)
         for (candidate in ladder.dropLast(1)) {
             try {
                 openLine(candidate)
+                lineSource = source
                 return candidate
             } catch (t: Throwable) {
                 Debug.trace("the sink refused $candidate", t)
@@ -770,8 +779,21 @@ internal class AudioPipeline(
         }
         val last = ladder.last()
         openLine(last)
+        lineSource = source
         return last
     }
+
+    /**
+     * Whether the line already open is the one [openNegotiated] would open for
+     * [source], so that a switch can go on through it.
+     *
+     * Reopening a device takes as long as the device likes and is silent
+     * throughout, which is a pause between two files that differ in nothing the
+     * device cares about. A line that is lost is never kept: the reopen is what
+     * finds out whether there is a device at all.
+     */
+    private fun keepsLine(source: PcmFormat): Boolean =
+        !deviceLost && activeFormat != null && (source == activeFormat || source == lineSource)
 
     private fun openLine(format: PcmFormat) {
         sink.open(format)
@@ -1169,10 +1191,10 @@ internal class AudioPipeline(
 
     /**
      * Switches to another audio stream in place. Two ordering rules carry
-     * the correctness: FREEZE FIRST (the line keeps playing its buffered
-     * tail through any slower path, and a position read before the freeze
-     * would rebase the mastered clock backward -- the one move the video
-     * side's invariants forbid), and OPEN-NEW-BEFORE-CLOSE-OLD, decoder and
+     * the correctness: FREEZE BEFORE READING THE PLAYHEAD (the line keeps
+     * playing its buffered tail through any slower path, and a position read
+     * before the freeze would rebase the mastered clock backward, the one move
+     * the video side's invariants forbid), and OPEN-NEW-BEFORE-CLOSE-OLD, decoder and
      * line alike: a refused track leaves the old decoder and clock playing,
      * and a device that refuses the new rate degrades to the device-loss
      * path rather than ending this side.
@@ -1184,6 +1206,15 @@ internal class AudioPipeline(
         val current = decoder ?: return
         if (streamIndex == current.streamIndex) return
         if (tracks.none { it.streamIndex == streamIndex }) return
+
+        // Opened while the old track still sounds. It is the slow half, and it
+        // asks nothing of the line, so a track that will not open costs the
+        // listener nothing at all.
+        val next = try {
+            input.openSound(streamIndex)
+        } catch (_: Throwable) {
+            null
+        } ?: return
 
         val wasAwaiting = awaitingLanding
         freezeSink()
@@ -1197,15 +1228,6 @@ internal class AudioPipeline(
         flushLine()
         pendingPcm = null
 
-        val next = try {
-            input.openSound(streamIndex)
-        } catch (_: Throwable) {
-            null
-        }
-        if (next == null) {
-            if (!wasAwaiting && !paused && !isEnded) runSink()
-            return
-        }
         val probe = cropAt(next, pos)
         if (probe == null) {
             // The new track ends before the playhead; refuse rather than
@@ -1226,7 +1248,8 @@ internal class AudioPipeline(
         // at one anchor; between open and rebase the old base makes raw
         // readings negative, and the not-yet-reset monotonic floor clamps
         // that window.
-        val opened = runCatching { openNegotiated(probe.format) }
+        val kept = keepsLine(probe.format)
+        val opened = runCatching { if (kept) checkNotNull(activeFormat) else openNegotiated(probe.format) }
         if (opened.isFailure) {
             Debug.trace("audio line open for track switch", opened.exceptionOrNull() ?: Throwable())
             runCatching { next.close() }.onFailure { Debug.trace("closing the track whose line would not open", it) }
@@ -1255,13 +1278,16 @@ internal class AudioPipeline(
         // finished any more -- left set, the pump never feeds the fresh line
         // and the rebase below pins the mastered clock to a stopped device.
         isEnded = false
-        if (wasAwaiting || paused) freezeSink() // open() starts the device by contract
+        val held = wasAwaiting || paused
+        if (held && !kept) freezeSink() // open() starts the device by contract
         theClock.rebase(crop.anchorNanos, crop.sampleRate)
         // The stretcher is bound to the shape it was built for, rate and frame
         // alike; the new track may run at either.
         rebuildTempoFor(crop.format)
         pendingPcm = crop.remainder
         activeAudioTrack = next.streamIndex
+        // A line that was kept is still in the freeze above.
+        if (kept && !held) runSink()
         if (DEBUG_SEEK) {
             System.err.println(
                 "[audio-switch] track=${next.streamIndex} anchored=${crop.anchorNanos / 1_000_000}ms rate=${crop.sampleRate}",
@@ -1272,31 +1298,29 @@ internal class AudioPipeline(
     /**
      * Plays another file through the line this pipeline already holds.
      *
-     * Both of [switchTrack]'s ordering rules carry over whole: freeze first,
-     * and open the new decoder before letting go of the old one. What differs
-     * is where it lands. A track switch continues at the playhead because the
-     * listener is in the middle of something; this starts a file, so the crop
-     * is taken at zero and the clock is rebased there.
+     * The new file is opened and its first samples decoded while the old one
+     * still stands, and only then does the line let go of it. The line plays
+     * out what it holds in the meantime, so the silence between the two is the
+     * flush and not the open. Where a file's shape is the one the line is open
+     * in, the line is not reopened either: see [keepsLine].
      *
-     * The sound then waits for the picture the way it waits through a seek.
-     * The video side lands the first frame of the new file and reports it, and
-     * only then does the line run, so the two start together instead of the
-     * sound running out ahead of a picture that is still opening.
+     * What differs from [switchTrack] is where it lands. A track switch
+     * continues at the playhead because the listener is in the middle of
+     * something; this starts a file, so the crop is taken at zero and the clock
+     * is rebased there.
      *
-     * Sound [alone] is where a file can be refused, so there the order is the
-     * other one: the new file is opened and its first samples decoded while
-     * the old one still stands, and only then does the line let go of it. The
-     * line plays out what it holds in the meantime.
+     * The sound then waits for the player the way it waits through a seek. The
+     * video side lands the first frame of the new file and reports it, and only
+     * then does the line run, so the two start together instead of the sound
+     * running out ahead of a picture that is still opening.
+     *
+     * Sound [alone] is where a file can be refused, and the order above is what
+     * leaves the old one untouched by it.
      *
      * @return why the file was refused, or null when the switch went through.
      */
     private fun switchSource(newInput: ResolvedInput, alone: Boolean): Throwable? {
         val theClock = clock ?: return null
-        if (!alone) {
-            dropLine(theClock)
-            awaitingLanding = true
-            input = newInput
-        }
 
         var next: AudioDecoder? = null
         var refusal: Throwable? = null
@@ -1307,20 +1331,30 @@ internal class AudioPipeline(
             refusal = t
             null
         }
+        if (alone && (next == null || probe == null)) {
+            runCatching { next?.close() }.onFailure { Debug.trace("closing a source with nothing at its start", it) }
+            return refusal ?: LibavException("${newInput.label} carries no sound this build can play")
+        }
+        val playedTo = dropLine(theClock)
+        if (!alone) {
+            // The picture has changed files already, so there is no way back
+            // from here: silent or not, the new one is what is playing.
+            awaitingLanding = true
+            input = newInput
+        }
         if (next == null || probe == null) {
             runCatching { next?.close() }.onFailure { Debug.trace("closing a source with nothing at its start", it) }
-            if (alone) return refusal ?: LibavException("${newInput.label} carries no sound this build can play")
             goSilent(theClock)
             return null
         }
-        val playedTo = if (alone) dropLine(theClock) else 0L
         val shape = activeFormat
+        val kept = keepsLine(probe.format)
         // Open-new-before-close-old runs down to the device here as well. A
         // line that refuses everything the new file can be offered leaves this
         // side silent rather than dead: the thread and the sink stay, so a
         // later file this device can take still plays.
         val crop = try {
-            val agreed = openNegotiated(probe.format)
+            val agreed = if (kept) checkNotNull(shape) else openNegotiated(probe.format)
             if (agreed == probe.format) {
                 probe
             } else {
@@ -1338,6 +1372,7 @@ internal class AudioPipeline(
             // an outage like any other: recovery opens the line in the old
             // file's shape and rejoins it where the clock carried it.
             activeFormat = shape
+            lineSource = null
             theClock.seek(playedTo)
             theClock.detachToWallTime(readDevice = false)
             deviceLost = true
@@ -1357,8 +1392,9 @@ internal class AudioPipeline(
         // again whatever the last one left behind.
         isEnded = false
         // open() starts the device by contract, and this switch is a landing:
-        // the line holds until the picture reports one.
-        freezeSink()
+        // the line holds until the player reports one. A kept line is still in
+        // the freeze it was dropped under.
+        if (!kept) freezeSink()
         theClock.rebase(crop.anchorNanos, crop.sampleRate)
         // The stretcher is bound to the shape it was built for, and the new
         // file may differ in either half of it.

@@ -108,6 +108,12 @@ current playhead and keeps the video running. An unopenable track is
 refused and the current one keeps playing -- a failed switch means
 "nothing changed."
 
+The new track is opened while the old one still sounds. One in the shape
+the device is already playing (the same rate, channels and sample format)
+goes on through the open line, and any other reopens the device, which is
+silent for as long as the device takes. `setSource` treats the next file
+the same way.
+
 ## Playback rate
 
 ```kotlin
@@ -190,7 +196,7 @@ interface PcmSink : AutoCloseable {
     fun write(data: ByteArray, offset: Int, length: Int)       // blocking: this is the pacing
     fun stop()                                                 // freezes; framePosition holds
     fun start()
-    fun flush()                                                // drop what is buffered (a seek)
+    fun flush()                                                // drop what is buffered (a seek, a switch)
     fun framePosition(): Long                                  // frames PLAYED since open
     fun setVolume(volume: Float)                               // linear 0..1, best effort
 }
@@ -217,6 +223,11 @@ that accepts 5.1 and plays the front two channels is indistinguishable
 from one that works, and the player would never learn to fold the rest
 itself. The rate is the media's own and is never converted by either
 side.
+
+One `open` can carry several files. When the next track or file has the
+shape the line is already in, the player stops, flushes and starts the
+same line instead of opening it again, and `framePosition` keeps counting
+from the `open` it had.
 
 The calls do not all arrive on one thread. `open`/`write`/`stop`/
 `start`/`flush` come from the audio thread in order; `close` can also

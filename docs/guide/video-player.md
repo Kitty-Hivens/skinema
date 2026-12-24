@@ -389,6 +389,12 @@ A file with **no sound** is not a refusal. Its picture plays, the timeline
 runs on the wall clock, and the sound comes back with the next file that has
 some: the audio side keeps its thread and your sink through the silent one.
 
+The audio device stays open too when the next file sounds in the same shape
+(rate, channels, sample format), which is the ordinary queue of songs. A file
+in another shape reopens it. Either way the player starts the next file when
+you hand it over, so a queue that waits for `Ended` leaves a short pause
+between two songs, and an album mixed to run together will show it.
+
 What does not carry over is everything that belonged to the old file. The
 position starts at zero, subtitles go off, and duration, tags, chapters,
 cover art and both track lists are republished once the switch lands.

@@ -66,6 +66,10 @@ interface PcmSink : AutoCloseable {
      * stream: the previous buffered tail is dropped and [framePosition]
      * restarts at zero, which is what a re-anchoring clock depends on.
      *
+     * One open can carry many files. A switch to a track or a file of the shape
+     * the line is already in is a [stop], a [flush] and a [start] on the same
+     * line, so nothing here may take a file's end or start from an open.
+     *
      * Throws when this sink cannot honour [format] exactly. The player answers
      * a refusal by asking again with a narrower one, so a throw here is an
      * ordinary part of opening a file rather than a failure of it. Only a
@@ -82,7 +86,7 @@ interface PcmSink : AutoCloseable {
     /** Resumes after [stop]. */
     fun start()
 
-    /** Discards buffered-but-unplayed data (seek). */
+    /** Discards buffered-but-unplayed data (a seek, or a switch that keeps the line). */
     fun flush()
 
     /** Sample frames played since [open]; freezes while stopped. */

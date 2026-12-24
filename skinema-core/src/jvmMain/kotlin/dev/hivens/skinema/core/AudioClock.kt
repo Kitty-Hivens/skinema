@@ -290,10 +290,10 @@ class AudioClock(
     }
 
     /**
-     * Re-anchor onto a fresh device line: media time continues from
-     * [mediaNanos] with future deltas scaled by [sampleRate]. A track
-     * switch reopens the sink (position restarts at zero) and may change
-     * the rate; both are only safe at an anchor, and this is that anchor.
+     * Re-anchor onto the line as it now stands: media time continues from
+     * [mediaNanos] with future deltas scaled by [sampleRate]. A switch of
+     * track or file may reopen the sink (position restarts at zero) and
+     * change the rate. Both are only safe at an anchor, and this is that anchor.
      * It is also the re-attach after a device-loss detach (AudioPipeline
      * recovery): it ends the wall-time fallback so media time tracks the
      * device again. No-op on the detach state for the track-switch caller,
