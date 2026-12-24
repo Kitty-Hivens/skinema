@@ -264,6 +264,36 @@ class VideoDecoderHwTest {
      * libdav1d, which has no hardware config, and that preference was the only
      * decoder the device was ever offered.
      */
+    /**
+     * The same over a run of frames, because a device's pictures come down two
+     * ways and the first one only ever takes one of them: see [HwDownload]. A
+     * mapped surface read with the wrong stride, or past its picture, shows
+     * here and nowhere else.
+     */
+    @Test
+    fun `every downloaded picture is the software picture, mapped or transferred`() {
+        assumeHwAcceptance()
+        val video = Fixtures.generate(
+            dir.resolve("moving.mp4"),
+            "-f", "lavfi", "-i", "testsrc2=size=322x182:rate=10", "-t", "2",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+        )
+        val frames = 16
+        val software = VideoDecoder.open(video, HwAccel.OFF).use { d -> List(frames) { d.nextFrame()!!.rgba.copyOf() } }
+        VideoDecoder.open(video, HwAccel.AUTO).use { d ->
+            for (i in 0 until frames) {
+                val hardware = d.nextFrame()!!.rgba
+                if (i == 0) assertDecodedOnDevice(d, "picture comparison")
+                assertEquals(software[i].size, hardware.size, "frame $i")
+                var sum = 0L
+                for (j in hardware.indices) sum += kotlin.math.abs((software[i][j].toInt() and 0xFF) - (hardware[j].toInt() and 0xFF))
+                val mean = sum.toDouble() / hardware.size
+                assertTrue(mean < 4.0, "frame $i differs from the software picture by $mean of 255 on average")
+            }
+            assumeTrue(d.mappedPictures() > 0, "this device was not mapped from, so only the transfer was compared")
+        }
+    }
+
     @Test
     fun `AV1 decodes on the device through FFmpeg's own decoder`() {
         assumeHwAcceptance()

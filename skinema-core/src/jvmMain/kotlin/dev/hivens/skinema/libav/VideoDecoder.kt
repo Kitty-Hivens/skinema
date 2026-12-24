@@ -280,9 +280,17 @@ actual class VideoDecoder private constructor(
     private var draining = false
 
     // Hardware decode: when [hwPixFmt] is set, decoded frames land in GPU
-    // memory and are downloaded into this reused frame before conversion;
+    // memory and are brought down into this reused frame before conversion;
     // allocated on the first hw frame.
     private var swFrame = MemorySegment.NULL
+
+    // Mapping is asked of VAAPI alone. It is the one device this was measured
+    // and its pictures compared on, D3D11 cannot map, and VideoToolbox's
+    // transfer is a mapping and a copy already.
+    private val download = HwDownload(mayMap = hwPixFmt == LibavAbi.AV_PIX_FMT_VAAPI)
+
+    // How the picture in [swFrame] came down. Null for one decoded in software.
+    private var broughtDownBy: HwDownload.Way? = null
 
     // Every picture that is not tone-mapped reaches RGBA through this.
     private val rgba = RgbaConverter()
@@ -609,7 +617,21 @@ actual class VideoDecoder private constructor(
     }
 
     private fun convertCurrentFrame(target: ByteArray?): RgbaFrame {
+        val started = System.nanoTime()
         val src = mapHwFrame()
+        val way = broughtDownBy
+        try {
+            val converted = convert(src, target)
+            if (way != null) download.took(way, System.nanoTime() - started)
+            return converted
+        } finally {
+            // A mapping holds the surface, and the device its picture, until
+            // it is let go.
+            if (way == HwDownload.Way.MAPPED) Libav.avFrameUnref(swFrame)
+        }
+    }
+
+    private fun convert(src: MemorySegment, target: ByteArray?): RgbaFrame {
         val width = src.get(JAVA_INT, LibavAbi.Frame.WIDTH)
         val height = src.get(JAVA_INT, LibavAbi.Frame.HEIGHT)
         val format = src.get(JAVA_INT, LibavAbi.Frame.FORMAT)
@@ -629,6 +651,7 @@ actual class VideoDecoder private constructor(
      * so swscale always sees a readable software format.
      */
     private fun mapHwFrame(): MemorySegment {
+        broughtDownBy = null
         if (hwPixFmt == LibavAbi.AV_PIX_FMT_NONE) return frame
         if (frame.get(JAVA_INT, LibavAbi.Frame.FORMAT) != hwPixFmt) return frame
         if (swFrame == MemorySegment.NULL) {
@@ -636,15 +659,48 @@ actual class VideoDecoder private constructor(
             if (swFrame == MemorySegment.NULL) throw LibavException("av_frame_alloc(sw) returned NULL")
         }
         Libav.avFrameUnref(swFrame)
+        var mappingRefused = false
+        if (download.next() == HwDownload.Way.MAPPED) {
+            if (mapSurface()) {
+                lostPicturesInARow = 0
+                broughtDownBy = HwDownload.Way.MAPPED
+                return swFrame
+            }
+            Libav.avFrameUnref(swFrame)
+            mappingRefused = true
+        }
         val transferred = Libav.avHwframeTransferData(swFrame, frame)
         if (transferred < 0) lostPicture(transferred)
+        // The transfer took what the mapping would not, so it was the way that
+        // was refused and not the picture. Where both fail the picture is lost,
+        // and the next one is mapped again.
+        if (mappingRefused) download.refuseMapping()
         lostPicturesInARow = 0
         // Transfer copies pixels only. The pts, colourspace, range and transfer
         // characteristics ride along so HDR detection and the YUV matrix
         // still read the right values off the downloaded frame.
         Libav.avFrameCopyProps(swFrame, frame)
+        broughtDownBy = HwDownload.Way.TRANSFER
         return swFrame
     }
+
+    /**
+     * Maps the surface of the decoded frame into [swFrame], in the layout its
+     * pool holds it in and as the surface itself: a mapping that copies is the
+     * transfer under another name. The frame's properties come with it. False
+     * where the device will not, with [swFrame] to be unreferenced.
+     */
+    private fun mapSurface(): Boolean {
+        val pool = frame.get(ADDRESS, LibavAbi.Frame.HW_FRAMES_CTX)
+        if (pool == MemorySegment.NULL) return false
+        val frames = pool.reinterpret(LibavAbi.BufferRef.SIZEOF).get(ADDRESS, LibavAbi.BufferRef.DATA)
+            .reinterpret(LibavAbi.HwFramesContext.SIZEOF)
+        swFrame.set(JAVA_INT, LibavAbi.Frame.FORMAT, frames.get(JAVA_INT, LibavAbi.HwFramesContext.SW_FORMAT))
+        return Libav.avHwframeMap(swFrame, frame, LibavAbi.AV_HWFRAME_MAP_READ or LibavAbi.AV_HWFRAME_MAP_DIRECT) >= 0
+    }
+
+    /** Pictures brought down by mapping, for a test to know the device took that way at all. */
+    internal fun mappedPictures(): Int = download.mappedPictures
 
     // Downloads that failed since the last one that worked. Reset by every
     // success, because a device that hands back a frame is a device that is

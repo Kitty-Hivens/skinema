@@ -164,6 +164,7 @@ int main(void) {
     /* Not a read offset: this is how much room av_channel_layout_default is
        given to write into, so it must be checked on a bump like any struct. */
     P(sizeof(AVChannelLayout));
+    P(offsetof(AVFrame, hw_frames_ctx));
     P(sizeof(AVFrame));
 
     P(AVCOL_SPC_BT709);
@@ -233,6 +234,8 @@ int main(void) {
     P(AV_PIX_FMT_QSV);
     P(AV_PIX_FMT_NV12);
     P(AV_PIX_FMT_P010LE);
+    P(AV_HWFRAME_MAP_READ);
+    P(AV_HWFRAME_MAP_DIRECT);
 
     /* -- M13 hardware encode: a hw frames pool fed to the encoder -- */
     P(offsetof(AVBufferRef, data));

@@ -321,6 +321,9 @@ object LibavAbi {
         const val COLOR_TRC = 288L
         const val COLORSPACE = 292L
         const val BEST_EFFORT_TIMESTAMP = 304L
+
+        /** AVBufferRef* to the [HwFramesContext] a hardware frame was drawn from. NULL on a software frame. */
+        const val HW_FRAMES_CTX = 328L
         const val CH_LAYOUT = 384L
         const val SIZEOF = 424L
     }
@@ -406,6 +409,10 @@ object LibavAbi {
 
     /** NV12: the software layout uploaded into a hw surface for GPU encode (M13). */
     const val AV_PIX_FMT_NV12 = 23
+
+    /** av_hwframe_map flags: the mapping is read, and it is the surface itself and no copy of it. */
+    const val AV_HWFRAME_MAP_READ = 1
+    const val AV_HWFRAME_MAP_DIRECT = 8
 
     /** AVHWDeviceType selectors for av_hwdevice_ctx_create, per platform. */
     const val AV_HWDEVICE_TYPE_CUDA = 2

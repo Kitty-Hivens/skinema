@@ -137,10 +137,26 @@ Two things about it are easy to get wrong, and both are about what
 "hardware decode" means once a frame exists.
 
 **The frame still comes back through system memory.** `mapHwFrame`
-downloads it with `av_hwframe_transfer_data` into a software frame, and
+brings it down into a software frame, and
 everything downstream -- swscale, the tone-map, the RGBA contract -- is
 identical to the software path. What the GPU buys is the decode, not a
 zero-copy path to the screen.
+
+**It comes down one of two ways, and which is measured.** FFmpeg's
+`av_hwframe_transfer_data` is the default. On VAAPI it has the driver copy
+the picture out first (`vaGetImage`), on the reasoning that some devices map
+their surfaces into memory that is slow to read. On others that copy is the
+slow half: an Intel Iris Xe brought a 4K NV12 picture down in 24 ms by
+transfer and in 10 ms through `av_hwframe_map` with `AV_HWFRAME_MAP_DIRECT`,
+which hands over the surface itself, read once as it is converted. The bytes
+are the same. So `HwDownload` transfers the first picture, alternates the two
+ways over the next six, timing each to its RGBA, and keeps mapping where it
+won by a tenth on the best picture of each. A mapping refused for a picture
+the transfer then took is not asked for again. Only VAAPI is offered the
+choice: it is where this was measured and its pictures compared, D3D11
+cannot map, and VideoToolbox's transfer is a mapping and a copy already. A
+mapped frame holds its surface until it is unreferenced, which
+`convertCurrentFrame` does as soon as the picture is converted.
 
 **NV12 goes to RGBA through planar 4:2:0 on x86.** A device hands an
 eight-bit picture down as NV12, and swscale on x86 has no converter written

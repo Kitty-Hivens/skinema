@@ -240,6 +240,7 @@ object Libav {
     )
     private val hAvHwdeviceCtxCreate = fn(LibavLibrary.AVUTIL, "av_hwdevice_ctx_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT))
     private val hAvHwframeTransferData = fn(LibavLibrary.AVUTIL, "av_hwframe_transfer_data", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT))
+    private val hAvHwframeMap = fn(LibavLibrary.AVUTIL, "av_hwframe_map", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT))
     private val hAvBufferRef = fn(LibavLibrary.AVUTIL, "av_buffer_ref", FunctionDescriptor.of(ADDRESS, ADDRESS))
     private val hAvBufferUnref = fn(LibavLibrary.AVUTIL, "av_buffer_unref", FunctionDescriptor.ofVoid(ADDRESS))
     private val hAvFrameCopyProps = fn(LibavLibrary.AVUTIL, "av_frame_copy_props", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS))
@@ -504,6 +505,14 @@ object Libav {
 
     fun avHwframeTransferData(dst: MemorySegment, src: MemorySegment): Int =
         hAvHwframeTransferData.invoke(dst, src, 0) as Int
+
+    /**
+     * Maps the surface of [src] into [dst] instead of copying it. [dst] holds the
+     * surface until it is unreferenced, which is also what unmaps it. Negative
+     * where the device cannot map, or not the way [flags] ask.
+     */
+    fun avHwframeMap(dst: MemorySegment, src: MemorySegment, flags: Int): Int =
+        hAvHwframeMap.invoke(dst, src, flags) as Int
 
     /** Allocates an AVHWFramesContext bound to [deviceCtx]; configure its fields then [avHwframeCtxInit]. NULL on OOM. */
     fun avHwframeCtxAlloc(deviceCtx: MemorySegment): MemorySegment = hAvHwframeCtxAlloc.invoke(deviceCtx) as MemorySegment

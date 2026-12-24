@@ -38,6 +38,12 @@ Frames that would reach the screen after their successor is due are now left
 out before they are converted. The same file shows about thirty-five a second,
 within a frame of the sound.
 
+**A VAAPI picture comes down the faster of two ways.** FFmpeg's transfer has
+the driver copy a picture out before it is read, which on some devices is the
+slow half: 24 ms for a 4K picture on an Intel Iris Xe, against 10 ms when the
+surface is mapped and read where it lies. The decoder times both on the first
+pictures of a file and keeps the faster.
+
 **Hardware-decoded pictures cost a quarter of the CPU time on x86.** A device
 hands a picture down as NV12, and swscale on x86 converts that to RGBA the slow
 way: 36 ms for a 4K picture and 9 for a 1080p one, more than the decode it
