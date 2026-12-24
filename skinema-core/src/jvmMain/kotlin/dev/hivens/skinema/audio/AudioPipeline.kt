@@ -56,6 +56,11 @@ internal class AudioPipeline(
     private val channelPreference: ChannelPreference = ChannelPreference.Source,
     private val writeStallNanos: Long = DEFAULT_WRITE_STALL_NANOS,
     private val recoveryIntervalMs: Long = DEFAULT_RECOVERY_INTERVAL_MS,
+    /**
+     * Called on the audio thread each time this side runs out of sound, with
+     * [hasEnded] already answering so, and once more as the thread leaves.
+     */
+    private val onEnded: () -> Unit = {},
 ) {
 
     val clockFuture = CompletableFuture<AudioClock?>()
@@ -63,7 +68,14 @@ internal class AudioPipeline(
     /** Non-looping playback ran out of samples (after the sink drained). */
     @Volatile
     var isEnded = false
-        private set
+        private set(value) {
+            field = value
+            if (!value) endAnnounced = false
+        }
+
+    // Whether the end standing now has been told to [onEnded]. Owned by the
+    // audio thread.
+    private var endAnnounced = false
 
     /**
      * The container's duration, for frameless (audio-only) playback; set
@@ -340,6 +352,7 @@ internal class AudioPipeline(
         alive = false
         isEnded = true
         clockFuture.complete(null)
+        onEnded()
     }
 
     /** Switches to another audio stream of the same file, in place. */
@@ -578,6 +591,13 @@ internal class AudioPipeline(
             // which is the outcome the refusal path exists to avoid.
             if (deviceLost) continue
             if (paused || isEnded || awaitingLanding) {
+                // Told from here rather than where the flag is set, because a
+                // seek past the last sample sets it while still counted as owed
+                // and [hasEnded] would deny the end it was woken for.
+                if (isEnded && !endAnnounced) {
+                    endAnnounced = true
+                    onEnded()
+                }
                 val idle = commands.poll(100, TimeUnit.MILLISECONDS) ?: continue
                 if (!handle(idle)) return
                 continue

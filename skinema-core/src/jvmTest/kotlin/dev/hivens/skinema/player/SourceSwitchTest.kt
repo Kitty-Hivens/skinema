@@ -447,7 +447,8 @@ class SourceSwitchAudioTest {
             dir.resolve("two.mp3"),
             "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=44100", "-t", "3", "-c:a", "libmp3lame",
         )
-        val sink = FakePcmSink()
+        // Held, or this sink is through the first file before anyone looks.
+        val sink = FakePcmSink().apply { positionFrames.set(0) }
         VideoPlayer(MediaInput.File(one), loop = false, audio = true, sink = sink).use { p ->
             assertTrue(
                 awaitTrue { p.state is VideoPlayer.State.Playing && p.durationNanos != null },

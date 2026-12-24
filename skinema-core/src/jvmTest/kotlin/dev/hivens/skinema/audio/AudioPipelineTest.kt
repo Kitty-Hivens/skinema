@@ -5,8 +5,10 @@ import dev.hivens.skinema.libav.Fixtures
 import dev.hivens.skinema.libav.ResolvedInput
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -904,6 +906,42 @@ class AudioPipelineTest {
             )
         } finally {
             sink.release()
+            pipeline.close()
+        }
+    }
+
+    /**
+     * What is told has to be true by the time it is told: whoever is woken asks
+     * [AudioPipeline.hasEnded], and a seek past the end is still owed while it
+     * sets the flag.
+     */
+    @Test
+    fun `every end is announced once and already stands when it is`() {
+        Fixtures.assumeDecodeEnvironment()
+        val ends = AtomicInteger()
+        val premature = AtomicInteger()
+        val asked = CompletableFuture<AudioPipeline>()
+        val pipeline = AudioPipeline(
+            ResolvedInput.File(tone("announced.flac")),
+            FakePcmSink(),
+            onEnded = {
+                ends.incrementAndGet()
+                if (!asked.get().hasEnded) premature.incrementAndGet()
+            },
+        )
+        asked.complete(pipeline)
+        try {
+            assertTrue(awaitTrue { ends.get() == 1 }, "the end of the track")
+            pipeline.seek(500_000_000L)
+            pipeline.videoLanded()
+            assertTrue(awaitTrue { ends.get() == 2 }, "the same end reached again")
+            pipeline.seek(5_000_000_000L)
+            pipeline.videoLanded()
+            assertTrue(awaitTrue { ends.get() == 3 }, "a seek past it")
+            Thread.sleep(250)
+            assertEquals(3, ends.get(), "and nothing while it stands")
+            assertEquals(0, premature.get(), "an end announced before it stood")
+        } finally {
             pipeline.close()
         }
     }

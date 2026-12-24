@@ -24,6 +24,10 @@ says and as a player with a picture already did. It used to take the file, play
 nothing and end. A queue that skipped such a file by its `Ended` now has to look
 at `sourceFailure`: no `Ended` comes until the file before it is over.
 
+**A sound-only player says `Ended` when the sound ends.** It used to look ten
+times a second, so a queue could start its next song up to a tenth of a second
+late, and a looping file could turn its lap as late.
+
 ## [0.10.1] - 2026-12-18
 
 **GraalVM native image support.** `skinema-core`'s jar now carries its own

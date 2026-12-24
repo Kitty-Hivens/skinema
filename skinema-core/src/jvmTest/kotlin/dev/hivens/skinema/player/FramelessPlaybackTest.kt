@@ -2,6 +2,7 @@ package dev.hivens.skinema.player
 
 import dev.hivens.skinema.audio.PcmFormat
 import dev.hivens.skinema.audio.ChannelPreference
+import dev.hivens.skinema.audio.FakePcmSink
 import dev.hivens.skinema.audio.PacedPcmSink
 import dev.hivens.skinema.audio.PcmSink
 import dev.hivens.skinema.libav.Fixtures
@@ -215,6 +216,29 @@ class FramelessPlaybackTest {
             // The next one is a second away, so anything flushed before that turned the same lap again.
             assertTrue(awaitTrue(3_000) { player.positionNanos() in 300_000_000L..700_000_000L }, "the second lap must play")
             assertEquals(1, flushes.get(), "the lap was turned again before the sound had taken the first turn")
+        }
+    }
+
+    /**
+     * The end of a song is what a queue hands the next one over on, so how late
+     * the player says it is silence. The device is held a moment after a press,
+     * which puts the end right after the loop has gone back to sleep: found by
+     * the fallback poll instead of the wake, it is most of a second late.
+     */
+    @Test
+    fun `the end of the sound is reported when it comes`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        val sink = FakePcmSink().apply { positionFrames.set(0) }
+        VideoPlayer(MediaInput.File(audioOnly("prompt.mp3", "1")), loop = false, audio = true, sink = sink).use { player ->
+            assertTrue(awaitTrue(5_000) { player.state is VideoPlayer.State.Playing && sink.totalBytes > 0 }, "must start")
+            player.setRate(1f)
+            Thread.sleep(100)
+            val playedOut = System.nanoTime()
+            sink.positionFrames.set(1_000_000)
+            assertTrue(awaitTrue(5_000) { player.state is VideoPlayer.State.Ended }, "must end, state=${player.state}")
+            val late = (System.nanoTime() - playedOut) / 1_000_000
+            assertTrue(late < 450, "the end came ${late}ms after the sound did")
         }
     }
 }

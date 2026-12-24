@@ -280,6 +280,13 @@ actual class VideoPlayer internal constructor(
          * behind it, and the lap wait handles them as it polls.
          */
         data object RoomFreed : Command
+
+        /**
+         * The sound of a frameless player ran out. A wake like [RoomFreed],
+         * and for the same reason: found by a poll, the end of a song is late
+         * by the poll, and that lateness is silence before the next one.
+         */
+        data object SoundEnded : Command
     }
 
     @Volatile
@@ -520,6 +527,9 @@ actual class VideoPlayer internal constructor(
                 // moment, released by the very clock this pipeline published.
                 startPaused = startPaused,
                 channelPreference = audioChannels,
+                // Frameless alone: a landing reads the head of the queue for
+                // the seek that supersedes it, and a wake there would hide one.
+                onEnded = { if (frameless) commands.put(Command.SoundEnded) },
             )
         } else {
             null
@@ -1676,10 +1686,17 @@ actual class VideoPlayer internal constructor(
         }
     }
 
-    /** Audio-only playback: commands and lifecycle, no frames. */
+    /**
+     * Audio-only playback: commands and lifecycle, no frames.
+     *
+     * A live audio side wakes this loop at its end, so the poll beside it is
+     * only the fallback. Without one the end is read off the clock, and the
+     * poll is what reads it.
+     */
     private fun framelessLoop() {
         while (true) {
-            val cmd = commands.poll(100, TimeUnit.MILLISECONDS)
+            val pollMs = if (audioPipeline?.alive == true) FRAMELESS_FALLBACK_POLL_MS else FRAMELESS_CLOCK_POLL_MS
+            val cmd = commands.poll(pollMs, TimeUnit.MILLISECONDS)
             if (cmd != null && !handle(cmd, decoder = null)) return
             if (pendingSourceSwitch != null) return
             if (state is State.Playing && framelessLapDone()) {
@@ -1939,7 +1956,7 @@ actual class VideoPlayer internal constructor(
 
     private fun handle(cmd: Command, decoder: FrameSource?): Boolean = when (cmd) {
         Command.Close -> false
-        Command.RoomFreed -> true
+        Command.RoomFreed, Command.SoundEnded -> true
         Command.Pause -> {
             // A pause the consumer asked for is theirs from here: it must
             // outlive the picture being wanted again.
@@ -3032,6 +3049,12 @@ actual class VideoPlayer internal constructor(
          * period is noise.
          */
         const val PACE_RECHECK_NANOS = 50_000_000L
+
+        /** How often a frameless loop reads the clock for the end of a file nothing is sounding. */
+        const val FRAMELESS_CLOCK_POLL_MS = 100L
+
+        /** How often it looks anyway while the audio side is there to say so itself. */
+        const val FRAMELESS_FALLBACK_POLL_MS = 1_000L
 
         /** The pacer's pause-hold re-check cadence. */
         const val IDLE_RECHECK_NANOS = 20_000_000L

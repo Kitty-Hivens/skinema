@@ -325,6 +325,11 @@ since nothing else knows of it yet. A line that refuses the new file after
 the old one has left it is handed to device-loss recovery, which opens it
 again in the old file's shape.
 
+The end of the sound reaches a frameless player as a `SoundEnded` wake, for
+the reason `RoomFreed` exists. It is sent from the pump's idle branch rather
+than where `isEnded` is set, because a seek past the last sample sets the
+flag while the seek is still counted as owed, and `hasEnded` would deny it.
+
 The **device-death watchdog** is a separate thread that judges a stall
 by how long one write has been outstanding; past a wall deadline it
 calls `detachToWallTime` and closes the line, so a silently dead device
