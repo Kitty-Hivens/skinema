@@ -52,6 +52,15 @@ private class StateLog(private val p: VideoPlayer) : AutoCloseable {
         }
     }
 
+    /**
+     * What was seen, once the reader has caught up with the state [p] stands
+     * in. It hears of a change a moment after whoever polls the state itself.
+     */
+    fun settled(): List<VideoPlayer.State> {
+        awaitTrue { seen.lastOrNull() == p.state }
+        return seen.toList()
+    }
+
     override fun close() {
         running.set(false)
         reader.join(1_000)
@@ -103,7 +112,7 @@ class NextSourceTest {
                 assertEquals(3 * 44_100, sink.bytes.size / frame, "three seconds in all, with nothing added between them")
                 assertEquals(1, sink.opens.get(), "through one line")
                 assertEquals(0, sink.flushes.get())
-                assertEquals(listOf(VideoPlayer.State.Playing, VideoPlayer.State.Ended), log.seen.toList())
+                assertEquals(listOf(VideoPlayer.State.Playing, VideoPlayer.State.Ended), log.settled())
             }
             assertEquals(p.durationNanos, p.positionNanos(), "standing at the end of the last one")
         }
@@ -165,7 +174,7 @@ class NextSourceTest {
                 assertEquals(48_000, p.activeAudioFormat?.sampleRate)
                 assertEquals(2, sink.opens.get(), "on a line of its own shape")
                 assertTrue(awaitTrue { p.state is VideoPlayer.State.Ended }, "to its end")
-                assertEquals(listOf(VideoPlayer.State.Playing, VideoPlayer.State.Ended), log.seen.toList())
+                assertEquals(listOf(VideoPlayer.State.Playing, VideoPlayer.State.Ended), log.settled())
             }
         }
     }
@@ -484,7 +493,7 @@ class NextSourceWithPictureTest {
                 assertTrue(awaitTrue { p.acquireFrame()?.let { seen = it.ptsNanos }; seen == 0L }, "from its first frame, saw $seen")
                 assertTrue(one.closed.get(), "with the old one closed")
                 assertEquals(0, two.seekCount.get(), "and nothing decoded twice")
-                assertEquals(listOf<VideoPlayer.State>(VideoPlayer.State.Playing), log.seen.toList(), "the state never left Playing")
+                assertEquals(listOf<VideoPlayer.State>(VideoPlayer.State.Playing), log.settled(), "the state never left Playing")
             }
         }
         assertTrue(two.closed.get())
@@ -546,7 +555,7 @@ class NextSourceWithPictureTest {
                 assertTrue(awaitTrue { p.positionNanos() in 300_000_000L..900_000_000L }, "its time runs, at ${p.positionNanos()}")
                 assertTrue(awaitTrue { p.state is VideoPlayer.State.Ended }, "state=${p.state}")
                 assertEquals(1, sink.opens.get(), "one line for both")
-                assertEquals(listOf(VideoPlayer.State.Playing, VideoPlayer.State.Ended), log.seen.toList())
+                assertEquals(listOf(VideoPlayer.State.Playing, VideoPlayer.State.Ended), log.settled())
             }
         }
     }
