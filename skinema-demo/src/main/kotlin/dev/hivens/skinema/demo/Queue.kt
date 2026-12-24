@@ -14,16 +14,29 @@ import java.nio.file.Path
  * calls, [VideoPlayer.setSource] for a press and [VideoPlayer.setNextSource]
  * for an item that is to follow without one.
  *
+ * A player keeps the shape of its first file: one that shows a picture takes no
+ * file with sound alone, and one playing sound alone plays a video without its
+ * picture. So where a song and a video meet the queue goes on with a new player,
+ * which [playing] moving with [player] still on the old one asks for, and that
+ * is a pause no hand-over can take away.
+ *
  * [onChange] is to be called whenever [VideoPlayer.changeCount] moves.
  */
-class Queue(private val player: VideoPlayer, val items: List<Path>, start: Int) {
+class Queue(val items: List<Path>, private val hasPicture: (Path) -> Boolean) {
+
+    /** The player in use, and null between two of them. */
+    private var player: VideoPlayer? = null
+
+    /** Moves when [playing] is to go on with a new player. */
+    var generation by mutableIntStateOf(0)
+        private set
 
     /** The play order, as indices into [items]. */
     var order by mutableStateOf(items.indices.toList())
         private set
 
     /** Which of [items] is playing. */
-    var playing by mutableIntStateOf(start)
+    var playing by mutableIntStateOf(0)
         private set
 
     /** Items the player would not take. They are passed over from then on. */
@@ -44,9 +57,28 @@ class Queue(private val player: VideoPlayer, val items: List<Path>, start: Int) 
     private var bySwitch = false
     private var failureBefore: Throwable? = null
 
-    init {
+    /** Goes on with [fresh], which was opened on the item [playing] names. */
+    fun attach(fresh: VideoPlayer) {
+        player = fresh
+        asked = null
         handOver()
     }
+
+    /** Goes on with a new player at [item]: another shape, or one after a player that has failed. */
+    fun restart(item: Int) {
+        player = null
+        asked = null
+        playing = item
+        generation++
+    }
+
+    /** The same past an item that failed its player. */
+    fun restartAfter(item: Int, why: Throwable) {
+        refused = refused + (item to (why.message ?: why.toString()))
+        other(item, 1)?.let(::restart)
+    }
+
+    private fun sameShape(item: Int) = hasPicture(items[item]) == hasPicture(items[playing])
 
     private fun input(item: Int) = MediaInput.File(items[item])
 
@@ -61,6 +93,7 @@ class Queue(private val player: VideoPlayer, val items: List<Path>, start: Int) 
     }
 
     fun onChange() {
+        val player = player ?: return
         val item = asked
         val failure = player.sourceFailure
         when {
@@ -74,13 +107,18 @@ class Queue(private val player: VideoPlayer, val items: List<Path>, start: Int) 
                 asked = null
                 if (bySwitch) other(item, 1)?.let(::play) else handOver()
             }
-            item == null && !joined && player.state is VideoPlayer.State.Ended -> other(playing, 1)?.let(::play)
+            item == null && player.state is VideoPlayer.State.Ended -> other(playing, 1)?.let(::play)
         }
     }
 
     fun play(item: Int) {
-        if (item == playing && asked == null) {
+        val player = player ?: return
+        if (item == playing && (asked == null || !bySwitch)) {
             player.seek(0)
+            return
+        }
+        if (!sameShape(item)) {
+            restart(item)
             return
         }
         ask(item, switch = true)
@@ -103,16 +141,19 @@ class Queue(private val player: VideoPlayer, val items: List<Path>, start: Int) 
             handOver()
         } else {
             asked = null
-            player.setNextSource(null)
+            player?.setNextSource(null)
         }
     }
 
-    /** What follows, or null while a press is still being answered or nothing is handed over. */
-    fun upcoming(): Int? = if (joined && !bySwitch) asked else null
-
     private fun handOver() {
         if (!joined) return
-        val item = other(playing, 1) ?: return
+        val player = player ?: return
+        val item = other(playing, 1)?.takeIf(::sameShape)
+        if (item == null) {
+            asked = null
+            player.setNextSource(null)
+            return
+        }
         ask(item, switch = false)
         player.setNextSource(input(item))
     }
@@ -120,6 +161,6 @@ class Queue(private val player: VideoPlayer, val items: List<Path>, start: Int) 
     private fun ask(item: Int, switch: Boolean) {
         asked = item
         bySwitch = switch
-        failureBefore = player.sourceFailure
+        failureBefore = player?.sourceFailure
     }
 }

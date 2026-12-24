@@ -40,10 +40,10 @@ compose.desktop {
 }
 
 // Demo runner:
-//   ./gradlew :skinema-demo:run -Pvideo=<file or folder> [-Psound]
+//   ./gradlew :skinema-demo:run -Pvideo=<file, folder or .m3u> [-Psound] [-Phardware=AUTO]
 //   ./gradlew :skinema-demo:run -Pseam[=mp3]
 // Either with -Pvolume=0..1 for the gain it starts at.
-// A folder is a queue of the media in it, with sound. -Pseam makes a queue of
+// A folder or a playlist is a queue of the media in it, with sound. -Pseam makes a queue of
 // its own: one held chord cut into files, where anything heard between two of
 // them was put there by the player.
 val demoVideo = providers.gradleProperty("video")

@@ -28,7 +28,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,6 +55,7 @@ import dev.hivens.skinema.compose.VideoSurface
 import dev.hivens.skinema.compose.rememberPlayerState
 import dev.hivens.skinema.libav.AudioTrack
 import dev.hivens.skinema.libav.Chapter
+import dev.hivens.skinema.libav.HwAccel
 import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.libav.SubtitleTrack
 import dev.hivens.skinema.player.VideoPlayer
@@ -68,6 +68,7 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
 import kotlin.io.path.nameWithoutExtension
+import kotlin.io.path.readLines
 import org.jetbrains.skia.Image as SkiaImage
 
 private const val SECOND = 1_000_000_000L
@@ -82,7 +83,8 @@ private const val POSITION_TICK = SECOND / 10
 private val RATES = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
 
 private val SOUND = setOf("mp3", "flac", "ogg", "opus", "m4a", "aac", "wav", "aiff", "mka")
-private val PICTURE = setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "webp", "gif")
+private val PICTURE = setOf("mp4", "mkv", "webm", "mov", "avi", "flv", "ts", "webp", "gif")
+private val PLAYLIST = setOf("m3u", "m3u8")
 
 private val Ground = Color(0xFF14161A)
 private val Panel = Color(0xFF1C1F25)
@@ -92,7 +94,7 @@ private val Faint = Color(0xFF8B919C)
 private val Accent = Color(0xFFE0A458)
 private val Wrong = Color(0xFFE5746B)
 
-private const val USAGE = "usage: skinema-demo <file or folder>... [sound] [subs=<file>] | seam[=mp3]"
+private const val USAGE = "usage: skinema-demo <file, folder or .m3u playlist>... [sound] [subs=<file>] | seam[=mp3]"
 
 fun main(args: Array<String>) {
     val seam = args.firstOrNull { it == "seam" || it.startsWith("seam=") }
@@ -104,6 +106,7 @@ fun main(args: Array<String>) {
         subtitles = args.firstOrNull { it.startsWith("subs=") }?.removePrefix("subs=")?.let(Path::of),
         readAhead = System.getProperty("skinema.demo.readAhead")?.toInt() ?: 1,
         volume = System.getProperty("skinema.demo.volume")?.toFloat() ?: 1f,
+        hardware = System.getProperty("skinema.demo.hardware")?.let(HwAccel::valueOf) ?: HwAccel.OFF,
     )
     application {
         var onKey: (KeyEvent) -> Boolean by remember { mutableStateOf({ false }) }
@@ -113,23 +116,27 @@ fun main(args: Array<String>) {
             state = rememberWindowState(size = DpSize(1120.dp, 680.dp)),
             onPreviewKeyEvent = { onKey(it) },
         ) {
-            // A failed player takes no more files, so the queue goes on with a
-            // new one from the item after it.
-            var start by remember { mutableIntStateOf(0) }
-            Deck(items, start, options, onKeys = { onKey = it }, onSkip = { start = (it + 1) % items.size })
+            Deck(remember { Queue(items, ::hasPicture) }, options, onKeys = { onKey = it })
         }
     }
 }
 
-/** [path] itself, or the media directly inside it in the order of their names. */
+/** Whether [file] is played for its picture. By its name, which is all a queue knows before it opens one. */
+private fun hasPicture(file: Path): Boolean = file.extension.lowercase() !in SOUND
+
+/** [path] itself, the files a playlist names, or the media directly inside a folder in the order of their names. */
 private fun mediaUnder(path: Path): List<Path> {
+    if (path.extension.lowercase() in PLAYLIST) {
+        return path.readLines().map(String::trim).filter { it.isNotEmpty() && !it.startsWith("#") }
+            .map { path.toAbsolutePath().parent.resolve(it) }
+    }
     if (!path.isDirectory()) return listOf(path)
     return Files.list(path).use { found ->
         found.filter { it.isRegularFile() && it.extension.lowercase() in SOUND + PICTURE }.sorted().toList()
     }
 }
 
-private class Options(val sound: Boolean, val subtitles: Path?, val readAhead: Int, val volume: Float)
+private class Options(val sound: Boolean, val subtitles: Path?, val readAhead: Int, val volume: Float, val hardware: HwAccel)
 
 /** What the player says about itself, read in one go whenever something changed. */
 private class Reading(player: VideoPlayer) {
@@ -149,21 +156,23 @@ private class Reading(player: VideoPlayer) {
 }
 
 @Composable
-private fun Deck(items: List<Path>, start: Int, options: Options, onKeys: ((KeyEvent) -> Boolean) -> Unit, onSkip: (Int) -> Unit) {
+private fun Deck(queue: Queue, options: Options, onKeys: ((KeyEvent) -> Boolean) -> Unit) {
+    val items = queue.items
     // Kept here rather than in the player, since a queue can go through several.
     var volume by remember { mutableFloatStateOf(options.volume) }
-    val player = remember(start) {
+    val player = remember(queue.generation) {
         VideoPlayer(
-            MediaInput.File(items[start]),
+            MediaInput.File(items[queue.playing]),
             loop = items.size == 1,
             audio = options.sound,
             readAheadFrames = options.readAhead,
+            hardware = options.hardware,
             volume = volume,
         )
     }
-    val queue = remember(player) { Queue(player, items, start) }
     var reading by remember(player) { mutableStateOf(Reading(player)) }
     DisposableEffect(player) {
+        queue.attach(player)
         options.subtitles?.let { file ->
             player.addExternalSubtitles(file).firstOrNull()?.let { player.selectSubtitleTrack(it.id) }
         }
@@ -172,8 +181,8 @@ private fun Deck(items: List<Path>, start: Int, options: Options, onKeys: ((KeyE
     LaunchedEffect(player) {
         var seen = player.changeCount
         while (true) {
-            queue.onChange()
             reading = Reading(player)
+            queue.onChange()
             seen = runInterruptible(Dispatchers.IO) { player.awaitChange(seen, POSITION_TICK) }
         }
     }
@@ -197,14 +206,16 @@ private fun Deck(items: List<Path>, start: Int, options: Options, onKeys: ((KeyE
 
     Row(Modifier.fillMaxSize().background(Ground)) {
         Column(Modifier.weight(1f).fillMaxHeight()) {
-            Stage(player, state, reading, items[queue.playing], Modifier.weight(1f).fillMaxWidth()) { onSkip(queue.playing) }
+            Stage(player, state, reading, items[queue.playing], Modifier.weight(1f).fillMaxWidth()) {
+                (player.state as? VideoPlayer.State.Failed)?.let { queue.restartAfter(queue.playing, it.cause) }
+            }
             Column(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Timeline(player, reading)
                 Transport(player, state, reading, queue, volume.takeIf { options.sound }, toggle) {
                     volume = it
                     player.setVolume(it)
                 }
-                Settings(player, reading, picture = items[queue.playing].extension.lowercase() !in SOUND)
+                Settings(player, reading, picture = hasPicture(items[queue.playing]))
             }
         }
         if (items.size > 1) QueueList(queue, Modifier.width(300.dp).fillMaxHeight())
@@ -346,6 +357,7 @@ private fun Settings(player: VideoPlayer, reading: Reading, picture: Boolean) {
 @Composable
 private fun QueueList(queue: Queue, modifier: Modifier) {
     var shuffled by remember(queue) { mutableStateOf(false) }
+    val names = remember(queue) { listNames(queue.items) }
     Column(modifier.background(Panel).padding(14.dp), Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Press("Joined", on = queue.joined) { queue.join(true) }
@@ -371,12 +383,18 @@ private fun QueueList(queue: Queue, modifier: Modifier) {
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
                     val colour = if (refusal != null) Faint else if (playing) Accent else Ink
-                    Text(queue.items[item].name, color = colour, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(names[item], color = colour, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     refusal?.let { Text(it, color = Wrong, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }
     }
+}
+
+/** What each file is listed as: its name, and its folder first where several share one. */
+private fun listNames(items: List<Path>): List<String> {
+    val taken = items.groupingBy { it.name }.eachCount()
+    return items.map { if (taken.getValue(it.name) > 1) "${it.toAbsolutePath().parent.name}/${it.name}" else it.name }
 }
 
 @Composable
