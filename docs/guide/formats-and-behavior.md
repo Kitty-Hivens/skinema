@@ -98,7 +98,8 @@ play for good.
 ### Seeks answer immediately
 
 An exact seek previews the target keyframe on screen while the
-frame-precise landing decodes behind it. An inexact seek
+frame-precise landing decodes behind it, unless the picture already on
+screen is nearer to the target than that keyframe. An inexact seek
 (`exact = false`) lands on the keyframe outright -- picture and sound
 together, position as coarse as the file's keyframe spacing. Skip
 buttons want inexact; timeline scrubbing wants exact.

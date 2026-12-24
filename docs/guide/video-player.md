@@ -293,7 +293,9 @@ fun seekBy(deltaNanos: Long, exact: Boolean = true)
 
 - `exact = true` (default) is frame-precise: the player shows the
   target keyframe as a preview immediately, then lands on the exact
-  frame as it decodes forward. Use this for timeline scrubbing.
+  frame as it decodes forward. A keyframe farther from the target than the
+  picture already on screen is not shown, so a short step does not jump back
+  first. Use this for timeline scrubbing.
 - `exact = false` lands directly on the keyframe at or before the
   target -- picture and sound together, position as coarse as the
   file's keyframe spacing. Use this for skip buttons.

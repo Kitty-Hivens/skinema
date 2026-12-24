@@ -30,6 +30,11 @@ channels: JavaSound has no gain control for such a line, and that is where mp3,
 aac, opus and vorbis usually end up. `JavaSoundSink` now scales the samples
 itself there.
 
+**A short exact seek no longer jumps back first.** The keyframe shown while the
+seek decodes was shown even when the picture on screen was nearer to the target,
+so pressing one spot of a paused timeline again and again blinked between two
+pictures.
+
 **`setSource` opens the file beside the one playing.** The player used to stop
 listening while it did, so a stream that had stalled held it until a close. Now
 the old file plays on and every call is answered meanwhile. A player at its end

@@ -2877,7 +2877,9 @@ actual class VideoPlayer internal constructor(
      * destination. Either way the first frame out publishes immediately:
      * for inexact it IS the landing, for exact it is a preview the run
      * then refines -- the screen answers the press in milliseconds while
-     * a sparse-keyframe run costs its seconds in the background.
+     * a sparse-keyframe run costs its seconds in the background. A preview
+     * farther from the target than the picture on screen is left out: see
+     * [nearerThanShown].
      *
      * The decode-forward run can span seconds of footage, so newer seeks
      * queued meanwhile supersede the landing in progress -- rapid presses
@@ -3047,13 +3049,21 @@ actual class VideoPlayer internal constructor(
                 // the exact target. A superseding burst within one keyframe
                 // interval re-sees the same frame -- skip the re-convert.
                 atKeyframe = false
-                if (previewing && f.ptsNanos != previewedPts) {
+                if (previewing && f.ptsNanos != previewedPts && nearerThanShown(f.ptsNanos, target)) {
                     previewedPts = f.ptsNanos
                     enqueue(decoder, f, forced = true)
                 }
             }
         }
     }
+
+    /**
+     * Whether a preview at [ptsNanos] brings the screen closer to [target]. On a
+     * press near what is already shown the keyframe is the farther of the two,
+     * and showing it is a jump back and forth in answer to a small step.
+     */
+    private fun nearerThanShown(ptsNanos: Long, target: Long): Boolean =
+        buffer == null || abs(target - ptsNanos) < abs(target - lastPublishedPts)
 
     private fun resumeNow(decoder: FrameSource?) {
         if (state !is State.Paused) return

@@ -282,7 +282,8 @@ A seek with sound is a coordination, not a jump:
    flush: the freeze is what makes it safe to take, and the flush is
    what destroys the evidence (see "What the device actually reports").
 3. The video lands by decoding forward to the target, publishing the
-   keyframe as a forced preview while it works.
+   keyframe as a forced preview while it works, where that is nearer to
+   the target than the picture on screen.
 4. The video side calls `videoLanded()`; the audio thread restarts the
    sink against the now-standing clock.
 
