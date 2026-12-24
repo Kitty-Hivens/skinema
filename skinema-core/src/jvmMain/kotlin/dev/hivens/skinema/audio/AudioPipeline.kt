@@ -241,9 +241,25 @@ internal class AudioPipeline(
      * last frame for the duration -- state reporting Playing, media time
      * running on the wall clock the watchdog handed it. Sound that comes
      * back rejoins the lap the picture chose.
+     *
+     * A seek this side still owes counts as sound: what it finds at the
+     * target is not known yet, and [isEnded] says only what was true before.
      */
     val hasSoundLeft: Boolean
-        get() = !isEnded && !deviceLost
+        get() = alive && !deviceLost && !hasEnded
+
+    /**
+     * [isEnded], with nothing owed that could take it back.
+     *
+     * A seek is performed on this side's thread and revives an ended track
+     * there, so whoever asked for one and then reads the flag reads the end
+     * of the time before. The count is read FIRST, and the order is the
+     * whole of it: a seek performed between the two reads then costs one
+     * more look, where the other way round it pairs the old flag with the
+     * new count and reports an end that is already over.
+     */
+    val hasEnded: Boolean
+        get() = pendingSeeks.get() == 0 && isEnded
 
     /**
      * The last volume asked for, and the reason it is remembered here.

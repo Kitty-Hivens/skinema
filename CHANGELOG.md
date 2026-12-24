@@ -10,6 +10,13 @@ written there rather than here, so this file starts where the rendering does.
 The reasoning behind each change, which is a different thing from what a
 release contains, lives in ROADMAP.md.
 
+## [Unreleased]
+
+**A seek brings a player back from its end wherever there is sound to play.**
+A sound-only player, and one seeked from its end into a stretch with sound and
+no picture, went back to `Ended` at once. A looping sound-only file could also
+turn the same lap twice.
+
 ## [0.10.1] - 2026-12-18
 
 **GraalVM native image support.** `skinema-core`'s jar now carries its own

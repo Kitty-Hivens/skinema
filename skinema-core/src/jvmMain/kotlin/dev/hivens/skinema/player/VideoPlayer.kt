@@ -1605,7 +1605,7 @@ actual class VideoPlayer internal constructor(
      */
     private fun framelessLapDone(): Boolean {
         val pipe = audioPipeline
-        if (pipe != null && pipe.alive) return pipe.isEnded
+        if (pipe != null && pipe.alive) return pipe.hasEnded
         val end = durationNanos ?: return true
         return clock.mediaNanos() >= end
     }

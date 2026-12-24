@@ -2,12 +2,14 @@ package dev.hivens.skinema.player
 
 import dev.hivens.skinema.audio.PcmFormat
 import dev.hivens.skinema.audio.ChannelPreference
+import dev.hivens.skinema.audio.PacedPcmSink
 import dev.hivens.skinema.audio.PcmSink
 import dev.hivens.skinema.libav.Fixtures
 import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.libav.NoVideoStreamException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -162,6 +164,57 @@ class FramelessPlaybackTest {
                 awaitTrue(5_000) { player.state is VideoPlayer.State.Ended },
                 "a lap with nothing to measure must end rather than turn, state=${player.state}",
             )
+        }
+    }
+
+    /**
+     * A line in real time whose flush takes a while, which is where a seek
+     * reaches the audio thread: until it returns, that thread still says what
+     * was true before the seek. A real line answers too soon to hold the
+     * window open on purpose, and too late to close it.
+     */
+    private class SlowFlush(private val inner: PacedPcmSink = PacedPcmSink(bufferFrames = 4_410)) : PcmSink by inner {
+        override fun flush() {
+            Thread.sleep(150)
+            inner.flush()
+        }
+    }
+
+    @Test
+    fun `a seek brings an audio-only player back from its end`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        VideoPlayer(MediaInput.File(audioOnly("revive.mp3", "1")), loop = false, audio = true, sink = SlowFlush()).use { player ->
+            assertTrue(awaitTrue(8_000) { player.state is VideoPlayer.State.Ended }, "must end first, state=${player.state}")
+
+            player.seek(0)
+            assertTrue(
+                awaitTrue(3_000) { player.state is VideoPlayer.State.Playing && player.positionNanos() in 200_000_000L..800_000_000L },
+                "the seek must start it again, state=${player.state} at ${player.positionNanos() / 1_000_000}ms",
+            )
+            assertTrue(awaitTrue(5_000) { player.state is VideoPlayer.State.Ended }, "and it ends again, state=${player.state}")
+            assertEquals(player.durationNanos, player.positionNanos(), "on the duration")
+        }
+    }
+
+    @Test
+    fun `an audio-only lap is turned once`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        val flushes = AtomicInteger()
+        val paced = PacedPcmSink(bufferFrames = 4_410)
+        val sink = object : PcmSink by paced {
+            override fun flush() {
+                flushes.incrementAndGet()
+                Thread.sleep(350)
+                paced.flush()
+            }
+        }
+        VideoPlayer(MediaInput.File(audioOnly("lap.mp3", "1")), loop = true, audio = true, sink = sink).use { player ->
+            assertTrue(awaitTrue(5_000) { flushes.get() == 1 }, "the first lap must turn")
+            // The next one is a second away, so anything flushed before that turned the same lap again.
+            assertTrue(awaitTrue(3_000) { player.positionNanos() in 300_000_000L..700_000_000L }, "the second lap must play")
+            assertEquals(1, flushes.get(), "the lap was turned again before the sound had taken the first turn")
         }
     }
 }

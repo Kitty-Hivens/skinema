@@ -294,6 +294,18 @@ until the audio acknowledges its backlog. The lesson: pts alone cannot
 tell a phantom chase from a real one; the only honest signal is the
 audio side admitting what it still owes.
 
+### An end the sound has not taken back yet
+
+The same backlog has a second reading. `isEnded` is the audio thread's to
+clear, and a seek clears it when that thread performs it, so between the
+press and that moment the flag still describes the lap that finished. A
+player asking then whether the sound is over is told yes about a track it has
+just restarted: a frameless player went back to `Ended` on the spot, and a
+framed one did on a seek into a tail with sound and no picture. `hasEnded`
+and `hasSoundLeft` are what the video side asks, and both read `pendingSeeks`
+before the flag. The order matters: read after it, a seek performed between
+the two reads pairs the old flag with the new count.
+
 ## AudioPipeline
 
 The audio thread's blocking write to the sink **is** the pacing -- the
