@@ -2409,6 +2409,16 @@ and a release that moves it says so in its notes, as 0.10.0 did.
   state back to Skia is at least possible. Six Skia bumps (m144 to m150) moved
   none of it.
 
+  Read again on 0.156.1 (2026-12-24), which Compose 1.13.0 brings, and part of
+  the above no longer holds. `DirectContext.makeVulkan` and
+  `BackendRenderTarget.makeVulkan` are there, with a `VulkanMemoryAllocator`.
+  `BackendTexture` still has `makeGL` alone, `Image` still has no YUV factory,
+  and nothing in the jar draws a window through Vulkan: `SkikoProperties` reads
+  no such render API and on Linux the window is GLX. Upstream has since added
+  `BackendTexture.makeVulkan` in the graphite module (`skiko-graphite`, on
+  Central beside `skiko-ganesh`). So Skia can be given a Vulkan context of
+  one's own, and a Compose window still cannot be handed a Vulkan texture.
+
   Where it does move next is worth naming, since this entry gates on it: Skiko
   0.151.0 adds a graphite module, Skia's second-generation backend. Compose
   1.12.0 ships 0.150.1, so it is not here yet, but the version that brings it
@@ -2436,10 +2446,23 @@ and a release that moves it says so in its notes, as 0.10.0 did.
   parallel output from a module that deliberately has no UI dependency, since
   `skinema-core` emits RGBA bytes and a texture handle is not bytes.
 
-  The measurement that would settle whether it is worth doing at all, namely the
-  per-frame cost of the download plus the swscale pass against the frame budget
-  at 1080p and at 4K, has not been taken. Tracked in the interop issue, open
-  and marked for help.
+  The measurement that would settle whether it is worth doing at all was taken
+  on 2026-12-24, on an Intel Iris Xe over VAAPI, a 4K60 H.264 file, one thread:
+  the download with its wait for the device 16 to 20 ms a frame, the swscale
+  pass 36 ms from NV12 (9.5 since it goes through planar 4:2:0, see
+  docs/internal/decoding.md) and 7.5 ms from a software decoder's planar frame,
+  and the copy into the consumer's array a few more. Against a 16.7 ms budget
+  the round trip does not fit at 4K60 on that machine whichever way it is
+  converted, and at 1080p it is a quarter of all that. So what interop would
+  buy there is the download, and the conversion can be had without it.
+
+  That second half needs no texture handed across: Skia takes the planes as
+  they are (`ColorType.GRAY_8` and `R8G8_UNORM` are in the pinned jar) and a
+  `RuntimeEffect` shader does the matrix on the GPU, on every backend alike.
+  It moves the conversion off the CPU for software decode too, where it is the
+  larger part of what a 4K frame costs after the decode. Not built yet, and the
+  frame contract is RGBA bytes, so it is a second output beside that one. Next
+  in line as a prototype. The interop issue stays open for the download.
 
 - TTML / SMPTE-TT / DFXP: **reachable, and deferred past 1.0 by scope rather
   than by cost.** FFmpeg has a TTML encoder and muxer and no decoder, which
