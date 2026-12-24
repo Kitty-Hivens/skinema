@@ -303,6 +303,91 @@ class VideoPlayerDeviceTest {
         assertNull(p.sourceFailure)
     }
 
+    private fun file(name: String) = MediaInput.File(DeviceFixtures.path(name))
+
+    @Test
+    fun theNextClipFollowsWithItsOwnPictureAndMetadata() {
+        val p = player("red-h264.mp4")
+        awaitFrame(p)
+        p.setNextSource(file("green-vp9.webm"))
+        awaitTrue(what = "the hand-over") { p.nextSource != null || p.sourceFailure != null }
+        assertNull(p.sourceFailure)
+        assertNotNull(awaitFrame(p, 8_000) { val c = centre(it); c[1] > 200 && c[0] < 40 })
+        awaitTrue(what = "the next file named as the one playing") { p.source == file("green-vp9.webm") }
+        assertNull(p.nextSource)
+        assertNotNull(p.durationNanos)
+        awaitTrue(8_000, "Ended") { p.state == VideoPlayer.State.Ended }
+    }
+
+    @Test
+    fun aNextFileThatWillNotPlayIsRefusedAndTheEndIsAnEnd() {
+        val p = player("long-with-sound.mp4")
+        awaitFrame(p)
+        p.setNextSource(MediaInput.File(Path.of("/nonexistent/skinema.mp4")))
+        awaitTrue(what = "the refusal") { p.sourceFailure != null }
+        assertNull(p.nextSource)
+        assertEquals(VideoPlayer.State.Playing, p.state)
+        awaitTrue(10_000, "Ended") { p.state == VideoPlayer.State.Ended }
+        // At the end it is played at once.
+        p.setNextSource(file("red-h264.mp4"))
+        awaitTrue(what = "the file handed over late") { p.source == file("red-h264.mp4") }
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+    }
+
+    @Test
+    fun loopingOutranksTheNextFileAndASwitchDropsIt() {
+        val p = player("red-h264.mp4", loop = true)
+        awaitFrame(p)
+        p.setNextSource(file("green-vp9.webm"))
+        awaitTrue(what = "the hand-over") { p.nextSource != null }
+        Thread.sleep(2_500)
+        assertEquals(file("red-h264.mp4"), p.source, "it loops")
+        p.setSource(file("long-with-sound.mp4"))
+        p.setNextSource(file("red-with-sound.mp4"))
+        awaitTrue(what = "the switch") { p.source == file("long-with-sound.mp4") }
+        awaitTrue(what = "the file asked for after it") { p.nextSource == file("red-with-sound.mp4") }
+        p.loop = false
+        awaitTrue(12_000, "the next file") { p.source == file("red-with-sound.mp4") }
+    }
+
+    @Test
+    fun aSoundPlayerGoesOnIntoAVideoWithoutItsPicture() {
+        val p = player("sine-aac.m4a", audio = true)
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        p.setNextSource(file("red-with-sound.mp4"))
+        awaitTrue(8_000, "the video") { p.source == file("red-with-sound.mp4") }
+        Thread.sleep(500)
+        assertNull(p.acquireFrame(), "a sound player plays a video frameless")
+    }
+
+    @Test
+    fun aHiddenVideoGoesOnIntoAForwardOnlyStreamAndComesBackWithItsPicture() {
+        val p = player("red-with-sound.mp4", audio = true, unwatched = WhenUnwatched.KeepTime)
+        awaitFrame(p)
+        val stream = MediaInput.Stream(DeviceFixtures.forwardOnlySource("live-with-sound.mkv"))
+        p.setNextSource(stream)
+        awaitTrue(what = "the hand-over") { p.nextSource == stream || p.sourceFailure != null }
+        assertNull(p.sourceFailure)
+        p.reportVisible(false)
+        awaitTrue(8_000, "the stream") { p.source == stream }
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        while (p.acquireFrame() != null) Thread.sleep(5)
+        p.reportVisible(true)
+        awaitFrame(p)
+    }
+
+    @Test
+    fun anImageFollowsAVideoAndAVideoAnImage() {
+        val p = player("red-h264.mp4")
+        awaitFrame(p)
+        p.setNextSource(file("rgb.gif"))
+        awaitFrame(p, 8_000) { it.width == 64 }
+        assertEquals(file("rgb.gif"), p.source)
+        p.setNextSource(file("green-vp9.webm"))
+        assertNotNull(awaitFrame(p, 8_000) { val c = centre(it); it.width != 64 && c[1] > 200 && c[0] < 40 })
+        assertEquals(file("green-vp9.webm"), p.source)
+    }
+
     @Test
     fun aSwitchStraightAfterConstructionKeepsThePictureShape() {
         val p = player("red-h264.mp4", loop = true)

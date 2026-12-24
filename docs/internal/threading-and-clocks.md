@@ -7,16 +7,17 @@ bugs here are subtle and were expensive to find.
 
 ## The threads
 
-A player has up to five threads, each owning a confined arena where it
-touches native memory:
+A player has up to five threads, and a sixth while the next file opens. Each
+owns the native memory it touches:
 
-| Thread                | Created when         | Owns                                         |
-|-----------------------|----------------------|----------------------------------------------|
-| decode                | always               | the `FrameSource` (decoder arena)            |
-| pacer                 | always (spawned by decode) | nothing native -- heap arrays, clock, mailbox |
-| audio                 | `audio = true`       | `AudioDecoder`, the sink, the `TempoFilter`  |
-| audio watchdog        | with the audio thread| read-only: sink position and clock           |
-| subtitle              | on first `selectSubtitleTrack` | its own format context, libass renderer |
+| Thread         | Created when                                | Owns                                               |
+|----------------|---------------------------------------------|----------------------------------------------------|
+| decode         | always                                      | the `FrameSource` (decoder arena)                  |
+| pacer          | always (spawned by decode)                  | nothing native -- heap arrays, clock, mailbox      |
+| audio          | `audio = true`                              | `AudioDecoder`, the sink, the `TempoFilter`        |
+| audio watchdog | with the audio thread                       | read-only: sink position and clock                 |
+| subtitle       | on first `selectSubtitleTrack`              | its own format context, libass renderer            |
+| next           | per `setNextSource`, until the file is open | the next file's decoders, until it hands them over |
 
 The decode thread and the pacer thread are the spine.
 
@@ -336,6 +337,61 @@ ladder would walk the same rungs to the same answer. The kept line is
 frozen, flushed and started again. A line the watchdog closed is never kept,
 since `activeFormat` still names what the last open agreed and only a reopen
 finds out whether there is a device at all.
+
+### Two files on one line
+
+`setNextSource` on a player with sound alone writes the next file's samples
+right behind this one's last. Nothing is flushed, stopped or reopened, and that
+is all a join is: `joinNext` swaps the decoder at the end of the stream and the
+pump goes on. It asks `keepsLine`, since the line has to carry both, and the
+player's `loop`, which outranks it.
+
+What takes care is that writing runs ahead of hearing by whatever the line
+holds. Between the two the player speaks for the file being HEARD, so for that
+window there are two decoders:
+
+- `Join.atFrame` is the line's own frame the new file starts at, counted from
+  the same balance the tail wait runs on. When `framePosition` passes it,
+  `advance` closes the old decoder and publishes the new file.
+- `AudioClock.handOver` places the new file's time AT that frame rather than at
+  the moment the crossing was noticed, so noticing late moves nothing. Writes go
+  out in ten-millisecond pieces during the window to keep the notice short.
+- A press in the window (a seek, a rate change, a track switch, the file taken
+  back, looping turned on) is about the old file. `undoJoin` puts its decoder
+  back and gives the new one the samples it had already handed over
+  (`Join.taken`), and the press then flushes and re-crops as it always does.
+  Nothing is read twice, so this holds for a next file that reads forward only.
+  An OLD file that reads forward only cannot be read back from, so there the
+  join stands.
+- A device lost in the window took the end of one file and the start of the next
+  with it, so recovery undoes the join before it asks the clock where to resume.
+
+A press can also come too late: the device passes the seam, and the player hears
+of it a moment after. Seeks and track switches carry how many joins their caller
+knew of (`advancesSeen`), and one that knew of fewer than have passed was meant
+for a file that is over. It is answered and not performed.
+
+Whose the next file's decoder is has one rule: once offered, it is the audio
+thread's until that thread says otherwise. A close that comes before the answer
+is not an answer, and freeing it then would pull the memory from under a read.
+
+The next file is opened on a thread of its own (`NextSource`). The audio thread
+cannot do it: an open that outlasts the line's 200 ms is a hole in the song
+before. The decoders are confined by contract (one thread at a time, handed over
+through a future) and not by their arena, which is a shared one. The scaler's
+buffers are the exception: they are confined and taken at the first conversion,
+which only ever happens on the decode thread.
+
+With a picture the files meet at the end of the last frame, which only the decode
+thread knows, so the sound waits there instead of being offered to the audio
+side: the lap wait that a loop uses decides when, and the switch from there is a
+`setSource` with nothing left to open.
+
+A next file still opening when its turn comes is waited for on the command
+queue (`holding`), never by blocking on it: a stream can take for ever to open,
+and taking it back is one of the commands. `nextIsDue` is asked on every turn of
+both loops, which is what keeps `Ended` from standing with a file waiting,
+whichever way it got there.
 
 The end of the sound reaches a frameless player as a `SoundEnded` wake, for
 the reason `RoomFreed` exists. It is sent from the pump's idle branch rather

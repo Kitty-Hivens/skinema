@@ -334,7 +334,9 @@ quietly falling back to software. See [the encoding guide](docs/guide/encoding.m
   list you own plus one call, and the queue, the order and what "next"
   means stay yours. A file that will not open is refused
   (`sourceFailure`) and the one playing carries on, which is what a queue
-  needs from one broken item. `loop` is live in the same way: turning
+  needs from one broken item. `setNextSource` hands the next file over
+  ahead of time, and an album mixed to run together then plays without a
+  pause between its songs. `loop` is live in the same way: turning
   repeat on no longer costs the position by rebuilding the player.
 - **Read-ahead is opt-in.** `readAheadFrames` (default 1) holds that
   many decoded frames of inventory, so a decode stall does not stall

@@ -12,6 +12,27 @@ release contains, lives in ROADMAP.md.
 
 ## [Unreleased]
 
+**`setNextSource`: the file that plays when this one ends.** Hand it over ahead
+of time and a player with sound alone goes on into it with nothing in between:
+its first sample reaches the device right behind the last of the one before, on
+the same line, encoder padding left out. `source`, the metadata and the position
+turn over when the new file is heard, and `state` stays `Playing`. A file in
+another shape (rate, channels, sample format) or one with a picture starts as
+soon as the one before it is over, open already. It is opened when you hand it
+over, so one that will not play is refused then, through `sourceFailure`.
+`nextSource` names what is waiting. On Android, Media3 carries both the sound and
+the picture over. A stream that reads forward only starts there when the file
+before it ends.
+
+**A `sink` of your own on Android no longer gets encoder padding.** The silence
+an mp3 or aac encoder adds at either end of a file was handed to the sink as
+sound. It is left out, as the platform's own output leaves it out.
+
+**`setSource` without an audio device checks the file.** A sound-only player on
+a machine with no device took any file at all and kept the duration of the one
+before it. It now refuses a file it could not play and publishes the new file's
+metadata.
+
 **A seek brings a player back from its end wherever there is sound to play.**
 A sound-only player, and one seeked from its end into a stretch with sound and
 no picture, went back to `Ended` at once. A looping sound-only file could also

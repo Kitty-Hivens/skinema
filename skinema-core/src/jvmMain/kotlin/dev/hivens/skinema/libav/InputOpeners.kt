@@ -1,16 +1,16 @@
 package dev.hivens.skinema.libav
 
-/** The picture of this input, as a frame source. */
+/** The picture of this input, as a frame source that may be handed to another thread. */
 internal actual fun ResolvedInput.openFrames(hardware: HwAccel): FrameSource = when (this) {
-    is ResolvedInput.File -> FrameSources.open(path, hardware)
-    is ResolvedInput.Seekable -> VideoDecoder.open(shared.cursor(), hardware)
+    is ResolvedInput.File -> VideoDecoder.openMovable(path, hardware)
+    is ResolvedInput.Seekable -> VideoDecoder.openMovable(shared.cursor(), hardware)
     is ResolvedInput.Live -> VideoDecoder.openLane(demux(), hardware)
 }
 
 /** The sound of this input, or null when it has none. Same contract as [AudioDecoder.openOrNull]. */
 internal actual fun ResolvedInput.openSound(streamIndex: Int?): AudioDecoder? = when (this) {
-    is ResolvedInput.File -> AudioDecoder.openOrNull(path, streamIndex)
-    is ResolvedInput.Seekable -> AudioDecoder.openOrNull(shared.cursor(), streamIndex)
+    is ResolvedInput.File -> AudioDecoder.openMovable(path, streamIndex)
+    is ResolvedInput.Seekable -> AudioDecoder.openMovable(shared.cursor(), streamIndex)
     is ResolvedInput.Live -> AudioDecoder.openLane(demux(), streamIndex)
 }
 

@@ -238,7 +238,8 @@ expect class VideoPlayer(
     /**
      * How many times something a picture depends on has changed: a frame or a
      * subtitle overlay published, a subtitle track selected or dropped,
-     * [state] moving, a [setSource] refused. Only ever grows.
+     * [state] moving, a [setSource] refused, a file starting, a next one handed
+     * over, taken back or refused. Only ever grows.
      */
     val changeCount: Long
 
@@ -329,7 +330,7 @@ expect class VideoPlayer(
      */
     val seekable: Boolean
 
-    /** Why the last [setSource] did not take, or null when it did. */
+    /** Why the last [setSource] or [setNextSource] did not take, or null when it did. */
     var sourceFailure: Throwable?
         private set
 
@@ -347,6 +348,31 @@ expect class VideoPlayer(
      * takes it.
      */
     fun setSource(input: MediaInput)
+
+    /** The file that plays when this one ends; null when none was handed over, and again once it plays. */
+    var nextSource: MediaInput?
+        private set
+
+    /**
+     * Hands over the file to go on to when this one ends, or takes it back with
+     * null. With sound alone and the same rate, channels and sample format, its
+     * first sample follows this file's last with nothing between them, and
+     * [source], the metadata and the position turn over when it is heard while
+     * [state] stays [State.Playing]. A sound of another shape, or a file with a
+     * picture, starts as soon as this one is over, open already.
+     *
+     * It is opened now, and refused now through [sourceFailure], with
+     * [nextSource] back to null. [loop] outranks it. A [setSource] that takes
+     * drops the one handed over before it. A player at [State.Ended] plays it
+     * at once.
+     *
+     * [changeCount] moves when it starts, and that is when to hand over the one
+     * after it.
+     *
+     * On Android Media3 carries both kinds over, pictures included. An image
+     * file on either side starts as the other ends.
+     */
+    fun setNextSource(input: MediaInput?)
 
     /**
      * Switches the sound to another of [audioTracks], in place. A track that

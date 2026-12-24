@@ -259,7 +259,7 @@ actual class VideoPlayer actual constructor(
                 // it now, which is the next end of the file.
                 if (!value && clip?.animated == false && !clipEnded) {
                     clipEnded = true
-                    recomputeState()
+                    if (!playHeldNext()) recomputeState()
                 }
             }
         }
@@ -997,22 +997,34 @@ actual class VideoPlayer actual constructor(
         // Held until the switch has resolved it, so a close in between closes
         // it rather than leaving it to nobody.
         pendingSwitches += input
-        switchWhenShaped(input, System.nanoTime() + SHAPE_WAIT_LIMIT_NANOS)
+        post { switchWhenShaped(input, ++switchesAsked, System.nanoTime() + SHAPE_WAIT_LIMIT_NANOS) }
     }
 
-    private fun switchWhenShaped(input: MediaInput, deadline: Long): Unit = post {
+    // Switches asked for, over, and the last one that took, counted in the
+    // order they were asked in. A next file has to land behind the switches
+    // asked for before it and goes with the first one after it that takes, and
+    // a switch lands long after it was asked for. On the player thread.
+    private var switchesAsked = 0
+    private var switchesOver = 0
+    private var lastSwitchTaken = 0
+
+    /** Whether the player does not know yet if it has a picture: a forward-only stream says so only in its track report. */
+    private fun shapeUnknown(): Boolean = resolved is ResolvedInput.Live && !shapeSettled && player != null
+
+    private fun switchWhenShaped(input: MediaInput, order: Int, deadline: Long): Unit = post {
         // A forward-only stream tells its shape only through the track report,
         // and the switch keeps that shape: it waits for the report, and not for
         // ever, since a feed that has not started may never send one.
-        if (resolved is ResolvedInput.Live && !shapeSettled && player != null) {
+        if (shapeUnknown()) {
             if (System.nanoTime() > deadline) {
+                switchesOver++
                 pendingSwitches -= input
                 input.discard()
                 sourceFailure = LibavException("the stream playing never said what it carries, so a switch could not keep its shape")
                 noteChange()
                 return@post
             }
-            handler.postDelayed({ switchWhenShaped(input, deadline) }, SHAPE_WAIT_MILLIS)
+            handler.postDelayed({ switchWhenShaped(input, order, deadline) }, SHAPE_WAIT_MILLIS)
             return@post
         }
         pendingSwitches -= input
@@ -1032,14 +1044,8 @@ actual class VideoPlayer actual constructor(
             // files it does not.
             var candidate: ResolvedInput? = null
             val refusal = runCatching {
-                if (closing) throw LibavException("the player was closed")
                 val r = input.resolve().also { candidate = it }
-                register(r)
-                if (picture && isImageFile(r)) {
-                    openDecoder(r).use { it.nextFrame(convert = false) ?: error("${r.label} gives no picture") }
-                } else {
-                    probe(r, picture)?.let { throw it }
-                }
+                check(r, picture)
             }.exceptionOrNull()
             if (refusal != null) {
                 // Closed rather than released: nothing of the player is going to
@@ -1050,66 +1056,271 @@ actual class VideoPlayer actual constructor(
                 }
                 sourceFailure = refusal
                 noteChange()
+                post { switchesOver++ }
                 return@execute
             }
             val opened = checkNotNull(candidate)
             val image = picture && isImageFile(opened)
             val info = if (image) null else readContainer(opened)
             post {
-                // A player that had ended plays the next file, as on the desktop.
-                val ended = if (clip != null) clipEnded else player?.playbackState == Player.STATE_ENDED
-                if (ended) userPaused = false
-                sourceFailure = null
-                source = input
-                resolved?.let(::letGo)
-                resolved = opened
-                everReady = false
-                seekPending = false
-                lastPublishedPts = 0L
-                dropSteps()
-                chosenAudioTrack = null
-                reapplyChoices = false
-                // Subtitles go off with the file they belonged to, as on the desktop.
-                externals.clear()
-                selectedSubtitleId = null
-                pendingSubtitleId = null
-                currentCues = emptyList()
-                publishState(State.Opening)
-                if (info == null) {
-                    player?.let {
-                        it.stop()
-                        it.clearMediaItems()
-                    }
-                    publishCues()
-                    startClip(opened)
-                    return@post
-                }
-                closeClip()
-                bridge?.acceptDecoderFrames(true)
-                val p = player ?: buildPlayer()
-                tags = info.tags
-                coverArt = info.coverArt
-                chapters = info.chapters
-                durationNanos = null
-                sampleClock(0L, System.nanoTime(), false)
-                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                    // The picture as this player stands now: off while hidden
-                    // and keeping time, whichever engine was hiding it, and
-                    // off for good on a player whose shape is sound alone.
-                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, videoTrackDisabled || !picture)
-                    .build()
-                publishCues()
-                p.repeatMode = if (loopField && seekable) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                setItem(p, opened, mediaItem(opened))
-                p.prepare()
-                // A player stopped for a hidden picture stays stopped: the
-                // switch does not start a file nobody is watching.
-                p.playWhenReady = !userPaused && !autoPaused
+                switchesOver++
+                lastSwitchTaken = order
+                // What was to follow the file being left goes with it. One
+                // asked for since is waiting for this switch to be over.
+                dropNext()
+                play(Checked(input, opened, info, picture))
             }
         }
+    }
+
+    /** A file that will play in a player of this shape. [info] is null for an image. */
+    private class Checked(val wanted: MediaInput, val input: ResolvedInput, val info: ContainerInfo?, val picture: Boolean)
+
+    /**
+     * Throws why [input] will not play in a player of this shape. An image is
+     * decoded to its first frame by the source that will play it, and anything
+     * else is opened by Media3. Off the player thread.
+     */
+    private fun check(input: ResolvedInput, picture: Boolean) {
+        if (closing) throw LibavException("the player was closed")
+        register(input)
+        if (picture && isImageFile(input)) {
+            openDecoder(input).use { it.nextFrame(convert = false) ?: error("${input.label} gives no picture") }
+        } else {
+            probe(input, picture)?.let { throw it }
+        }
+    }
+
+    /** Plays [file] in place of whatever is playing. */
+    private fun play(file: Checked) {
+        // A player that had ended plays the next file, as on the desktop.
+        val ended = if (clip != null) clipEnded else player?.playbackState == Player.STATE_ENDED
+        if (ended) userPaused = false
+        everReady = false
+        seekPending = false
+        moveTo(file)
+        publishState(State.Opening)
+        if (file.info == null) {
+            player?.let {
+                it.stop()
+                it.clearMediaItems()
+            }
+            publishCues()
+            startClip(file.input)
+            return
+        }
+        closeClip()
+        bridge?.acceptDecoderFrames(true)
+        val p = player ?: buildPlayer()
+        durationNanos = null
+        sampleClock(0L, System.nanoTime(), false)
+        resetTracks(p, file.picture)
+        publishCues()
+        p.repeatMode = if (loopField && seekable) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        setItem(p, file.input, mediaItem(file.input))
+        p.prepare()
+        // A player stopped for a hidden picture stays stopped: the
+        // switch does not start a file nobody is watching.
+        p.playWhenReady = !userPaused && !autoPaused
+    }
+
+    /** Names [file] as the one playing, and drops everything that belonged to the one before it. */
+    private fun moveTo(file: Checked) {
+        sourceFailure = null
+        file.info?.let {
+            tags = it.tags
+            coverArt = it.coverArt
+            chapters = it.chapters
+        }
+        resolved?.let(::letGo)
+        resolved = file.input
+        source = file.wanted
+        lastPublishedPts = 0L
+        dropSteps()
+        chosenAudioTrack = null
+        reapplyChoices = false
+        // Subtitles go off with the file they belonged to, as on the desktop.
+        externals.clear()
+        selectedSubtitleId = null
+        pendingSubtitleId = null
+        currentCues = emptyList()
+    }
+
+    /** The choices of track made for one file, taken back for the next. */
+    private fun resetTracks(p: ExoPlayer, picture: Boolean) {
+        // See [setVideoDisabled]: a picture turned off on such a stream could
+        // not be brought back, so it starts with it on.
+        if (resolved is ResolvedInput.Live) videoTrackDisabled = false
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            // The picture as this player stands now: off while hidden
+            // and keeping time, whichever engine was hiding it, and
+            // off for good on a player whose shape is sound alone.
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, videoTrackDisabled || !picture)
+            .build()
+    }
+
+    // -- The file that plays next ------------------------------------------------
+
+    @Volatile
+    actual var nextSource: MediaInput? = null
+        private set
+
+    // The file handed over, once it is known to play, and the item it is in
+    // ExoPlayer's playlist. The item is null for a file ExoPlayer cannot go on
+    // into: an image, or any file while an image plays. It is then started from
+    // here when the one before it ends. On the player thread.
+    private var upcoming: Checked? = null
+    private var nextItem: MediaItem? = null
+
+    // The file handed over while it is being checked, on a thread of its own:
+    // one that stalls there must not hold up a switch or a step.
+    @Volatile
+    private var nextCandidate: ResolvedInput? = null
+
+    // Which hand-over an answer belongs to: one that comes back about an older
+    // one finds it dropped.
+    private var nextToken = 0L
+
+    /**
+     * On Android the file goes into Media3's playlist behind the one playing,
+     * and Media3 carries the sound, and the picture with it, over the seam. It
+     * is checked the way [setSource] checks one. A stream that reads forward
+     * only starts when the one before it ends.
+     */
+    actual fun setNextSource(input: MediaInput?) {
+        if (closing || stateField is State.Failed) {
+            input?.discard()
+            return
+        }
+        if (input != null) pendingSwitches += input
+        post { takeNext(input, switchesAsked, System.nanoTime() + SHAPE_WAIT_LIMIT_NANOS) }
+    }
+
+    private fun takeNext(input: MediaInput?, after: Int, deadline: Long): Unit = post {
+        if (switchesOver < after || shapeUnknown() && System.nanoTime() < deadline) {
+            handler.postDelayed({ takeNext(input, after, deadline) }, SHAPE_WAIT_MILLIS)
+            return@post
+        }
+        if (lastSwitchTaken > after) {
+            // A switch asked for after it has taken, and this goes with the
+            // file that was playing before it.
+            if (input != null) {
+                pendingSwitches -= input
+                input.discard()
+            }
+            return@post
+        }
+        if (input != null && nextSource == input) {
+            pendingSwitches -= input
+            return@post
+        }
+        dropNext()
+        if (input == null) {
+            noteChange()
+            return@post
+        }
+        nextSource = input
+        val token = nextToken
+        val picture = hasVideo
+        noteChange()
+        // One handed over at the end is waited for, not ended before.
+        recomputeState()
+        nextWork.execute {
+            var candidate: ResolvedInput? = null
+            val answer = runCatching {
+                val r = input.resolve().also {
+                    candidate = it
+                    nextCandidate = it
+                }
+                pendingSwitches -= input
+                check(r, picture)
+                Checked(input, r, if (picture && isImageFile(r)) null else readContainer(r), picture)
+            }
+            pendingSwitches -= input
+            handler.post {
+                if (nextCandidate === candidate) nextCandidate = null
+                val file = answer.getOrNull()
+                if (closing || token != nextToken || stateField is State.Failed || file == null) {
+                    candidate?.let {
+                        streams.values.remove(it)
+                        it.close()
+                    }
+                    if (closing || token != nextToken) return@post
+                    nextSource = null
+                    answer.exceptionOrNull()?.let { sourceFailure = it }
+                    noteChange()
+                    // A player that was holding at its end for this file has ended.
+                    recomputeState()
+                    return@post
+                }
+                upcoming = file
+                post { queueNext() }
+            }
+        }
+    }
+
+    /** Puts the next file where it will be gone on to from, or plays it when the end has come already. */
+    private fun queueNext() {
+        val file = upcoming ?: return
+        if (playHeldNext()) return
+        val p = player ?: return
+        // A forward-only stream is not put in the playlist either. Media3 reads
+        // an item ahead and drops what it read on a seek in the one playing,
+        // or on a change of tracks, and then reads it from its start again,
+        // which such a stream can give only once.
+        if (clip != null || file.info == null || file.input is ResolvedInput.Live) return
+        // A player with sound alone has had no picture to turn off so far.
+        if (!file.picture) {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+        }
+        val item = mediaItem(file.input, withSubtitles = false)
+        nextItem = item
+        p.addMediaItem(item)
+    }
+
+    /** Starts the next file from here, when the one playing is over and ExoPlayer has not gone on by itself. */
+    private fun playHeldNext(): Boolean {
+        val file = upcoming ?: return false
+        val over = if (clip != null) clipEnded else player?.playbackState == Player.STATE_ENDED
+        if (!over || seekPending) return false
+        forgetNext()
+        play(file)
+        return true
+    }
+
+    private fun forgetNext() {
+        upcoming = null
+        nextItem = null
+        nextToken++
+        nextSource = null
+    }
+
+    private fun dropNext() {
+        val file = upcoming
+        val item = nextItem
+        // Still being checked: a read of it that has stalled ends here.
+        nextCandidate?.interrupt()
+        forgetNext()
+        if (item != null) player?.let { p -> if (p.mediaItemCount > 1) p.removeMediaItems(1, p.mediaItemCount) }
+        file?.let { letGo(it.input) }
+    }
+
+    /** ExoPlayer has gone on into the next file: it is the one being heard and seen. */
+    private fun advanced(p: ExoPlayer) {
+        val file = checkNotNull(upcoming)
+        forgetNext()
+        moveTo(file)
+        resetTracks(p, file.picture)
+        publishCues()
+        // What was played is behind the item now playing.
+        p.removeMediaItems(0, p.currentMediaItemIndex)
+        p.repeatMode = if (loopField && seekable) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        durationNanos = p.duration.takeIf { it != C.TIME_UNSET && it >= 0 }?.let { it * NANOS_PER_MILLI }
+        noteChange()
     }
 
     actual fun selectAudioTrack(streamIndex: Int) = post { overrideAudio(streamIndex) }
@@ -1191,6 +1402,9 @@ actual class VideoPlayer actual constructor(
             val playing = p.playWhenReady
             reapplyChoices = true
             p.setMediaItem(mediaItem(checkNotNull(resolved)), position)
+            // That was the whole playlist, the next file with it.
+            nextItem = null
+            queueNext()
             p.prepare()
             p.playWhenReady = playing
         }
@@ -1267,12 +1481,13 @@ actual class VideoPlayer actual constructor(
     // -- Lifecycle --------------------------------------------------------------------
 
     private val decodeWork = Executors.newSingleThreadExecutor { r -> Thread(r, "skinema-player-work").apply { isDaemon = true } }
+    private val nextWork = Executors.newSingleThreadExecutor { r -> Thread(r, "skinema-next").apply { isDaemon = true } }
 
     /** The file, with every side-loaded subtitle file attached under its tagged id. */
-    private fun mediaItem(input: ResolvedInput): MediaItem = MediaItem.Builder()
+    private fun mediaItem(input: ResolvedInput, withSubtitles: Boolean = true): MediaItem = MediaItem.Builder()
         .setUri(uriOf(input))
         .setSubtitleConfigurations(
-            externals.map { e ->
+            externals.filter { withSubtitles }.map { e ->
                 MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(e.path.toFile()))
                     .setMimeType(e.mime)
                     .setId(EXTERNAL_PREFIX + (-e.track.id))
@@ -1417,7 +1632,7 @@ actual class VideoPlayer actual constructor(
         input.release()
     }
 
-    // Inputs a switch moved off, and switches not yet resolved. Both are this
+    // Inputs a switch moved off, and files asked for and not yet resolved. Both are this
     // player's to close.
     private val released = CopyOnWriteArrayList<ResolvedInput>()
     private val pendingSwitches: MutableSet<MediaInput> = ConcurrentHashMap.newKeySet()
@@ -1546,7 +1761,7 @@ actual class VideoPlayer actual constructor(
             if (!loopField) {
                 sampleClock(lap, System.nanoTime(), false)
                 clipEnded = true
-                recomputeState()
+                if (!playHeldNext()) recomputeState()
                 return
             }
             position %= lap
@@ -1622,10 +1837,13 @@ actual class VideoPlayer actual constructor(
     }
 
     private fun recomputeState() {
+        // Over, with a next file still being checked: it is waited for rather
+        // than reported as an end.
+        val held = nextSource != null
         if (clip != null) {
             publishState(
                 when {
-                    clipEnded -> State.Ended
+                    clipEnded -> if (held) State.Opening else State.Ended
                     userPaused || autoPaused -> State.Paused
                     else -> State.Playing
                 },
@@ -1636,7 +1854,7 @@ actual class VideoPlayer actual constructor(
         val next = when {
             p.playbackState == Player.STATE_IDLE || !everReady -> State.Opening
             seekPending -> State.Seeking
-            p.playbackState == Player.STATE_ENDED -> State.Ended
+            p.playbackState == Player.STATE_ENDED -> if (held) State.Opening else State.Ended
             p.playbackState == Player.STATE_BUFFERING -> State.Seeking
             p.playWhenReady -> State.Playing
             else -> State.Paused
@@ -1669,8 +1887,17 @@ actual class VideoPlayer actual constructor(
                     onStepSeekSettled(ended = true)
                 }
                 sampleClock(p.currentPosition * NANOS_PER_MILLI, System.nanoTime(), false)
+                if (playHeldNext()) return
             }
             recomputeState()
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // By the reason and the place rather than by the item: the same
+            // file may follow itself, and a lap of a looping one is reported
+            // here too.
+            if (clip != null || nextItem == null || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+            player?.takeIf { it.currentMediaItemIndex > 0 }?.let(::advanced)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1844,6 +2071,7 @@ actual class VideoPlayer actual constructor(
             player = null
             closeClip()
             resolved?.close()
+            upcoming?.input?.close()
         }
     }
 
@@ -1857,6 +2085,7 @@ actual class VideoPlayer actual constructor(
         resolved?.interrupt()
         streams.values.forEach { it.interrupt() }
         released.forEach { it.interrupt() }
+        nextCandidate?.interrupt()
         handler.post {
             runCatching { player?.release() }.onFailure { Debug.trace("releasing the player on teardown", it) }
             player = null
@@ -1870,6 +2099,7 @@ actual class VideoPlayer actual constructor(
                 borrowed.clear()
             }
             decodeWork.shutdownNow()
+            nextWork.shutdownNow()
             resolved?.close()
             streams.values.forEach { it.close() }
             released.forEach { it.close() }

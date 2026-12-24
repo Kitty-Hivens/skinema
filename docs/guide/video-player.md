@@ -272,8 +272,9 @@ fun awaitChange(since: Long, timeoutNanos: Long): Long
 
 What a consumer waits on instead of polling on every refresh of its
 display. The count moves when a frame or a subtitle overlay is published,
-when a subtitle track is selected or dropped, when `state` changes, and when
-a `setSource` is refused. The position, the track lists and the other
+when a subtitle track is selected or dropped, when `state` changes, when a
+file starts, when a `setSource` is refused, and when a next file is handed
+over, taken back or refused. The position, the track lists and the other
 metadata move without it. `awaitChange` blocks until the count differs from
 `since` or the timeout runs out (zero or less never blocks), and returns
 what it found. It returns at once when the reading is already stale, so
@@ -393,7 +394,8 @@ The audio device stays open too when the next file sounds in the same shape
 (rate, channels, sample format), which is the ordinary queue of songs. A file
 in another shape reopens it. Either way the player starts the next file when
 you hand it over, so a queue that waits for `Ended` leaves a short pause
-between two songs, and an album mixed to run together will show it.
+between two songs, and an album mixed to run together will show it. That is
+what the next section is for.
 
 What does not carry over is everything that belonged to the old file. The
 position starts at zero, subtitles go off, and duration, tags, chapters,
@@ -411,6 +413,57 @@ fun play(at: Int) { index = at; player.setSource(MediaInput.File(queue[at])) }
 // ... and "next", from wherever you watch for the end:
 if (player.state is VideoPlayer.State.Ended) play((index + 1) % queue.size)
 ```
+
+## The next file, ahead of time
+
+```kotlin
+fun setNextSource(input: MediaInput?)   // null takes it back
+val nextSource: MediaInput?             // @Volatile, what is waiting
+```
+
+Hands over the file to go on to when the current one ends. It is opened at
+once, on a thread of its own, so nothing is left to open when its turn comes.
+
+With sound alone, the next file's first sample goes to the device right behind
+this one's last, where both have the same rate, channels and sample format. An
+album mixed to run together plays as it was mixed: there is no pause, and the
+padding an mp3 or aac encoder adds at either end is left out. A file in another
+shape needs the device opened again, which takes a few milliseconds. With a
+picture, the next file's first frame follows the last frame of this one once
+that has had its time on screen.
+
+`source`, the metadata and the position turn over when the new file is heard,
+not when it was written, and `state` stays `Playing` through it. `changeCount`
+moves and `nextSource` goes back to null, which is when to hand over the one
+after:
+
+```kotlin
+// A queue with no pauses. Called whenever changeCount moves.
+fun onChange() {
+    val playing = queue.indexOfFirst { MediaInput.File(it) == player.source }
+    if (player.nextSource == null && playing + 1 < queue.size) {
+        player.setNextSource(MediaInput.File(queue[playing + 1]))
+    }
+}
+```
+
+What it does with everything else:
+
+- A file that will not play in a player of this shape is refused when you hand
+  it over, not when its turn comes. The cause is in `sourceFailure`,
+  `nextSource` is null again, and the file playing is untouched. The queue
+  above would ask again at once, so skip a file that was refused.
+- `loop` outranks it. A looping file goes on turning and the next one waits.
+  Turn `loop` off and it follows at the end of the lap.
+- A `setSource` that takes drops the file handed over before it, and one that
+  is refused leaves it.
+- A player that has already `Ended` plays it at once, so handing it over too
+  late costs a pause and not the file. A file still opening when its turn comes
+  is waited for, and `state` reads `Opening` meanwhile. The player still does
+  what it is told: a seek goes back into the file that ended, a `setSource`
+  switches, and null ends the wait and the file with it.
+- A seek, a pause, a rate change or a track switch in the last moments of a file
+  acts on the file being heard, and the next one still follows.
 
 ## Streams
 
@@ -456,7 +509,10 @@ The player owns the stream from the moment it is handed over, so a
 `MediaInput.Stream` plays once: a switch away from it closes it once nothing
 reads it any more, and a close closes it at once. A `setSource` made after
 the close, or replaced by a later one before it was made, still closes the
-stream it carried. To play the same bytes again, hand over a new source. `close()` may arrive while a read is blocked inside your source, and it
+stream it carried, and so does a `setNextSource` that is taken back or refused.
+A forward-only stream handed over as the next one is read about a second ahead
+and then held until its turn, so a live source has to buffer or drop
+meanwhile. To play the same bytes again, hand over a new source. `close()` may arrive while a read is blocked inside your source, and it
 must make that read return: that is how a stalled stream is torn down within
 the close budget. A read that throws fails the player, with your exception as
 the cause.
@@ -543,6 +599,9 @@ lands, or about what an effect is ordered against.
 while to land: the decode thread performs it at a point where nothing is in
 flight, and it waits for the audio side to change files with it. Read
 `source` (and `sourceFailure`) once `state` has settled, not before.
+
+`setNextSource` queues as well, and the file it names is opened beside the
+decode thread rather than on it, so nothing else waits for the open.
 
 The one rule is the ownership window: the `FrameSlot` from
 `acquireFrame` is yours only until the next `acquireFrame`, and the same

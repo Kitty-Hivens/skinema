@@ -2147,6 +2147,35 @@ README once the library is usable.
   developer machine with a device is where it is held, which is where the
   Linux side was proven.
 
+- **M26: the file after this one (2026-12-24).** `setNextSource` hands over the
+  file that plays when the current one ends. The reason is the pause between two
+  songs. A queue that waits for `Ended` and answers with `setSource` cannot have
+  none: the end has to be noticed, the file opened and the sound started, and
+  the samples in between do not exist. Two commits before it had taken the
+  avoidable part out of that pause (the end was found by a poll of 100 ms, the
+  device was reopened for a file of the same shape, measured at 16 ms), and what
+  was left is the part only a file known in advance removes.
+
+  **The join is one line carrying two files**, not two lines faded or butted
+  together: the pump swaps decoders at the end of the stream and the device never
+  learns that anything happened. That puts the difficulty where hearing lags
+  writing, and the rule there is that the player speaks for what is heard. See
+  "Two files on one line" in docs/internal/threading-and-clocks.md. Held by tests
+  that compare every byte the sink was given with the two files decoded on their
+  own, so a sample lost, doubled or invented at the seam fails by content.
+
+  **Encoder padding needed nothing.** An mp3 or an aac codes whole blocks and
+  notes how much at either end is not the song. FFmpeg's demuxers and decoder
+  already drop it: two one-second mp3 files come out as exactly 88200 frames.
+
+  **With a picture the files meet at the last frame's end**, on the lap wait a
+  loop uses, because sound and picture of one file rarely end together and
+  joining the sound alone would pull them apart for the length of the next file.
+
+  Decided against: crossfading, which is an effect and a consumer's to want, and
+  a queue inside the player. One file ahead is all a seam needs, and the order,
+  the shuffle and what "next" means stay the consumer's.
+
 Adoption bar (the primary consumer): the launcher takes skinema as a
 normal published dependency once 0.x is on Maven Central with bundled
 natives for its official platforms, the background harness has survived

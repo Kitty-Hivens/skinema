@@ -61,6 +61,16 @@ internal class AudioPipeline(
      * [hasEnded] already answering so, and once more as the thread leaves.
      */
     private val onEnded: () -> Unit = {},
+    /**
+     * Whether the end of the file turns the lap, asked at the end. While it
+     * does, the file handed over by [setNext] keeps waiting.
+     */
+    private val repeats: () -> Boolean = { false },
+    /**
+     * Called on the audio thread once the file handed over by [setNext] is the
+     * one being heard, with everything this side publishes already its own.
+     */
+    private val onAdvanced: (PreparedSound) -> Unit = {},
 ) {
 
     val clockFuture = CompletableFuture<AudioClock?>()
@@ -111,13 +121,64 @@ internal class AudioPipeline(
     private sealed interface Command {
         data object Pause : Command
         data object Resume : Command
-        data class Seek(val ptsNanos: Long) : Command
-        data class SwitchTrack(val streamIndex: Int) : Command
-        data class SetSource(val input: ResolvedInput, val alone: Boolean, val done: CompletableFuture<Throwable?>) : Command
+        data class Seek(val ptsNanos: Long, val advancesSeen: Int) : Command
+        data class SwitchTrack(val streamIndex: Int, val advancesSeen: Int) : Command
+        data class SetSource(
+            val input: ResolvedInput,
+            val alone: Boolean,
+            val ahead: PreparedSound?,
+            val done: CompletableFuture<Throwable?>,
+        ) : Command
+        data class SetNext(val sound: PreparedSound) : Command
+        data class TakeNext(val sound: PreparedSound, val done: CompletableFuture<NextFate>) : Command
         data class SetTempo(val tempo: Double) : Command
         data class VideoLanded(val atNanos: Long) : Command
         data object Close : Command
     }
+
+    /** What became of a file handed over by [setNext], as [takeNext] finds it. */
+    enum class NextFate {
+        /** Not reached yet, and the caller's again. */
+        RETURNED,
+
+        /** It is what is being heard. */
+        PLAYING,
+
+        /** This side let go of it: another file took its place, or the thread has left. */
+        GONE,
+    }
+
+    /**
+     * The next file's samples on the line behind the last of this one's.
+     *
+     * Between the write and the moment the device gets there the listener is
+     * still in the old file, so everything this side publishes is still the
+     * old one's, and [from] is kept for a press that needs it back.
+     */
+    private class Join(
+        val next: PreparedSound,
+        val from: AudioDecoder,
+        /** The line's own frame the next file starts at. */
+        val atFrame: Long,
+    ) {
+        /** Every sample of the next file taken off its decoder since, which is what going back has to give back. */
+        val taken = mutableListOf(next.crop.remainder)
+    }
+
+    // All three owned by the audio thread. [upNext] waits for the end of this
+    // file, [join] is the end being played over, [advancedTo] is what the last
+    // one led to.
+    private var upNext: PreparedSound? = null
+    private var join: Join? = null
+    private var advancedTo: PreparedSound? = null
+
+    /**
+     * How many joins the device has passed. A press names how many its caller
+     * knew of, and one that knew of fewer was meant for a file that is over.
+     */
+    @Volatile
+    var advances = 0
+        private set
 
     private val commands = LinkedBlockingQueue<Command>()
     private var clock: AudioClock? = null
@@ -339,10 +400,10 @@ internal class AudioPipeline(
         commands.put(Command.Resume)
     }
 
-    fun seek(ptsNanos: Long) {
+    fun seek(ptsNanos: Long, advancesSeen: Int = advances) {
         if (!alive) return
         pendingSeeks.incrementAndGet()
-        commands.put(Command.Seek(ptsNanos))
+        commands.put(Command.Seek(ptsNanos, advancesSeen))
     }
 
     /**
@@ -363,9 +424,9 @@ internal class AudioPipeline(
     }
 
     /** Switches to another audio stream of the same file, in place. */
-    fun selectTrack(streamIndex: Int) {
+    fun selectTrack(streamIndex: Int, advancesSeen: Int = advances) {
         if (!alive) return
-        commands.put(Command.SwitchTrack(streamIndex))
+        commands.put(Command.SwitchTrack(streamIndex, advancesSeen))
     }
 
     /**
@@ -382,16 +443,52 @@ internal class AudioPipeline(
      * asked for [alone], with no picture beside the sound, can be refused: the
      * file playing is then untouched. Under a picture a file this side cannot
      * play goes silent instead, since there is still something to show.
+     *
+     * [ahead] is the file's sound where it has been opened already. This side
+     * owns it from the call on, refused or not.
      */
-    fun setSource(newInput: ResolvedInput, alone: Boolean = false): CompletableFuture<Throwable?> {
+    fun setSource(newInput: ResolvedInput, alone: Boolean = false, ahead: PreparedSound? = null): CompletableFuture<Throwable?> {
         val done = CompletableFuture<Throwable?>()
         if (!alive) {
+            ahead?.close()
             done.complete(null)
             return done
         }
-        commands.put(Command.SetSource(newInput, alone, done))
+        commands.put(Command.SetSource(newInput, alone, ahead, done))
         // The thread can have gone between the check and the put, past the
         // point where it answers what is queued.
+        if (!alive) releaseQueuedSwitches()
+        return done
+    }
+
+    /**
+     * Goes on to [sound] at the end of this file, its first sample right behind
+     * this one's last where the line can carry both. Where it cannot, this side
+     * ends as it would have, and the file waits to be taken back and played.
+     *
+     * False when there is no thread to take it, and it is still the caller's.
+     * Otherwise it is this side's until [takeNext] says it is not. One at a
+     * time: the caller takes the last one back first.
+     */
+    fun setNext(sound: PreparedSound): Boolean {
+        if (!alive) return false
+        commands.put(Command.SetNext(sound))
+        if (!alive) releaseQueuedSwitches()
+        return true
+    }
+
+    /**
+     * Asks for [sound] back, even with its first samples on the line already:
+     * until the device reaches them the old file is taken up again where it
+     * is being heard.
+     */
+    fun takeNext(sound: PreparedSound): CompletableFuture<NextFate> {
+        val done = CompletableFuture<NextFate>()
+        if (!alive) {
+            done.complete(NextFate.GONE)
+            return done
+        }
+        commands.put(Command.TakeNext(sound, done))
         if (!alive) releaseQueuedSwitches()
         return done
     }
@@ -487,12 +584,7 @@ internal class AudioPipeline(
             return
         }
         decoder = opened
-        durationNanos = opened.durationNanos
-        tracks = opened.tracks
-        activeAudioTrack = opened.streamIndex
-        tags = opened.tags
-        chapters = opened.chapters
-        coverArt = opened.coverArt
+        publishFile(input, opened)
         try {
             pump()
         } catch (_: Throwable) {
@@ -505,6 +597,8 @@ internal class AudioPipeline(
             pendingSeeks.set(0)
             runCatching { tempoFilter?.close() }.onFailure { Debug.trace("tempo filter close on teardown", it) }
             runCatching { decoder?.close() }.onFailure { Debug.trace("audio decoder close on teardown", it) }
+            runCatching { join?.from?.close() }.onFailure { Debug.trace("closing the file being played out on teardown", it) }
+            runCatching { upNext?.close() }.onFailure { Debug.trace("closing the next file on teardown", it) }
             // Off the device before the device goes. The clock samples the
             // sink for every reading, and nothing here used to tell it to
             // stop: a consumer that took its own sink back on Closed -- which
@@ -523,13 +617,33 @@ internal class AudioPipeline(
         }
     }
 
-    /** Answers every queued [setSource] that nobody is going to perform. */
+    /** Answers every queued switch that nobody is going to perform, and closes what it carried. */
     private fun releaseQueuedSwitches() {
         var queued = commands.poll()
         while (queued != null) {
-            (queued as? Command.SetSource)?.done?.complete(null)
+            when (val left = queued) {
+                is Command.SetSource -> {
+                    runCatching { left.ahead?.close() }.onFailure { Debug.trace("closing a file nobody is left to play", it) }
+                    left.done.complete(null)
+                }
+                is Command.SetNext -> runCatching { left.sound.close() }
+                    .onFailure { Debug.trace("closing a next file nobody is left to play", it) }
+                is Command.TakeNext -> left.done.complete(NextFate.GONE)
+                else -> {}
+            }
             queued = commands.poll()
         }
+    }
+
+    /** Publishes what [from] says about itself, as the file this side is on. */
+    private fun publishFile(newInput: ResolvedInput, from: AudioDecoder) {
+        input = newInput
+        durationNanos = from.durationNanos
+        tracks = from.tracks
+        activeAudioTrack = from.streamIndex
+        tags = from.tags
+        chapters = from.chapters
+        coverArt = from.coverArt
     }
 
     private fun pump() {
@@ -597,6 +711,14 @@ internal class AudioPipeline(
             // for good or throws its way out of the pump and ends this side,
             // which is the outcome the refusal path exists to avoid.
             if (deviceLost) continue
+            crossJoin()
+            if (joinRevoked()) {
+                // Looping was turned on with the next file's first samples
+                // already behind the end. The end is not reached yet, so it is
+                // this lap that turns.
+                undoJoin()
+                replayFromPlayhead(checkNotNull(clock))
+            }
             if (paused || isEnded || awaitingLanding) {
                 // Told from here rather than where the flag is set, because a
                 // seek past the last sample sets it while still counted as owed
@@ -641,6 +763,7 @@ internal class AudioPipeline(
                 // position at all -- which reads as a tail that never plays.
                 // Recovery first; the end of the track keeps until after it.
                 if (deviceLost) continue
+                if (joinNext()) continue
                 // Let the buffered tail play out before deciding the time.
                 when (awaitTailPlayedOut()) {
                     // The end of the track is the end of the track, laps or
@@ -650,6 +773,9 @@ internal class AudioPipeline(
                     // seconds to run. The player owns the lap and restarts this
                     // side with the other one.
                     TailWait.PLAYED_OUT -> {
+                        // A file shorter than the line ends before the device
+                        // has been seen to reach it.
+                        join?.let { advance(it, placed = false) }
                         isEnded = true
                         // The sink is never fed again from here, so its frame
                         // position -- and media time with it -- is frozen. A
@@ -666,8 +792,123 @@ internal class AudioPipeline(
                 }
                 continue
             }
+            join?.let { it.taken += chunk.pcm.copyOf(chunk.byteCount) }
             // Blocking write -- this IS the pacing.
             writeOut(chunk.pcm, chunk.byteCount)
+        }
+    }
+
+    /** Whether the next file's samples can go straight behind this one's last. */
+    private fun canJoin(): Boolean {
+        val next = upNext ?: return false
+        return join == null && !repeats() && keepsLine(next.crop.format)
+    }
+
+    /** Whether looping was turned on over a join the device has not reached and this file can be read back from. */
+    private fun joinRevoked(): Boolean = join != null && input !is ResolvedInput.Live && repeats()
+
+    /**
+     * Goes on into the next file on the same line, at the end of this one.
+     *
+     * Nothing is flushed and nothing waits, which is the whole of it: the line
+     * takes the next file's first sample right behind the last of this one. A
+     * device that needs another shape for it cannot be given both, so there
+     * this side ends as usual and the player starts the file on a line of its
+     * own.
+     */
+    private fun joinNext(): Boolean {
+        if (!canJoin()) return false
+        val next = checkNotNull(upNext)
+        val from = checkNotNull(decoder)
+        val agreed = checkNotNull(activeFormat)
+        if (next.crop.format != agreed) next.crop = next.crop.narrowedTo(agreed, next.decoder)
+        // Settled first, so the two add up to every frame this line was given.
+        framesQueued()
+        join = Join(next, from, lastPositionSeen + queuedFrames)
+        upNext = null
+        decoder = next.decoder
+        pendingPcm = next.crop.remainder
+        return true
+    }
+
+    /** Lets the old file go once the device has played the last of it. */
+    private fun crossJoin() {
+        val j = join ?: return
+        if (deviceLost || sink.framePosition() < j.atFrame) return
+        advance(j, placed = true)
+    }
+
+    /**
+     * The next file is the one being heard. [placed] when the line says where:
+     * the clock then counts it from its own first frame, however late this side
+     * noticed. Otherwise time starts at the file's start from now.
+     */
+    private fun advance(j: Join, placed: Boolean) {
+        join = null
+        val anchor = j.next.crop.anchorNanos
+        val theClock = checkNotNull(clock)
+        if (placed) theClock.handOver(j.atFrame, anchor) else theClock.seek(anchor)
+        runCatching { j.from.close() }.onFailure { Debug.trace("closing the file that was played out", it) }
+        publishFile(j.next.input, j.next.decoder)
+        advancedTo = j.next
+        advances++
+        onAdvanced(j.next)
+    }
+
+    /**
+     * Takes the old file up again with the next one's samples behind it on the
+     * line. The line and the playhead are the caller's to put right, and every
+     * caller is about to flush the one and crop at the other.
+     */
+    private fun undoJoin() {
+        val j = join ?: return
+        join = null
+        val taken = ByteArray(j.taken.sumOf { it.size })
+        var at = 0
+        for (piece in j.taken) {
+            piece.copyInto(taken, at)
+            at += piece.size
+        }
+        j.next.crop = SoundCrop(j.next.crop.anchorNanos, taken, j.next.crop.format)
+        upNext = j.next
+        decoder = j.from
+        pendingPcm = null
+    }
+
+    /** Drops what the line holds and feeds it again from where it is being heard. */
+    private fun replayFromPlayhead(theClock: AudioClock) {
+        freezeSink()
+        val pos = theClock.mediaNanos()
+        flushLine()
+        pendingPcm = null
+        tempoFilter?.reset()
+        val crop = decoder?.let { cropAt(it, pos) }
+        theClock.seek(crop?.anchorNanos ?: pos)
+        pendingPcm = crop?.remainder
+        if (!awaitingLanding && !paused && !isEnded) runSink()
+    }
+
+    /** See [takeNext]. */
+    private fun giveNextBack(sound: PreparedSound): NextFate {
+        crossJoin()
+        val j = join
+        if (j != null && j.next === sound) {
+            if (input is ResolvedInput.Live) {
+                // What the line holds of a stream cannot be read again, so it
+                // is not dropped: the old file is over.
+                advance(j, placed = false)
+            } else {
+                undoJoin()
+                replayFromPlayhead(checkNotNull(clock))
+            }
+        }
+        return when {
+            upNext === sound -> {
+                upNext = null
+                NextFate.RETURNED
+            }
+            advancedTo === sound -> NextFate.PLAYING
+            else -> NextFate.GONE
         }
     }
 
@@ -693,6 +934,21 @@ internal class AudioPipeline(
      * landing) and nothing is being waited on.
      */
     private fun guardedWrite(data: ByteArray, length: Int) {
+        // While the end of a file is on the line the device reaches it in the
+        // middle of some write, and what the player says is playing waits for
+        // that write to return. Short ones keep it from lagging the sound.
+        val step = if (join == null) length else (sampleRate / 100).coerceAtLeast(1) * frameBytes
+        var at = 0
+        while (at < length) {
+            val n = minOf(step, length - at)
+            if (!writeSlice(data, at, n)) return
+            at += n
+            crossJoin()
+        }
+    }
+
+    /** One write of [guardedWrite]'s; false when the line took nothing and nothing more should follow. */
+    private fun writeSlice(data: ByteArray, offset: Int, length: Int): Boolean {
         // Intent is published BEFORE the shutter is read, and that order is
         // the whole guarantee. The watchdog breaks a write out of the sink the
         // moment a close is announced, but it can only act on a write it can
@@ -707,12 +963,13 @@ internal class AudioPipeline(
         // after close() had already returned.
         if (closing) {
             writeInFlightSince = 0L
-            return
+            return false
         }
         try {
-            sink.write(data, 0, length)
+            sink.write(data, offset, length)
             queuedFrames += length / frameBytes
             writeFailures = 0
+            return !deviceLost
         } catch (t: Throwable) {
             // A write that did not finish is a device that stopped taking
             // sound, and this pipeline has a path for exactly that. Two ways
@@ -745,6 +1002,7 @@ internal class AudioPipeline(
                 clock?.detachToWallTime(readDevice = false)
                 deviceLost = true
             }
+            return false
         } finally {
             writeInFlightSince = 0L
         }
@@ -998,6 +1256,8 @@ internal class AudioPipeline(
     private fun tryReopen(): Boolean {
         val theClock = clock ?: return false
         return runCatching {
+            // The line that carried two files is gone with what it held.
+            join?.let { if (input is ResolvedInput.Live) advance(it, placed = false) else undoJoin() }
             // Resync to where video advanced on the wall clock: the outage
             // audio is dropped, sound rejoins in step rather than lagging.
             var resumeAt = theClock.mediaNanos()
@@ -1070,6 +1330,7 @@ internal class AudioPipeline(
             // side would chase. Landings interleaved in the burst only
             // matter if one follows the LAST seek.
             var target = cmd.ptsNanos
+            var seen = cmd.advancesSeen
             var consumed = 1
             var landedAfter = false
             var landedAt = -1L
@@ -1078,6 +1339,7 @@ internal class AudioPipeline(
                     is Command.Seek -> {
                         commands.poll()
                         target = next.ptsNanos
+                        seen = next.advancesSeen
                         consumed++
                         landedAfter = false
                     }
@@ -1089,22 +1351,38 @@ internal class AudioPipeline(
                     else -> break
                 }
             }
-            performSeek(target)
+            crossJoin()
+            val current = seen == advances
+            if (current) performSeek(target)
             pendingSeeks.addAndGet(-consumed)
-            if (landedAfter) finishLanding(landedAt)
+            if (current && landedAfter) finishLanding(landedAt)
             true
         }
         is Command.SwitchTrack -> {
-            switchTrack(cmd.streamIndex)
+            crossJoin()
+            if (cmd.advancesSeen == advances) switchTrack(cmd.streamIndex)
             true
         }
         is Command.SetSource -> {
             try {
-                cmd.done.complete(switchSource(cmd.input, cmd.alone))
+                cmd.done.complete(switchSource(cmd.input, cmd.alone, cmd.ahead))
             } finally {
                 // A throw ends this thread, and the caller is waiting. It is
                 // no refusal by then, so it is answered like a side that left.
                 cmd.done.complete(null)
+            }
+            true
+        }
+        is Command.SetNext -> {
+            upNext = cmd.sound
+            true
+        }
+        is Command.TakeNext -> {
+            try {
+                cmd.done.complete(giveNextBack(cmd.sound))
+            } finally {
+                // A throw ends this thread, which closes what it held.
+                cmd.done.complete(NextFate.GONE)
             }
             true
         }
@@ -1141,6 +1419,7 @@ internal class AudioPipeline(
      */
     private fun performSeek(targetNanos: Long) {
         val theClock = checkNotNull(clock)
+        undoJoin()
         freezeSink()
         flushLine()
         if (DEBUG_SEEK) System.err.println("[audio-seek] target=${targetNanos / 1_000_000}ms posAtFlush=${sink.framePosition()}")
@@ -1203,7 +1482,9 @@ internal class AudioPipeline(
         val theClock = clock ?: return
         // A source with no sound has no streams to choose between either, and
         // [tracks] is empty for it, so the refusal below covers that case too.
-        val current = decoder ?: return
+        // The file being heard, which behind a join is not the one being read.
+        val current = join?.from ?: decoder ?: return
+        if (join != null && input is ResolvedInput.Live) return
         if (streamIndex == current.streamIndex) return
         if (tracks.none { it.streamIndex == streamIndex }) return
 
@@ -1227,6 +1508,7 @@ internal class AudioPipeline(
         val pos = theClock.mediaNanos()
         flushLine()
         pendingPcm = null
+        undoJoin()
 
         val probe = cropAt(next, pos)
         if (probe == null) {
@@ -1262,15 +1544,9 @@ internal class AudioPipeline(
             return
         }
         // The device may have taken less than the track offers, and the crop in
-        // hand is then in the wrong shape. Narrowing the decoder and cropping
-        // again costs one seek at a position that has already cropped once.
+        // hand is then in the wrong shape.
         val agreed = opened.getOrThrow()
-        val crop = if (agreed == probe.format) {
-            probe
-        } else {
-            next.convertLastAs(agreed)
-            cropAt(next, pos) ?: error("the track cropped at $pos and then would not crop again")
-        }
+        val crop = if (agreed == probe.format) probe else probe.narrowedTo(agreed, next)
         runCatching { current.close() }.onFailure { Debug.trace("closing the track being switched away from", it) }
         decoder = next
         durationNanos = next.durationNanos
@@ -1319,34 +1595,32 @@ internal class AudioPipeline(
      *
      * @return why the file was refused, or null when the switch went through.
      */
-    private fun switchSource(newInput: ResolvedInput, alone: Boolean): Throwable? {
+    private fun switchSource(newInput: ResolvedInput, alone: Boolean, ahead: PreparedSound?): Throwable? {
         val theClock = clock ?: return null
 
-        var next: AudioDecoder? = null
         var refusal: Throwable? = null
-        val probe = try {
-            next = newInput.openSound(null)
-            next?.let { cropAt(it, 0L) }
+        val sound = ahead ?: try {
+            prepareSound(newInput)
         } catch (t: Throwable) {
             refusal = t
             null
         }
-        if (alone && (next == null || probe == null)) {
-            runCatching { next?.close() }.onFailure { Debug.trace("closing a source with nothing at its start", it) }
-            return refusal ?: LibavException("${newInput.label} carries no sound this build can play")
-        }
+        if (alone && sound == null) return refusal ?: LibavException("${newInput.label} carries no sound this build can play")
+        crossJoin()
         val playedTo = dropLine(theClock)
+        undoJoin()
         if (!alone) {
             // The picture has changed files already, so there is no way back
             // from here: silent or not, the new one is what is playing.
             awaitingLanding = true
             input = newInput
         }
-        if (next == null || probe == null) {
-            runCatching { next?.close() }.onFailure { Debug.trace("closing a source with nothing at its start", it) }
+        if (sound == null) {
             goSilent(theClock)
             return null
         }
+        val next = sound.decoder
+        val probe = sound.crop
         val shape = activeFormat
         val kept = keepsLine(probe.format)
         // Open-new-before-close-old runs down to the device here as well. A
@@ -1355,12 +1629,7 @@ internal class AudioPipeline(
         // later file this device can take still plays.
         val crop = try {
             val agreed = if (kept) checkNotNull(shape) else openNegotiated(probe.format)
-            if (agreed == probe.format) {
-                probe
-            } else {
-                next.convertLastAs(agreed)
-                cropAt(next, 0L) ?: error("the file cropped at its start and then would not crop again")
-            }
+            if (agreed == probe.format) probe else probe.narrowedTo(agreed, next)
         } catch (t: Throwable) {
             Debug.trace("audio line open for source switch", t)
             runCatching { next.close() }.onFailure { Debug.trace("closing the source whose line would not open", it) }
@@ -1379,15 +1648,10 @@ internal class AudioPipeline(
             return t
         }
         awaitingLanding = true
-        input = newInput
         runCatching { decoder?.close() }.onFailure { Debug.trace("closing the source being switched away from", it) }
         decoder = next
-        durationNanos = next.durationNanos
-        tracks = next.tracks
-        activeAudioTrack = next.streamIndex
-        tags = next.tags
-        chapters = next.chapters
-        coverArt = next.coverArt
+        publishFile(newInput, next)
+        advancedTo = null
         // There is sound at the start of this file, so this side is playing
         // again whatever the last one left behind.
         isEnded = false
@@ -1468,6 +1732,8 @@ internal class AudioPipeline(
             return
         }
         val wasAwaiting = awaitingLanding
+        crossJoin()
+        undoJoin()
         freezeSink()
         // Between the freeze and the flush, for the reason [switchTrack]
         // gives -- and here the cost was the very thing this method exists
@@ -1536,47 +1802,6 @@ internal class AudioPipeline(
         theClock.setTempo(newTempo)
     }
 
-    private class Crop(
-        val anchorNanos: Long,
-        val remainder: ByteArray,
-        /** The shape [remainder] is in, which is the decoder's current output. */
-        val format: PcmFormat,
-    ) {
-        val sampleRate: Int get() = format.sampleRate
-    }
-
-    /**
-     * Positions [d] at the chunk covering [targetNanos] and crops the
-     * leading samples; null when the stream ends before the target.
-     * Mutates no pipeline state -- the callers apply their own policy.
-     */
-    private fun cropAt(d: AudioDecoder, targetNanos: Long): Crop? {
-        // targetNanos and the chunk pts below are both on the zero-origin
-        // timeline (AudioDecoder normalizes both directions), so no
-        // start_time handling belongs here.
-        d.seekTo(targetNanos)
-        while (true) {
-            val chunk = d.nextChunk() ?: return null
-            // The frame size is the chunk's own: a decoder that has not been
-            // narrowed yet hands over the file's shape, and this runs on both.
-            val chunkFrame = chunk.format.bytesPerFrame
-            val samples = chunk.byteCount / chunkFrame
-            val chunkEnd = chunk.ptsNanos + samples * 1_000_000_000L / chunk.sampleRate
-            if (chunkEnd <= targetNanos) continue
-
-            val skipSamples = ((targetNanos - chunk.ptsNanos).coerceAtLeast(0) * chunk.sampleRate / 1_000_000_000L)
-                .toInt()
-                .coerceAtMost(samples)
-            val anchorNanos = chunk.ptsNanos + skipSamples * 1_000_000_000L / chunk.sampleRate
-            // Copied out because the decoder reuses chunk.pcm.
-            return Crop(
-                anchorNanos = anchorNanos,
-                remainder = chunk.pcm.copyOfRange(skipSamples * chunkFrame, chunk.byteCount),
-                format = chunk.format,
-            )
-        }
-    }
-
     private enum class TailWait { PLAYED_OUT, INTERRUPTED, CLOSE }
 
     /**
@@ -1597,6 +1822,10 @@ internal class AudioPipeline(
         // estimate the way it did when the wait was denominated in media time.
         val deadline = System.nanoTime() + queuedWallNanos() + TAIL_GRACE_NANOS
         while (framesQueued() > 0) {
+            crossJoin()
+            // Handed over while the last of this file was already playing out,
+            // which is still in time.
+            if (canJoin() || joinRevoked()) return TailWait.INTERRUPTED
             if (System.nanoTime() >= deadline) break
             val cmd = commands.poll(20, TimeUnit.MILLISECONDS) ?: continue
             return if (handle(cmd)) TailWait.INTERRUPTED else TailWait.CLOSE

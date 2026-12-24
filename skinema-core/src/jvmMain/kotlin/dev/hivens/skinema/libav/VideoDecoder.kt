@@ -17,8 +17,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * [nextFrame]. Best video stream only, blocking calls, software decode
  * unless a [HwAccel] policy asks otherwise -- and the RGBA that comes out
  * is the same either way, since a hardware frame is mapped back to system
- * memory here. The backing Arena is confined -- the thread that called
+ * memory here. The backing Arena is confined: the thread that called
  * [open] owns the session, which is the design intent (one decode thread).
+ * A player's own decoders come from [openMovable] instead, since it opens the
+ * file that plays next on a thread beside the one that will decode it.
  */
 actual class VideoDecoder private constructor(
     private val arena: Arena,
@@ -298,8 +300,11 @@ actual class VideoDecoder private constructor(
      * the life of the decoder, several megabytes a switch and no ceiling. That
      * ends as a native out-of-memory, which arrives as a killed process rather
      * than an exception something could catch.
+     *
+     * Taken at the first conversion rather than at the open, because it is
+     * confined to the thread that converts, and the open can be another's.
      */
-    private var swsArena = Arena.ofConfined()
+    private var swsArena: Arena? = null
     private var dstData = MemorySegment.NULL
     private var dstStride = MemorySegment.NULL
     private var rgbaNative = MemorySegment.NULL
@@ -320,7 +325,7 @@ actual class VideoDecoder private constructor(
     private var hdrRange = Int.MIN_VALUE
     private var hdrTrc = Int.MIN_VALUE
     /** The same, for the tone-mapping path's own geometry-sized buffers. */
-    private var hdrArena = Arena.ofConfined()
+    private var hdrArena: Arena? = null
     private var hdrNative = MemorySegment.NULL
     private var hdrDstData = MemorySegment.NULL
     private var hdrDstStride = MemorySegment.NULL
@@ -761,20 +766,20 @@ actual class VideoDecoder private constructor(
         if (swsCtx == MemorySegment.NULL) {
             throw LibavException("sws_getContext refused ${width}x$height format=$format")
         }
-        swsArena.close()
-        swsArena = Arena.ofConfined()
+        swsArena?.close()
+        val sized = Arena.ofConfined().also { swsArena = it }
         val bytes = width.toLong() * height * 4
         // swscale's packed-output writer emits whole SIMD blocks, rounding the
         // row width up to the block, so it spills past the last row for a width
         // that is not block-aligned (e.g. 1080). Pad the native destination so
         // the spill lands in slack, not the next heap allocation -- an unpadded
         // buffer corrupts the heap, surfacing as an abort far from here.
-        rgbaNative = swsArena.allocate(bytes + SWS_WRITE_PADDING)
+        rgbaNative = sized.allocate(bytes + SWS_WRITE_PADDING)
         rgbaHeap = ByteArray(bytes.toInt())
         // sws_scale takes plane arrays; RGBA is single-plane, slots 1..7 NULL/0.
-        dstData = swsArena.allocate(ADDRESS, 8)
+        dstData = sized.allocate(ADDRESS, 8)
         dstData.setAtIndex(ADDRESS, 0, rgbaNative)
-        dstStride = swsArena.allocate(JAVA_INT, 8)
+        dstStride = sized.allocate(JAVA_INT, 8)
         dstStride.setAtIndex(JAVA_INT, 0, width * 4)
         // Cached LAST, once everything it describes exists. Published first,
         // an OutOfMemoryError on the heap buffer above -- 33 MB at 4K, 132 at
@@ -859,14 +864,14 @@ actual class VideoDecoder private constructor(
         }
         hdrCtx = ctx
         val pixels = width.toLong() * height
-        hdrArena.close()
-        hdrArena = Arena.ofConfined()
-        hdrNative = hdrArena.allocate(pixels * 8 + SWS_WRITE_PADDING) // RGBA64 (4ch x 2B) + swscale block spill
+        hdrArena?.close()
+        val sized = Arena.ofConfined().also { hdrArena = it }
+        hdrNative = sized.allocate(pixels * 8 + SWS_WRITE_PADDING) // RGBA64 (4ch x 2B) + swscale block spill
         hdrShorts = ShortArray((pixels * 4).toInt())
         hdrOutHeap = ByteArray((pixels * 4).toInt())
-        hdrDstData = hdrArena.allocate(ADDRESS, 8)
+        hdrDstData = sized.allocate(ADDRESS, 8)
         hdrDstData.setAtIndex(ADDRESS, 0, hdrNative)
-        hdrDstStride = hdrArena.allocate(JAVA_INT, 8)
+        hdrDstStride = sized.allocate(JAVA_INT, 8)
         hdrDstStride.setAtIndex(JAVA_INT, 0, width * 8)
         toneMapper = ToneMapper(
             if (trc == LibavAbi.AVCOL_TRC_ARIB_STD_B67) ToneMapper.HdrTransfer.HLG else ToneMapper.HdrTransfer.PQ,
@@ -936,8 +941,8 @@ actual class VideoDecoder private constructor(
     actual override fun close() {
         if (!closed.compareAndSet(false, true)) return
         dropPacketsInFlight()
-        swsArena.close()
-        hdrArena.close()
+        swsArena?.close()
+        hdrArena?.close()
         if (swsCtx != MemorySegment.NULL) Libav.swsFreeContext(swsCtx)
         if (hdrCtx != MemorySegment.NULL) Libav.swsFreeContext(hdrCtx)
         // The free functions take T** and null the pointer; one scratch slot.
@@ -1229,8 +1234,19 @@ actual class VideoDecoder private constructor(
         }
 
         /** Opens [path] and prepares a decoder for its best video stream. */
-        actual fun open(path: Path, hardware: HwAccel): VideoDecoder {
-            val arena = Arena.ofConfined()
+        actual fun open(path: Path, hardware: HwAccel): VideoDecoder = open(path, hardware, Arena.ofConfined())
+
+        /**
+         * [open] for a session that may be opened on one thread and decoded on
+         * another, handed over once: never used by two at a time. What a player
+         * needs to have the next file ready before the current one ends.
+         */
+        internal fun openMovable(path: Path, hardware: HwAccel): VideoDecoder = open(path, hardware, Arena.ofShared())
+
+        /** [openMovable] over a custom byte source. */
+        internal fun openMovable(source: MediaSource, hardware: HwAccel): VideoDecoder = open(source, hardware, Arena.ofShared())
+
+        private fun open(path: Path, hardware: HwAccel, arena: Arena): VideoDecoder {
             val opened = openInput(arena, path)
             return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, path.toString(), path.toString())
         }
@@ -1241,8 +1257,9 @@ actual class VideoDecoder private constructor(
          * the demuxer pulls bytes through [source]'s callbacks, so
          * --disable-network is untouched.
          */
-        actual fun open(source: MediaSource, hardware: HwAccel): VideoDecoder {
-            val arena = Arena.ofConfined()
+        actual fun open(source: MediaSource, hardware: HwAccel): VideoDecoder = open(source, hardware, Arena.ofConfined())
+
+        private fun open(source: MediaSource, hardware: HwAccel, arena: Arena): VideoDecoder {
             val opened = openInput(arena, source)
             return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, "the stream")
         }
@@ -1272,14 +1289,15 @@ actual class VideoDecoder private constructor(
          * A decoder for the picture of a forward-only stream, taking its
          * packets from a lane of [demux] rather than from a demuxer of its own.
          * Same refusals as an open: no picture, a picture this build cannot
-         * decode, or a hardware policy the machine cannot meet.
+         * decode, or a hardware policy the machine cannot meet. Movable, as
+         * [openMovable]'s are.
          */
         internal fun openLane(demux: SharedDemux, hardware: HwAccel): VideoDecoder {
             val index = demux.bestVideo
             val info = demux.streams.getOrNull(index)
                 ?: throw NoVideoStreamException("the stream carries no video this build can decode")
             if (info.attachedPicture) throw NoVideoStreamException("the only video stream of the stream is an attached picture")
-            val arena = Arena.ofConfined()
+            val arena = Arena.ofShared()
             val lane = try {
                 demux.lane(index)
             } catch (t: Throwable) {

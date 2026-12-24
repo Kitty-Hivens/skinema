@@ -112,7 +112,8 @@ The new track is opened while the old one still sounds. One in the shape
 the device is already playing (the same rate, channels and sample format)
 goes on through the open line, and any other reopens the device, which is
 silent for as long as the device takes. `setSource` treats the next file
-the same way.
+the same way, and `setNextSource` leaves out even that: see
+[The next file, ahead of time](video-player.md#the-next-file-ahead-of-time).
 
 ## Playback rate
 
@@ -227,7 +228,10 @@ side.
 One `open` can carry several files. When the next track or file has the
 shape the line is already in, the player stops, flushes and starts the
 same line instead of opening it again, and `framePosition` keeps counting
-from the `open` it had.
+from the `open` it had. A file handed over with `setNextSource` comes with
+no call at all: its samples follow in the next `write`. There `framePosition`
+is also what says which file is being heard, so one that counts frames
+accepted rather than played names the next song a buffer early.
 
 The calls do not all arrive on one thread. `open`/`write`/`stop`/
 `start`/`flush` come from the audio thread in order; `close` can also

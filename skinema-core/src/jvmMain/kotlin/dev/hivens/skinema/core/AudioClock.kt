@@ -319,6 +319,25 @@ class AudioClock(
     }
 
     /**
+     * The line went on from one file into the next without stopping, and the
+     * next one starts at the device's frame [atFrame]: media time from there
+     * on is that file's, [mediaNanos] at that frame. Where the device stands
+     * now is not asked, so a caller that noticed late moves nothing.
+     */
+    fun handOver(atFrame: Long, mediaNanos: Long) {
+        synchronized(lock) {
+            anchorGeneration++
+            // What the old file's own time read at that frame, which a clock
+            // paused past it has to shed as well.
+            val left = baseMediaNanos + framesToNanos(((atFrame - baseFrames) * tempo).toLong())
+            baseMediaNanos = mediaNanos
+            baseFrames = atFrame
+            floorNanos = Long.MIN_VALUE
+            pausedAt = (pausedAt - left + mediaNanos).coerceAtLeast(mediaNanos)
+        }
+    }
+
+    /**
      * Playback-rate change: re-anchors at the current position so the new
      * scale applies only forward -- swapping the factor against the old
      * anchor would rescale everything since it. Time does not move here

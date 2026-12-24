@@ -120,6 +120,14 @@ internal class PcmSinkAudioSink(
     // the order stands.
     private var channelMapping: IntArray? = null
 
+    // Frames the encoder added around the sound, which the file says are not
+    // part of it. The platform sink leaves them out and expects any other to:
+    // left in they are a gap between two files that have none. The last ones
+    // are held back until it is known whether anything follows them.
+    private var trimStartFrames = 0
+    private var trimEndFrames = 0
+    private var heldEnd = ByteArray(0)
+
     // A format that arrived while sound of the previous one was still queued:
     // applied once that has played, so no chunk reaches a line of the wrong
     // shape, as the platform sink drains to its old configuration first.
@@ -195,6 +203,15 @@ internal class PcmSinkAudioSink(
 
     override fun configure(config: AudioSink.AudioSinkConfig) {
         val mapping = config.outputChannelMapping?.takeIf { !it.isEmpty }?.toArray()
+        // Media3 names a format for every file of a playlist, so this is where
+        // one file ends and the next begins.
+        heldEnd = ByteArray(0)
+        trimStartFrames = config.format.encoderDelay.coerceAtLeast(0)
+        trimEndFrames = config.format.encoderPadding.coerceAtLeast(0)
+        // The next file of a queue in the shape of the one before it: the line
+        // and the stretcher go on as they are, or the seam would wait for the
+        // sound already queued to play out.
+        if (output != null && pendingFormat == null && sameInput(config.format, mapping)) return
         if (output != null && queuedBytes > drained()) {
             // The old shape's tail still plays first, Sonic's included.
             drainSonicTail()
@@ -212,9 +229,13 @@ internal class PcmSinkAudioSink(
         sonic = null
     }
 
-    private fun configureFor(format: Format, mapping: IntArray?) {
-        pendingFormat = null
-        pendingMapping = null
+    private fun sameInput(format: Format, mapping: IntArray?): Boolean {
+        val (source, shape) = normalisedShape(format, mapping)
+        return source == input && shape == inputShape && format.channelCount == inputChannels && mapping.contentEquals(channelMapping)
+    }
+
+    /** The little-endian shape [format] is turned into, and what turning it takes. */
+    private fun normalisedShape(format: Format, mapping: IntArray?): Pair<PcmFormat, InputShape> {
         val (shape, encoding, bits) = when (format.pcmEncoding) {
             C.ENCODING_PCM_8BIT -> Triple(InputShape.PLAIN, PcmEncoding.U8, 8)
             C.ENCODING_PCM_FLOAT -> Triple(InputShape.PLAIN, PcmEncoding.F32LE, 32)
@@ -229,8 +250,13 @@ internal class PcmSinkAudioSink(
             else -> Triple(InputShape.PLAIN, PcmEncoding.S16LE, 16)
         }
         val channels = mapping?.size ?: format.channelCount
-        val source = PcmFormat(format.sampleRate, channels, layoutFor(channels), encoding, bits)
-        if (source == input && shape == inputShape && output != null && mapping.contentEquals(channelMapping)) return
+        return PcmFormat(format.sampleRate, channels, layoutFor(channels), encoding, bits) to shape
+    }
+
+    private fun configureFor(format: Format, mapping: IntArray?) {
+        pendingFormat = null
+        pendingMapping = null
+        val (source, shape) = normalisedShape(format, mapping)
         input = source
         inputShape = shape
         inputChannels = format.channelCount
@@ -310,11 +336,22 @@ internal class PcmSinkAudioSink(
         }
         val raw = ByteArray(buffer.remaining())
         buffer.get(raw)
-        val normalised = remap(normalise(raw), source)
+        val normalised = trimmed(remap(normalise(raw), source), source.bytesPerFrame)
         val inFrames = normalised.size / source.bytesPerFrame
         queuedMediaFrames += inFrames
         enqueue(stretch(normalised, source, out))
         return true
+    }
+
+    /** [bytes] without the encoder's own frames, less what may turn out to be the last of them. */
+    private fun trimmed(bytes: ByteArray, frameBytes: Int): ByteArray {
+        if (trimStartFrames == 0 && trimEndFrames == 0) return bytes
+        val dropped = minOf(trimStartFrames, bytes.size / frameBytes)
+        trimStartFrames -= dropped
+        val sound = heldEnd + bytes.copyOfRange(dropped * frameBytes, bytes.size)
+        val keep = minOf(trimEndFrames * frameBytes, sound.size)
+        heldEnd = sound.copyOfRange(sound.size - keep, sound.size)
+        return sound.copyOf(sound.size - keep)
     }
 
     private fun framesToUs(frames: Long, rate: Int): Long = frames * 1_000_000L / rate
@@ -487,6 +524,9 @@ internal class PcmSinkAudioSink(
             drainedBytes = 0L
         }
         chunks.clear()
+        // A seek lands inside the sound, past what the encoder put before it.
+        trimStartFrames = 0
+        heldEnd = ByteArray(0)
         controls.put(Control.Flush(generation))
         sonic?.flush(AudioProcessor.StreamMetadata.DEFAULT)
         resetBookkeeping()

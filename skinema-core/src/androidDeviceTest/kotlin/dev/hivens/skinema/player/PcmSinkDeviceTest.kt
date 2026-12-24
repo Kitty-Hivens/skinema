@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import dev.hivens.skinema.android.PcmSinkAudioSink
@@ -285,6 +286,76 @@ class PcmSinkDeviceTest {
             feed(adapter, 0.3, 0L)
             awaitTrue(what = "the device playing") { sink.framePosition() >= 4_800 }
             assertEquals(0, sink.outOfOrder, "starts or stops with no line open")
+        } finally {
+            adapter.release()
+        }
+    }
+
+    @Test
+    fun theNextFileGoesOnThroughTheSameLineWithNothingInBetween() {
+        val sink = PacedSink()
+        val p = VideoPlayer(MediaInput.File(DeviceFixtures.path("sine-aac.m4a")), loop = false, audio = true, sink = sink).also { players += it }
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        val next = MediaInput.File(DeviceFixtures.path("chapters.m4a"))
+        p.setNextSource(next)
+        awaitTrue(what = "the next file named") { p.nextSource == next || p.sourceFailure != null }
+        val states = mutableListOf<VideoPlayer.State>()
+        awaitTrue(10_000, "the next file") {
+            p.state.let { if (states.lastOrNull() != it) states += it }
+            p.source == next
+        }
+        assertEquals(null, p.sourceFailure)
+        assertEquals(null, p.nextSource)
+        assertEquals(listOf<VideoPlayer.State>(VideoPlayer.State.Playing), states, "the player never stopped")
+        assertEquals(1, synchronized(sink.offered) { sink.offered.count { it == sink.offered.first() } }, "the line was opened once for the shape both have")
+        val at = p.positionNanos()
+        assertTrue(at < 700_000_000L, "the next file from its start, at $at")
+        awaitTrue(10_000, "Ended") { p.state == VideoPlayer.State.Ended }
+        // An aac encoder adds two thousand frames or so to each file, and the
+        // files say which. A second of sound each is what is left.
+        val frames = sink.bytes / (sink.format ?: fail("the sink was opened")).bytesPerFrame
+        assertTrue(frames in 95_000..97_100, "two seconds of sound, got $frames frames")
+    }
+
+    @Test
+    fun whatTheEncoderAddedIsLeftOutAtBothEndsOfEachFile() {
+        val sink = PacedSink()
+        val adapter = PcmSinkAudioSink(sink, ChannelPreference.Source) {}
+        try {
+            val padded = stereo48k.buildUpon().setEncoderDelay(1_000).setEncoderPadding(500).build()
+            adapter.configure(AudioSink.AudioSinkConfig.Builder(padded).build())
+            adapter.play()
+            feed(adapter, 0.25, 0L)
+            feed(adapter, 0.25, 250_000L)
+            adapter.configure(AudioSink.AudioSinkConfig.Builder(padded).build())
+            adapter.handleDiscontinuity()
+            feed(adapter, 0.5, 500_000L)
+            adapter.playToEndOfStream()
+            awaitTrue(what = "all of it played") { adapter.isEnded }
+            assertEquals(2L * (24_000 - 1_500), sink.bytes / 4, "both files without their padding")
+        } finally {
+            adapter.release()
+        }
+    }
+
+    @Test
+    fun aSameShapeInTheMiddleKeepsTheStretcher() {
+        val sink = PacedSink()
+        val adapter = PcmSinkAudioSink(sink, ChannelPreference.Source) {}
+        try {
+            adapter.configure(AudioSink.AudioSinkConfig.Builder(stereo48k).build())
+            adapter.setPlaybackParameters(PlaybackParameters(2f))
+            adapter.play()
+            feed(adapter, 1.0, 0L)
+            // What Media3 does between two files of a playlist.
+            adapter.configure(AudioSink.AudioSinkConfig.Builder(stereo48k).build())
+            adapter.handleDiscontinuity()
+            feed(adapter, 1.0, 1_000_000L)
+            adapter.playToEndOfStream()
+            awaitTrue(what = "all of it played") { adapter.isEnded }
+            val frames = sink.bytes / 4
+            assertTrue(frames in 45_000..51_000, "two seconds at double speed are one, got $frames frames")
+            assertEquals(1, synchronized(sink.offered) { sink.offered.size }, "on one line")
         } finally {
             adapter.release()
         }

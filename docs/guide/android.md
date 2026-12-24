@@ -91,6 +91,16 @@ orientation as it renders. The frames arrive already turned.
 | `sink`            | Supported, through an adapter that drives your `PcmSink` from a thread of its own                                                                                                              |
 | everything else   | As on the desktop                                                                                                                                                                              |
 
+## The next file
+
+`setNextSource` puts the file in Media3's playlist, which carries the sound over
+the seam and the picture with it. It is checked first the way a `setSource` is:
+the container is parsed and a decoder has to take its track, and no picture is
+decoded. Two kinds of file are not in the playlist and start when the one before
+them ends. An image is one, since ExoPlayer plays none. A stream that reads
+forward only is the other: Media3 reads the next item ahead and may drop what it
+read and start over, which such a stream can be read for only once.
+
 ## Images
 
 A still (JPEG, PNG, WebP, GIF, BMP, HEIF, and AVIF from Android 12) or an

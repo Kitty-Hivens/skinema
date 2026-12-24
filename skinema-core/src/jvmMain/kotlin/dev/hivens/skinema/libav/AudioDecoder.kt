@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * S16LE stereo at the source sample rate, pull-style via [nextChunk].
  * Mirrors [VideoDecoder]'s shape and confinement contract: the opening
  * thread owns the session, and a file without an audio stream is a normal
- * condition ([openOrNull] returns null), not an error.
+ * condition ([openOrNull] returns null), not an error. A player's own come
+ * from [openMovable], for the reason [VideoDecoder] gives.
  */
 actual class AudioDecoder private constructor(
     private val arena: Arena,
@@ -391,8 +392,15 @@ actual class AudioDecoder private constructor(
          * no audio at all; an index that exists but is not an audio
          * stream is a caller error and throws.
          */
-        actual fun openOrNull(path: Path, streamIndex: Int?): AudioDecoder? {
-            val arena = Arena.ofConfined()
+        actual fun openOrNull(path: Path, streamIndex: Int?): AudioDecoder? = open(path, streamIndex, Arena.ofConfined())
+
+        /** [openOrNull] for a session that may be handed to another thread, as [VideoDecoder.openMovable]. */
+        internal fun openMovable(path: Path, streamIndex: Int?): AudioDecoder? = open(path, streamIndex, Arena.ofShared())
+
+        /** [openMovable] over a custom byte source. */
+        internal fun openMovable(source: MediaSource, streamIndex: Int?): AudioDecoder? = open(source, streamIndex, Arena.ofShared())
+
+        private fun open(path: Path, streamIndex: Int?, arena: Arena): AudioDecoder? {
             val opened = openInput(arena, path)
             return openAudio(arena, opened.fmtCtx, opened.avioSource, streamIndex, path.toString())
         }
@@ -403,8 +411,9 @@ actual class AudioDecoder private constructor(
          * feed). Same null-on-no-audio contract; skinema does no I/O of its
          * own, the demuxer pulls bytes through [source].
          */
-        actual fun openOrNull(source: MediaSource, streamIndex: Int?): AudioDecoder? {
-            val arena = Arena.ofConfined()
+        actual fun openOrNull(source: MediaSource, streamIndex: Int?): AudioDecoder? = open(source, streamIndex, Arena.ofConfined())
+
+        private fun open(source: MediaSource, streamIndex: Int?, arena: Arena): AudioDecoder? {
             val opened = openInput(arena, source)
             return openAudio(arena, opened.fmtCtx, opened.avioSource, streamIndex, "the stream")
         }
@@ -412,7 +421,7 @@ actual class AudioDecoder private constructor(
         /**
          * The sound of a forward-only stream, from a lane of [demux]: the
          * requested [streamIndex] or the best pick. Null when the stream has no
-         * sound, as [openOrNull] answers.
+         * sound, as [openOrNull] answers. Movable, as [openMovable]'s are.
          */
         internal fun openLane(demux: SharedDemux, streamIndex: Int?): AudioDecoder? {
             val index = streamIndex ?: demux.bestAudio.takeIf { it >= 0 } ?: return null
@@ -420,7 +429,7 @@ actual class AudioDecoder private constructor(
                 throw LibavException("stream $index is not an audio track of the stream")
             }
             val info = demux.streams[index]
-            val arena = Arena.ofConfined()
+            val arena = Arena.ofShared()
             val lane = try {
                 demux.lane(index)
             } catch (t: Throwable) {
