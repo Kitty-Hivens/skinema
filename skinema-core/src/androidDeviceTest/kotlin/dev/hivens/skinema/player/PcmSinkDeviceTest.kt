@@ -60,12 +60,16 @@ class PcmSinkDeviceTest {
             minOf(written, playedBefore + live)
         }
 
+        // Frames written and not yet played when the sink was opened again.
+        @Volatile var droppedByOpen = 0L
+
         // A start or stop with no line open: a call out of the contract's order.
         @Volatile var outOfOrder = 0
 
         override fun open(format: PcmFormat) {
             synchronized(offered) { offered += format }
             if (!accepts(format)) throw IllegalArgumentException("refused $format")
+            droppedByOpen += synchronized(lock) { written } - played()
             synchronized(lock) {
                 this.format = format
                 written = 0; playedBefore = 0; running = true; startedAt = System.nanoTime()
@@ -333,6 +337,25 @@ class PcmSinkDeviceTest {
             adapter.playToEndOfStream()
             awaitTrue(what = "all of it played") { adapter.isEnded }
             assertEquals(2L * (24_000 - 1_500), sink.bytes / 4, "both files without their padding")
+        } finally {
+            adapter.release()
+        }
+    }
+
+    @Test
+    fun aFileOfAnotherShapeWaitsForTheLastSampleOfTheOneBefore() {
+        val sink = PacedSink()
+        val adapter = PcmSinkAudioSink(sink, ChannelPreference.Source) {}
+        try {
+            adapter.configure(AudioSink.AudioSinkConfig.Builder(stereo48k).build())
+            adapter.play()
+            feed(adapter, 0.4, 0L)
+            val other = stereo48k.buildUpon().setSampleRate(44_100).build()
+            adapter.configure(AudioSink.AudioSinkConfig.Builder(other).build())
+            adapter.handleDiscontinuity()
+            feed(adapter, 0.2, 400_000L)
+            awaitTrue(what = "the second line") { sink.format?.sampleRate == 44_100 }
+            assertEquals(0L, sink.droppedByOpen, "frames of the first file the second open cut off")
         } finally {
             adapter.release()
         }

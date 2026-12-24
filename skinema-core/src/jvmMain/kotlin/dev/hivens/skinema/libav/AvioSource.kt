@@ -17,7 +17,7 @@ import java.lang.invoke.MethodHandles
  * synchronously by the demuxer. The avio bounce buffer is av_malloc'd
  * (FFmpeg may realloc it) and freed at [free] together with the context.
  *
- * The stubs live in the decoder's confined [Arena], so they outlive exactly
+ * The stubs live in the decoder's [Arena], so they outlive exactly
  * the decode session. skinema does no I/O of its own here -- every byte
  * comes from the consumer's [MediaSource].
  */

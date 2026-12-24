@@ -98,8 +98,11 @@ the seam and the picture with it. It is checked first the way a `setSource` is:
 the container is parsed and a decoder has to take its track, and no picture is
 decoded. Two kinds of file are not in the playlist and start when the one before
 them ends. An image is one, since ExoPlayer plays none. A stream that reads
-forward only is the other: Media3 reads the next item ahead and may drop what it
-read and start over, which such a stream can be read for only once.
+forward only is the other, on either side of the seam: Media3 reads the next item
+ahead, and drops what it read or reloads the one playing when the playlist
+changes, and such a stream can be read only once. A next file that passes the
+check and then does not decode fails the player, where the desktop, which decodes
+the start of the file as it is handed over, refuses it.
 
 ## Images
 
@@ -212,7 +215,8 @@ refused by name.
 Each player has a thread of its own for its commands, ExoPlayer's internal
 playback thread, one for the GPU frame path, and one for background work
 such as finding the frame before the one shown. A switch opens a short-lived
-thread for the check above, and a `sink` adds a writer thread and a watchdog
+thread for the check above, a next file is checked on a thread kept for that,
+and a `sink` adds a writer thread and a watchdog
 that closes the sink under a write that has not returned for three seconds,
 which fails the player by name. Every call is safe from any thread, as on the
 desktop.

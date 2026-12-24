@@ -639,8 +639,7 @@ class SourceSwitchAudioTest {
 
     /**
      * The next song in a queue, both ways it is reached: over one still
-     * playing, and after one that has ended. The device takes a moment to open,
-     * as a real one does, and none of that moment may be heard.
+     * playing, and after one that has ended.
      */
     @Test
     fun `the next song starts without the line being reopened`() {

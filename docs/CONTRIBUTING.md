@@ -110,7 +110,7 @@ and a thin wrapper, near its siblings. If you read a new struct field:
 add the offset to `LibavAbi.kt` (or `AssAbi`) from the
 oracle's output: run `tools/layout-oracle.c` against the pinned
 major's headers, and do not guess an offset. Respect the memory discipline:
-one confined arena per session, FFmpeg allocations freed through their
+one arena per session, FFmpeg allocations freed through their
 `av_*_free`, the arena only for out-params, strings and dicts. The
 known traps in [internal/ffm-bindings.md](internal/ffm-bindings.md) are
 non-negotiable.

@@ -24,6 +24,30 @@ over, so one that will not play is refused then, through `sourceFailure`.
 the picture over. A stream that reads forward only starts there when the file
 before it ends.
 
+**`setSource` opens the file beside the one playing.** The player used to stop
+listening while it did, so a stream that had stalled held it until a close. Now
+the old file plays on and every call is answered meanwhile. A player at its end
+reads `Opening` until the new file starts, and `Ended` again if it is refused: a
+queue that counts on `Ended` standing still until then has to look at `source`,
+as the guide's does. A stream asked for just before a close is closed.
+
+**A source that breaks fails a sound-only player with the cause**, once what was
+read of it has been heard, as the guide always said. It used to end. A damaged
+packet costs itself and not the rest of the sound.
+
+**`seekBy` counts from the position.** On a player with no picture it counted
+from the last seek, and with one it was wrong behind a hidden window and where
+the sound outlasts the picture. A seek on a sound-only player with no audio
+device now moves its position too.
+
+**A WAV or an AIFF keeps its sound when the rate changes.** So does a rate set
+while a file with no sound plays, for the file after it. A forward-only WAV
+stream is heard from its first sample, and a refused track switch no longer costs
+a moment of the track that plays on.
+
+**A paused player seeked past its end ends**, every time, and starts again on the
+next seek. It could stay paused past its end, or start with everything standing.
+
 **A `sink` of your own on Android no longer gets encoder padding.** The silence
 an mp3 or aac encoder adds at either end of a file was handed to the sink as
 sound. It is left out, as the platform's own output leaves it out.

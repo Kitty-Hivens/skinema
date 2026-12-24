@@ -119,7 +119,7 @@ val state: VideoPlayer.State   // @Volatile, read anywhere
 
 | State     | Meaning                                                                                                                           |
 |-----------|-----------------------------------------------------------------------------------------------------------------------------------|
-| `Opening` | Initial, and again while a `setSource` opens the next file.                                                                       |
+| `Opening` | Initial, on the way from one file to another, and at the end of a file while the one to follow still opens.                         |
 | `Playing` | Frames are advancing.                                                                                                             |
 | `Paused`  | Frozen; the last frame stays on screen. Also how a player reads while it has paused itself for a picture nobody takes, see below. |
 | `Seeking` | A landing is in flight (a loading affordance can show).                                                                           |
@@ -410,9 +410,16 @@ on screen, the way a paused start shows its poster. A player that had
 var index = 0
 fun play(at: Int) { index = at; player.setSource(MediaInput.File(queue[at])) }
 
-// ... and "next", from wherever you watch for the end:
-if (player.state is VideoPlayer.State.Ended) play((index + 1) % queue.size)
+// ... and "next", from wherever you watch for the end. The end is the end of
+// the file that is playing, and asking which one that is answers it once.
+val over = player.state is VideoPlayer.State.Ended
+if (over && player.source == MediaInput.File(queue[index])) play((index + 1) % queue.size)
 ```
+
+The file is opened beside the one playing, which plays on meanwhile, and the
+player goes on doing what it is told: a pause lands, and another `setSource`
+replaces the first. A refused item leaves `source` on the file before it and
+the cause in `sourceFailure`, which is where to skip it.
 
 ## The next file, ahead of time
 
@@ -427,7 +434,9 @@ once, on a thread of its own, so nothing is left to open when its turn comes.
 With sound alone, the next file's first sample goes to the device right behind
 this one's last, where both have the same rate, channels and sample format. An
 album mixed to run together plays as it was mixed: there is no pause, and the
-padding an mp3 or aac encoder adds at either end is left out. A file in another
+padding an encoder adds at either end is left out where the file says how much
+there is, as mp3 and m4a files do. A raw `.aac` says nothing, and keeps its own.
+A file in another
 shape needs the device opened again, which takes a few milliseconds. With a
 picture, the next file's first frame follows the last frame of this one once
 that has had its time on screen.
@@ -438,25 +447,43 @@ moves and `nextSource` goes back to null, which is when to hand over the one
 after:
 
 ```kotlin
-// A queue with no pauses. Called whenever changeCount moves.
+// A queue with no pauses. The player was built on queue[0], and onChange is
+// called whenever changeCount moves.
+var asked = 0                       // the last item handed over
+var failureBefore: Throwable? = null
+
+fun handOver(at: Int) {
+    if (at >= queue.size) return
+    asked = at
+    failureBefore = player.sourceFailure
+    player.setNextSource(MediaInput.File(queue[at]))
+}
+
 fun onChange() {
-    val playing = queue.indexOfFirst { MediaInput.File(it) == player.source }
-    if (player.nextSource == null && playing + 1 < queue.size) {
-        player.setNextSource(MediaInput.File(queue[playing + 1]))
+    val failure = player.sourceFailure
+    if (player.source == MediaInput.File(queue[asked])) {
+        handOver(asked + 1)         // it plays, so the one after it is next
+    } else if (failure != null && failure !== failureBefore) {
+        handOver(asked + 1)         // it never will, so it is skipped
     }
 }
 ```
+
+A queue that can hold the same file twice in a row has to tell the two apart by
+something other than `source`: `nextSource` going back to null is the moment the
+second one starts.
 
 What it does with everything else:
 
 - A file that will not play in a player of this shape is refused when you hand
   it over, not when its turn comes. The cause is in `sourceFailure`,
-  `nextSource` is null again, and the file playing is untouched. The queue
-  above would ask again at once, so skip a file that was refused.
+  `nextSource` is null again, and the file playing is untouched. The failure
+  stays until a file asked for after it turns out fine.
 - `loop` outranks it. A looping file goes on turning and the next one waits.
   Turn `loop` off and it follows at the end of the lap.
 - A `setSource` that takes drops the file handed over before it, and one that
-  is refused leaves it.
+  is refused leaves it. A `setSource` of the very file handed over switches to
+  it at once, since it is open already.
 - A player that has already `Ended` plays it at once, so handing it over too
   late costs a pause and not the file. A file still opening when its turn comes
   is waited for, and `state` reads `Opening` meanwhile. The player still does

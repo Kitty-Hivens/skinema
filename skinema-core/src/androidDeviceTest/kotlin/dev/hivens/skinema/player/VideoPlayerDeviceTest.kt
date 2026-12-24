@@ -4,10 +4,12 @@ import dev.hivens.skinema.core.MediaClock
 import dev.hivens.skinema.libav.DeviceFixtures
 import dev.hivens.skinema.libav.HwAccel
 import dev.hivens.skinema.libav.MediaInput
+import dev.hivens.skinema.libav.MediaSource
 import dev.hivens.skinema.libav.hasHardwareDecoder
 import dev.hivens.skinema.libav.onEmulator
 import org.junit.Assume.assumeFalse
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -350,6 +352,68 @@ class VideoPlayerDeviceTest {
         awaitTrue(what = "the file asked for after it") { p.nextSource == file("red-with-sound.mp4") }
         p.loop = false
         awaitTrue(12_000, "the next file") { p.source == file("red-with-sound.mp4") }
+    }
+
+    /** A fixture as a stream that answers no read until [gate] opens. */
+    private class Gated(name: String) : MediaSource {
+        val gate = CountDownLatch(1)
+        private val inner = DeviceFixtures.memorySource(name)
+        override fun read(dst: ByteArray, offset: Int, length: Int): Int {
+            gate.await()
+            return inner.read(dst, offset, length)
+        }
+
+        override fun seek(position: Long): Long = inner.seek(position)
+        override fun size(): Long = inner.size()
+        override fun close() = gate.countDown()
+    }
+
+    @Test
+    fun aPlayerWaitingForItsNextFileCanBeTalkedOutOfIt() {
+        val p = player("sine-aac.m4a", audio = true)
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        p.setNextSource(MediaInput.Stream(Gated("sine-aac.m4a")))
+        awaitTrue(8_000, "the wait at the end") { p.nextSource != null && p.state == VideoPlayer.State.Opening }
+        p.setNextSource(null)
+        awaitTrue(what = "Ended") { p.state == VideoPlayer.State.Ended }
+        assertNull(p.nextSource)
+    }
+
+    @Test
+    fun aPausePressedWhileWaitingHoldsTheNextFile() {
+        val p = player("sine-aac.m4a", audio = true)
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        val slow = Gated("long-with-sound.mp4")
+        val next = MediaInput.Stream(slow)
+        p.setNextSource(next)
+        awaitTrue(8_000, "the wait at the end") { p.state == VideoPlayer.State.Opening }
+        p.pause()
+        slow.gate.countDown()
+        awaitTrue(12_000, "the next file, paused") { p.source == next && p.state == VideoPlayer.State.Paused }
+        val stood = p.positionNanos()
+        Thread.sleep(400)
+        assertTrue(abs(p.positionNanos() - stood) < 50_000_000, "time stands")
+        p.resume()
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+    }
+
+    @Test
+    fun handOversMadeOneAfterAnotherEndOnTheLast() {
+        val p = player("long-with-sound.mp4", loop = true, unwatched = WhenUnwatched.KeepTime)
+        awaitFrame(p)
+        repeat(3) {
+            p.setSource(file("red-with-sound.mp4"))
+            p.setNextSource(file("green-vp9.webm"))
+            p.setNextSource(null)
+            p.setNextSource(file("red-h264.mp4"))
+            awaitTrue(what = "the switch") { p.source == file("red-with-sound.mp4") }
+            awaitTrue(what = "the last hand-over") { p.nextSource == file("red-h264.mp4") }
+            Thread.sleep(300)
+            assertEquals(file("red-h264.mp4"), p.nextSource, "and none before it comes back")
+            p.setSource(file("long-with-sound.mp4"))
+            awaitTrue(what = "back") { p.source == file("long-with-sound.mp4") }
+            assertNull(p.nextSource, "a switch that took drops it")
+        }
     }
 
     @Test

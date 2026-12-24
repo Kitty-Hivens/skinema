@@ -144,7 +144,8 @@ was being negotiated away on every open while the device sat there ready.
 
 ## Memory discipline
 
-One confined `Arena` per decode session, owned by the decode thread,
+One `Arena` per decode session, confined to the thread that opened it, or shared
+where the player opens a file on one thread and decodes it on another,
 used only for out-parameters, strings and dicts. Everything FFmpeg
 allocates is released through its matching `av_*_free` function, never
 through the Arena. The Arena frees only what skinema allocated.

@@ -94,11 +94,12 @@ class SoundJoinTest {
     private fun joinsWithoutPadding(extension: String, codec: String) {
         Fixtures.assumeDecodeEnvironment()
         Fixtures.assumeEncoder(codec)
+        val two = tone("two.$extension", 660, codec = codec)
         val sink = RecordingSink()
         val pipeline = AudioPipeline(ResolvedInput.File(tone("one.$extension", 440, codec = codec)), sink)
         try {
             assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
-            pipeline.setNext(prepared(tone("two.$extension", 660, codec = codec)))
+            pipeline.setNext(prepared(two))
             assertTrue(awaitTrue { pipeline.hasEnded }, "both must play out")
             val frame = checkNotNull(pipeline.activeFormat).bytesPerFrame
             assertEquals(88_200, sink.bytes.size / frame, "two seconds of song and nothing else")
@@ -112,12 +113,13 @@ class SoundJoinTest {
     @Test
     fun `the file changes when the device reaches it, not when it is written`() {
         Fixtures.assumeDecodeEnvironment()
+        val two = tone("two.flac", 660, seconds = "3")
         val sink = FakePcmSink().apply { positionFrames.set(0) }
         val advanced = CopyOnWriteArrayList<PreparedSound>()
         val pipeline = AudioPipeline(ResolvedInput.File(tone("one.flac", 440)), sink, onAdvanced = { advanced += it })
         try {
             val clock = assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
-            pipeline.setNext(prepared(tone("two.flac", 660, seconds = "3")))
+            pipeline.setNext(prepared(two))
             val frame = checkNotNull(sink.format).bytesPerFrame
             assertTrue(awaitTrue { sink.totalBytes == 4 * 44_100 * frame }, "both files must be written")
             sink.positionFrames.set(44_099)
@@ -222,11 +224,12 @@ class SoundJoinTest {
     @Test
     fun `a press meant for the file that has just ended is not performed on the next`() {
         Fixtures.assumeDecodeEnvironment()
+        val two = tone("two.flac", 660, seconds = "5")
         val sink = FakePcmSink().apply { positionFrames.set(0) }
         val pipeline = AudioPipeline(ResolvedInput.File(tone("one.flac", 440)), sink)
         try {
             assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
-            pipeline.setNext(prepared(tone("two.flac", 660, seconds = "5")))
+            pipeline.setNext(prepared(two))
             val whole = 44_100 * checkNotNull(sink.format).bytesPerFrame
             assertTrue(awaitTrue { sink.totalBytes == 6 * whole }, "both must be written")
             sink.positionFrames.set(44_200)
@@ -272,6 +275,7 @@ class SoundJoinTest {
     @Test
     fun `a track switch over the join is one of the file being heard`() {
         Fixtures.assumeDecodeEnvironment()
+        val two = tone("two.flac", 660)
         val one = Fixtures.generate(
             dir.resolve("tracks.mka"),
             "-f", "lavfi", "-t", "1", "-i", "sine=frequency=440:sample_rate=44100",
@@ -282,7 +286,7 @@ class SoundJoinTest {
         val pipeline = AudioPipeline(ResolvedInput.File(one), sink)
         try {
             assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
-            pipeline.setNext(prepared(tone("two.flac", 660)))
+            pipeline.setNext(prepared(two))
             val whole = 44_100 * checkNotNull(sink.format).bytesPerFrame
             assertTrue(awaitTrue { sink.totalBytes == 2 * whole }, "both must be written")
             sink.positionFrames.set(22_050)
@@ -322,11 +326,12 @@ class SoundJoinTest {
     @Test
     fun `a file of another rate is left for a line of its own`() {
         Fixtures.assumeDecodeEnvironment()
+        val two = tone("two.flac", 440, rate = 48_000)
         val sink = RecordingSink()
         val pipeline = AudioPipeline(ResolvedInput.File(tone("one.flac", 440)), sink)
         try {
             assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
-            val next = prepared(tone("two.flac", 440, rate = 48_000))
+            val next = prepared(two)
             pipeline.setNext(next)
             assertTrue(awaitTrue { pipeline.hasEnded }, "this file must end")
             assertEquals(44_100 * checkNotNull(pipeline.activeFormat).bytesPerFrame, sink.bytes.size, "with nothing of the other on its line")
@@ -360,13 +365,14 @@ class SoundJoinTest {
     @Test
     fun `looping keeps the next file waiting, up to the last moment`() {
         Fixtures.assumeDecodeEnvironment()
+        val two = tone("two.flac", 660)
         val loop = java.util.concurrent.atomic.AtomicBoolean(true)
         val one = tone("one.flac", 440)
         val sink = FakePcmSink().apply { positionFrames.set(0) }
         val pipeline = AudioPipeline(ResolvedInput.File(one), sink, repeats = loop::get)
         try {
             assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
-            pipeline.setNext(prepared(tone("two.flac", 660)))
+            pipeline.setNext(prepared(two))
             val whole = 44_100 * checkNotNull(sink.format).bytesPerFrame
             assertTrue(awaitTrue { sink.totalBytes == whole }, "the file must be written")
             Thread.sleep(80)
@@ -391,12 +397,13 @@ class SoundJoinTest {
     @Test
     fun `at double speed both files come out half as long`() {
         Fixtures.assumeDecodeEnvironment()
+        val two = tone("two.flac", 660)
         val sink = RecordingSink()
         val pipeline = AudioPipeline(ResolvedInput.File(tone("one.flac", 440)), sink)
         try {
             assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
             pipeline.setTempo(2.0)
-            pipeline.setNext(prepared(tone("two.flac", 660)))
+            pipeline.setNext(prepared(two))
             assertTrue(awaitTrue { pipeline.hasEnded }, "both must play out")
             val frames = sink.bytes.size / checkNotNull(pipeline.activeFormat).bytesPerFrame
             assertTrue(frames in 42_000..58_000, "two seconds at twice the speed, and the line's worth played before it, got $frames")
@@ -411,6 +418,7 @@ class SoundJoinTest {
     @Test
     fun `a device lost over the join costs neither file`() {
         Fixtures.assumeDecodeEnvironment()
+        val two = tone("two.flac", 660, seconds = "5")
         val inner = FakePcmSink().apply { positionFrames.set(0) }
         val fail = java.util.concurrent.atomic.AtomicBoolean()
         val sink = object : PcmSink by inner {
@@ -424,7 +432,7 @@ class SoundJoinTest {
         val pipeline = AudioPipeline(ResolvedInput.File(tone("one.flac", 440)), sink, onAdvanced = { advanced += it }, recoveryIntervalMs = 20)
         try {
             assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
-            pipeline.setNext(prepared(tone("two.flac", 660, seconds = "5")))
+            pipeline.setNext(prepared(two))
             val whole = 44_100 * checkNotNull(inner.format).bytesPerFrame
             assertTrue(awaitTrue { inner.totalBytes > whole }, "the next file must be on the line")
             fail.set(true)

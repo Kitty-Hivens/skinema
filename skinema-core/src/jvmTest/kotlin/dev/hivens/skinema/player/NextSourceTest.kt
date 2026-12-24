@@ -109,6 +109,48 @@ class NextSourceTest {
         }
     }
 
+    /** The queue of docs/guide/video-player.md, as it is written there. */
+    @Test
+    fun `the guide's queue plays every item that plays, once and in order`() {
+        Fixtures.assumeDecodeEnvironment()
+        val broken = dir.resolve("broken.flac").also { Files.writeString(it, "not a song\n".repeat(400)) }
+        val queue = listOf(
+            tone("a.flac", "0.4"), tone("b.flac", "0.3"), broken, dir.resolve("missing.flac"),
+            tone("c.flac", "0.3", rate = 48_000), tone("d.flac", "0.3"),
+        )
+        val heard = CopyOnWriteArrayList<MediaInput>()
+        player(queue[0], RecordingSink()).use { player ->
+            var asked = 0
+            var failureBefore: Throwable? = null
+
+            fun handOver(at: Int) {
+                if (at >= queue.size) return
+                asked = at
+                failureBefore = player.sourceFailure
+                player.setNextSource(MediaInput.File(queue[at]))
+            }
+
+            fun onChange() {
+                val failure = player.sourceFailure
+                if (player.source == MediaInput.File(queue[asked])) {
+                    handOver(asked + 1)
+                } else if (failure != null && failure !== failureBefore) {
+                    handOver(asked + 1)
+                }
+            }
+
+            var count = -1L
+            val until = System.nanoTime() + 10_000_000_000L
+            while (player.state !is VideoPlayer.State.Ended && System.nanoTime() < until) {
+                onChange()
+                player.source.let { if (heard.lastOrNull() != it) heard += it }
+                count = player.awaitChange(count, 50_000_000L)
+            }
+            assertIs<VideoPlayer.State.Ended>(player.state)
+        }
+        assertEquals(listOf(0, 1, 4, 5).map { MediaInput.File(queue[it]) }, heard.toList())
+    }
+
     @Test
     fun `a file of another rate starts at the end without an opening in between`() {
         Fixtures.assumeDecodeEnvironment()
@@ -179,8 +221,9 @@ class NextSourceTest {
     fun `taken back it does not play`() {
         Fixtures.assumeDecodeEnvironment()
         val one = tone("one.flac", "1")
+        val two = tone("two.flac", "1")
         player(one, RecordingSink()).use { p ->
-            p.setNextSource(input(tone("two.flac", "1")))
+            p.setNextSource(input(two))
             assertTrue(awaitTrue { p.nextSource != null })
             p.setNextSource(null)
             assertTrue(awaitTrue { p.nextSource == null })

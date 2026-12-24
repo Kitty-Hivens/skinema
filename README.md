@@ -122,9 +122,9 @@ Compose, are restricted methods that otherwise warn on every run.
 in `META-INF/native-image/dev.hivens/skinema-core/`, which `native-image` picks
 up on its own: every foreign call shape the bindings use, the four callbacks
 FFmpeg and libass make back into the library, and the JDK entries the built-in
-audio sink needs. It also unlocks `SharedArenaSupport` for the image, which a
-forward-only stream's shared demuxer needs in order to release its native state
-at the close. Pass `--enable-native-access=ALL-UNNAMED` to `native-image` as
+audio sink needs. It also unlocks `SharedArenaSupport` for the image, which the
+player needs in order to release its native state at the close: it opens a file
+on one thread and decodes it on another. Pass `--enable-native-access=ALL-UNNAMED` to `native-image` as
 well.
 
 The natives bundle is deliberately *not* registered as an image resource: a

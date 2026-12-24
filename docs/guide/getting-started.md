@@ -135,7 +135,7 @@ launcher.
 configuration from you for the library itself: every foreign call shape, the
 callbacks FFmpeg and libass make back into it, and the JDK entries the audio
 sink needs are all declared there, along with the `SharedArenaSupport` option
-a forward-only stream's demuxer needs. Pass
+the player needs. Pass
 `--enable-native-access=ALL-UNNAMED` to `native-image` as well as to the
 launcher.
 

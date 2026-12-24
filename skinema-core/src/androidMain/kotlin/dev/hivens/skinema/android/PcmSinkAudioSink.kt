@@ -212,8 +212,9 @@ internal class PcmSinkAudioSink(
         // and the stretcher go on as they are, or the seam would wait for the
         // sound already queued to play out.
         if (output != null && pendingFormat == null && sameInput(config.format, mapping)) return
-        if (output != null && queuedBytes > drained()) {
-            // The old shape's tail still plays first, Sonic's included.
+        if (output != null && hasPendingData()) {
+            // The old shape's tail still plays first, Sonic's included, and to
+            // its last sample: opening the sink again drops what it still holds.
             drainSonicTail()
             pendingFormat = config.format
             pendingMapping = mapping
@@ -308,7 +309,7 @@ internal class PcmSinkAudioSink(
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
         failure?.let { throw AudioSink.WriteException(0, Format.Builder().build(), false) }
         pendingFormat?.let { next ->
-            if (queuedBytes > drained()) return false
+            if (hasPendingData()) return false
             configureFor(next, pendingMapping)
         }
         val source = input ?: return false

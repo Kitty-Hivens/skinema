@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The audio half of a player: its own thread owns an [AudioDecoder]
- * (confined arena) and pushes PCM into the [sink]; the sink's blocking
+ * and pushes PCM into the [sink]; the sink's blocking
  * writes are the pacing. The sink's frame position drives the
  * [AudioClock] that masters the whole player's time.
  *
@@ -187,8 +187,8 @@ internal class AudioPipeline(
 
     // The decoder is a field, not a parameter: a track switch swaps it, a
     // source switch replaces it, and a single access path keeps every seek and
-    // loop wrap on the CURRENT decoder. Owned by the audio thread (confined
-    // arena).
+    // loop wrap on the CURRENT decoder. Owned by the audio
+    // thread.
     //
     // Null is a source with nothing to play, which a queue meets as soon as one
     // of its files carries no audio stream. This side then holds its thread and

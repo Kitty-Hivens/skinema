@@ -31,7 +31,7 @@ could never present during a stall -- which is the entire point of
 read-ahead. Moving presentation to its own thread means a slow frame,
 disk hiccup or GC pause stops costing the screen while queued inventory
 lasts. The pacer touches only heap arrays, the clock and the mailbox;
-the FFM arena stays confined to the decode thread.
+the decoder stays the decode thread's.
 
 ## FrameQueue: decode -> pacer
 
@@ -198,10 +198,12 @@ the wall -- and no longer says who may move it. The rule that kept the
 two clocks from fighting is now about WHEN rather than WHO: the clock is
 re-anchored only at points where nothing is in flight on either side,
 and the decode thread is the one that picks those points because it is
-the one that knows when a lap or a landing is complete.
+the one that knows when a lap or a landing is complete. The one exception
+is a join of two files on one line, where nothing stops and there is no such
+point: see "Two files on one line".
 
-Media time is PLACED only by the decode thread, and only where it knows
-nothing is in flight:
+Outside of that, media time is PLACED only by the decode thread, and only
+where it knows nothing is in flight:
 
 - the end of playback -- stopped first, then placed on the duration;
 - a lap -- after the queue has drained and the file's own time is up,
@@ -236,7 +238,7 @@ at its own end and the picture waited for that, could not describe a
 file whose track is shorter than its picture: the timeline sawed back
 to zero while the picture still had seconds to run.
 
-AudioClock's four disciplined operations:
+AudioClock's disciplined operations:
 
 - **rebase(mediaNanos, sampleRate)** -- the one synchronized point a
   rate or track change can re-anchor *and* re-scale, atomically under
@@ -251,6 +253,12 @@ AudioClock's four disciplined operations:
   last one it returned (some backends reconcile `framePosition`
   non-monotonically around a flush/restart); the floor is cleared on a
   deliberate re-anchor.
+- **handOver(atFrame, mediaNanos)** -- the next file starts at a frame of the
+  device's own count, which may be behind it by now. Places time there, so the
+  thread that noticed late moves nothing.
+- **pauseWithDevice()** -- the pause of the side that stopped the line. The
+  player stops the clock when it is asked to, the line plays on until the audio
+  thread gets there, and what it played is counted.
 - **setDeviceRunning(running)** -- whether the line is consuming, which
   only the pipeline knows: `isPaused` covers the player's pause and none
   of the seeks, switches and rate changes that also stop the line. It
@@ -316,14 +324,18 @@ write path (bypassed at rate 1.0). Looping is drain-then-wrap: flush
 the stretcher, let the buffered tail play out, then seek to zero and
 re-anchor. Seeks crop the decoder output to the sample at the target.
 
-A source switch opens the new file and decodes its first samples before the
-line lets go of the old one. The open is the slow half and asks nothing of
-the line, so the old file is what sounds through it. What a file with nothing
+A source switch comes with its file open and decoded to its first samples:
+`setSource` opens it on a thread of its own (`NextSource`), and the decode thread
+hands it over once it is ready. The open is the slow half and asks nothing of
+the line or of either thread, so the old file is what sounds through it and the
+player goes on hearing commands. What a file with nothing
 to play then means depends on the picture: under one the sound goes silent,
 since the picture is still something to play, and with sound alone the file
 is refused with the old one still playing. The decode thread waits for that
 answer without a limit, and breaks the new stream itself when a close
-arrives, since nothing else knows of it yet. A line that refuses the new file
+arrives, since nothing else knows of it yet. An audio thread stuck in a read of the file
+being left cannot answer, and after half a second that read is broken for it
+(`breakStuckRead`). A line that refuses the new file
 after the old one has left it is handed to device-loss recovery, which opens
 it again in the old file's shape.
 
@@ -392,6 +404,13 @@ queue (`holding`), never by blocking on it: a stream can take for ever to open,
 and taking it back is one of the commands. `nextIsDue` is asked on every turn of
 both loops, which is what keeps `Ended` from standing with a file waiting,
 whichever way it got there.
+
+**A read that throws ends the file and not this side.** `reading` keeps what
+broke, the pump plays out what it had, and the thread then stands at an end like
+any other with the cause in `failure`. It used to unwind the thread and close the
+sink, which took the sound of every later file with it, and over a join the end
+of the song before. A sound-only player fails with that cause. One with a picture
+plays on in silence, and gets sound again with the next file.
 
 The end of the sound reaches a frameless player as a `SoundEnded` wake, for
 the reason `RoomFreed` exists. It is sent from the pump's idle branch rather

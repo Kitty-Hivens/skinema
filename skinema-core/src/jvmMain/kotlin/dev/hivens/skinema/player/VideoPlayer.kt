@@ -58,7 +58,8 @@ import kotlin.math.abs
  * reads [state] for lifecycle.
  *
  * Everything libav happens on the decode thread, open and close
- * included: the decoder's arena is confined to it (the pacer touches
+ * included, but for a file that is not playing yet, which is opened beside
+ * it (see [NextSource]) and handed over (the pacer touches
  * only heap arrays, the clock, and the mailbox). Open failures
  * therefore surface as [State.Failed] rather than a constructor throw --
  * the fail-closed path (ROADMAP.md section 2) a consumer answers with a
@@ -665,8 +666,8 @@ actual class VideoPlayer internal constructor(
     /**
      * How many times something a picture depends on has changed: a frame
      * published into the mailbox, a subtitle overlay published, a subtitle
-     * track selected or dropped, [state] moving, a [setSource] refused. Only
-     * ever grows.
+     * track selected or dropped, [state] moving, a [setSource] refused, a file
+     * starting, a next one handed over, taken back or refused. Only ever grows.
      *
      * The read half of [awaitChange], and the way to know that anything above
      * is worth looking at without looking at it on every frame of a display

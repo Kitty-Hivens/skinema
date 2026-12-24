@@ -207,7 +207,8 @@ class FramelessPlaybackTest {
         val sink = object : PcmSink by paced {
             override fun flush() {
                 flushes.incrementAndGet()
-                Thread.sleep(350)
+                // Longer than the loop goes without looking, or nothing looks.
+                Thread.sleep(1_300)
                 paced.flush()
             }
         }
