@@ -24,6 +24,12 @@ over, so one that will not play is refused then, through `sourceFailure`.
 the picture over. A stream that reads forward only starts there when the file
 before it ends.
 
+**The volume works on every file on the desktop.** `setVolume` and the `volume`
+parameter did nothing for sound the device took at 32 bits or in more than two
+channels: JavaSound has no gain control for such a line, and that is where mp3,
+aac, opus and vorbis usually end up. `JavaSoundSink` now scales the samples
+itself there.
+
 **`setSource` opens the file beside the one playing.** The player used to stop
 listening while it did, so a stream that had stalled held it until a close. Now
 the old file plays on and every call is answered meanwhile. A player at its end
