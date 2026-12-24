@@ -190,13 +190,22 @@ class FileChangeTest {
             "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=20", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
             "-t", "8", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
         )
-        player(file(clip)).use { p ->
+        // A line slow to flush, so the press comes before the sound has moved.
+        val inner = RecordingSink()
+        val sink = object : PcmSink by inner {
+            override fun flush() {
+                Thread.sleep(120)
+                inner.flush()
+            }
+        }
+        player(file(clip), sink).use { p ->
             assertTrue(awaitTrue { p.acquireFrame(); p.positionNanos() > 1_500_000_000L })
             p.pause()
             assertTrue(awaitTrue { p.state is VideoPlayer.State.Paused })
             p.resume()
             p.seekBy(3_000_000_000L)
-            assertTrue(awaitTrue(2_000) { p.acquireFrame(); p.positionNanos() in 4_400_000_000L..5_600_000_000L }, "at ${p.positionNanos()}")
+            // Sooner than it could have played there from the start of the file.
+            assertTrue(awaitTrue(900) { p.acquireFrame(); p.positionNanos() in 4_400_000_000L..5_600_000_000L }, "at ${p.positionNanos()}")
         }
     }
 
@@ -224,6 +233,23 @@ class FileChangeTest {
                 assertTrue(awaitTrue { p.state is VideoPlayer.State.Ended })
                 assertTrue(sink.flushes.get() - flushes <= 1, "the second follows the first with nothing in between, flushed ${sink.flushes.get() - flushes}")
             }
+        }
+    }
+
+    @Test
+    fun `a file that turns out fine does not take back a refusal of one asked for after it`() {
+        Fixtures.assumeDecodeEnvironment()
+        val slow = Stream(tone("two.flac", "2"), free = 0)
+        player(file(tone("one.flac", "5"))).use { p ->
+            p.setNextSource(MediaInput.Stream(slow))
+            assertTrue(slow.asked.await(5, TimeUnit.SECONDS))
+            p.setSource(file(dir.resolve("missing.flac")))
+            assertTrue(awaitTrue { p.sourceFailure != null })
+            val before = p.changeCount
+            slow.gate.countDown()
+            Thread.sleep(300)
+            assertNotNull(p.sourceFailure, "nobody has answered for the missing file yet")
+            assertEquals(MediaInput.Stream(slow), p.nextSource, "and the other still waits, count was $before")
         }
     }
 
@@ -271,11 +297,16 @@ class FileChangeTest {
                 p.resume()
                 Thread.sleep(60)
             }
-            p.pause()
             Thread.sleep(250)
-            val heard = sink.framePosition() * 1_000 / 44_100
             val at = p.positionNanos() / 1_000_000
-            assertTrue(at - heard in -15..15, "the position reads ${at}ms with ${heard}ms heard")
+            val heard = sink.framePosition() * 1_000 / 44_100
+            assertTrue(heard - at in -30..30, "the position reads ${at}ms with ${heard}ms heard")
+
+            p.pause()
+            assertTrue(awaitTrue { p.state is VideoPlayer.State.Paused })
+            val stood = p.positionNanos()
+            Thread.sleep(250)
+            assertEquals(stood, p.positionNanos(), "and it stands still under a pause")
         }
     }
 

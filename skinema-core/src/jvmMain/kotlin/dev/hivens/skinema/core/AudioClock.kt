@@ -215,6 +215,7 @@ class AudioClock(
             floorNanos = Long.MIN_VALUE
             forgetCadence()
             pausedAt = atMediaNanos
+            heardUnderPause = Long.MIN_VALUE
             reanchorDetached(atMediaNanos, running = true)
             isPaused = false
         }
@@ -248,7 +249,9 @@ class AudioClock(
     /**
      * [pause] from the side that has just stopped the line. A clock paused
      * already was paused ahead of it, and stands behind by what the line went on
-     * to play: that was heard, so it is counted.
+     * to play. That was heard, so [resume] goes on from behind it. Until then the
+     * reading stays where the pause put it: a position that moves under a pause
+     * is the one thing a pause is there to prevent.
      */
     fun pauseWithDevice() {
         val generation = anchorGeneration
@@ -260,7 +263,7 @@ class AudioClock(
                 isPaused = true
             } else if (frames != null && anchorGeneration == generation && detachedAtWall < 0 && !detachedPaused) {
                 val played = baseMediaNanos + framesToNanos(((frames - baseFrames) * tempo).toLong())
-                pausedAt = maxOf(pausedAt, played)
+                heardUnderPause = played
             }
         }
     }
@@ -274,6 +277,8 @@ class AudioClock(
             // driving: the device gets a fresh anchor, the wall a fresh start.
             val usable = frames.takeIf { anchorGeneration == generation }
             anchorGeneration++
+            pausedAt = maxOf(pausedAt, heardUnderPause)
+            heardUnderPause = Long.MIN_VALUE
             baseMediaNanos = pausedAt
             baseFrames = usable ?: baseFrames
             // The line stood still through the pause, so the cadence measured
@@ -292,6 +297,10 @@ class AudioClock(
 
     private var pausedAt = 0L
 
+    // Where the line stood when it stopped, for a pause that was told to this
+    // clock first. Of no meaning past anything that places time anew.
+    private var heardUnderPause = Long.MIN_VALUE
+
     /** Re-anchor after the sink was flushed; the audio thread owns this. */
     override fun seek(mediaNanos: Long) {
         val generation = anchorGeneration
@@ -306,6 +315,7 @@ class AudioClock(
             reanchorDetached(mediaNanos, running = !isPaused)
             // A seek moves the position whether or not time is running.
             pausedAt = mediaNanos
+            heardUnderPause = Long.MIN_VALUE
         }
     }
 
@@ -331,6 +341,7 @@ class AudioClock(
             floorNanos = Long.MIN_VALUE
             forgetCadence()
             pausedAt = mediaNanos
+            heardUnderPause = Long.MIN_VALUE
             detachedAtWall = -1L
             detachedMedia = 0L
             detachedPaused = false
@@ -356,6 +367,7 @@ class AudioClock(
             // the file has not begun until it gets there.
             floorNanos = mediaNanos
             pausedAt = (pausedAt - left + mediaNanos).coerceAtLeast(mediaNanos)
+            if (heardUnderPause != Long.MIN_VALUE) heardUnderPause += mediaNanos - left
         }
     }
 

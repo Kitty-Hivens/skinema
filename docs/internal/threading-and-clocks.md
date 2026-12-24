@@ -258,7 +258,8 @@ AudioClock's disciplined operations:
   thread that noticed late moves nothing.
 - **pauseWithDevice()** -- the pause of the side that stopped the line. The
   player stops the clock when it is asked to, the line plays on until the audio
-  thread gets there, and what it played is counted.
+  thread gets there, and what it played is counted when it is resumed. The
+  reading itself stands still, as a pause promises.
 - **setDeviceRunning(running)** -- whether the line is consuming, which
   only the pipeline knows: `isPaused` covers the player's pause and none
   of the seeks, switches and rate changes that also stop the line. It
