@@ -94,11 +94,12 @@ private val Faint = Color(0xFF8B919C)
 private val Accent = Color(0xFFE0A458)
 private val Wrong = Color(0xFFE5746B)
 
-private const val USAGE = "usage: skinema-demo <file, folder or .m3u playlist>... [sound] [subs=<file>] | seam[=mp3]"
+private const val USAGE = "usage: skinema-demo <file, folder or .m3u playlist>... [sound] [subs=<file>] | seam[=mp3], and sink=libsound with either"
 
 fun main(args: Array<String>) {
     val seam = args.firstOrNull { it == "seam" || it.startsWith("seam=") }
-    val files = args.filter { it != "sound" && it != seam && !it.startsWith("subs=") }.map(Path::of).flatMap(::mediaUnder).distinct()
+    val sink = args.firstOrNull { it.startsWith("sink=") }?.removePrefix("sink=")
+    val files = args.filter { it != "sound" && it != seam && !it.startsWith("subs=") && !it.startsWith("sink=") }.map(Path::of).flatMap(::mediaUnder).distinct()
     val items = if (seam == null) files else seamPieces(seam.substringAfter('=', "flac"))
     require(items.isNotEmpty()) { USAGE }
     val options = Options(
@@ -107,6 +108,11 @@ fun main(args: Array<String>) {
         readAhead = System.getProperty("skinema.demo.readAhead")?.toInt() ?: 1,
         volume = System.getProperty("skinema.demo.volume")?.toFloat() ?: 1f,
         hardware = System.getProperty("skinema.demo.hardware")?.let(HwAccel::valueOf) ?: HwAccel.OFF,
+        output = when (sink) {
+            null, "javasound" -> Sound.javaSound()
+            "libsound" -> Sound.libsound()
+            else -> throw IllegalArgumentException("sink=$sink is neither javasound nor libsound")
+        },
     )
     application {
         var onKey: (KeyEvent) -> Boolean by remember { mutableStateOf({ false }) }
@@ -136,10 +142,17 @@ private fun mediaUnder(path: Path): List<Path> {
     }
 }
 
-private class Options(val sound: Boolean, val subtitles: Path?, val readAhead: Int, val volume: Float, val hardware: HwAccel)
+private class Options(
+    val sound: Boolean,
+    val subtitles: Path?,
+    val readAhead: Int,
+    val volume: Float,
+    val hardware: HwAccel,
+    val output: Sound,
+)
 
 /** What the player says about itself, read in one go whenever something changed. */
-private class Reading(player: VideoPlayer) {
+private class Reading(player: VideoPlayer, output: Sound) {
     val position = player.positionNanos()
     val duration = player.durationNanos ?: 0L
     val rate = player.rate
@@ -153,6 +166,8 @@ private class Reading(player: VideoPlayer) {
     val track = player.activeAudioTrack
     val subtitles: List<SubtitleTrack> = player.subtitleTracks
     val subtitle = player.activeSubtitleTrack
+    val ranEmpty = output.ranEmpty.get()
+    val serverMissed = output.serverMissed?.get()
 }
 
 @Composable
@@ -168,9 +183,10 @@ private fun Deck(queue: Queue, options: Options, onKeys: ((KeyEvent) -> Boolean)
             readAheadFrames = options.readAhead,
             hardware = options.hardware,
             volume = volume,
+            sink = if (options.sound) options.output.sink() else null,
         )
     }
-    var reading by remember(player) { mutableStateOf(Reading(player)) }
+    var reading by remember(player) { mutableStateOf(Reading(player, options.output)) }
     DisposableEffect(player) {
         queue.attach(player)
         options.subtitles?.let { file ->
@@ -181,7 +197,7 @@ private fun Deck(queue: Queue, options: Options, onKeys: ((KeyEvent) -> Boolean)
     LaunchedEffect(player) {
         var seen = player.changeCount
         while (true) {
-            reading = Reading(player)
+            reading = Reading(player, options.output)
             queue.onChange()
             seen = runInterruptible(Dispatchers.IO) { player.awaitChange(seen, POSITION_TICK) }
         }
@@ -215,7 +231,7 @@ private fun Deck(queue: Queue, options: Options, onKeys: ((KeyEvent) -> Boolean)
                     volume = it
                     player.setVolume(it)
                 }
-                Settings(player, reading, picture = hasPicture(items[queue.playing]))
+                Settings(player, reading, options.output, picture = hasPicture(items[queue.playing]))
             }
         }
         if (items.size > 1) QueueList(queue, Modifier.width(300.dp).fillMaxHeight())
@@ -321,7 +337,7 @@ private fun Transport(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Settings(player: VideoPlayer, reading: Reading, picture: Boolean) {
+private fun Settings(player: VideoPlayer, reading: Reading, output: Sound, picture: Boolean) {
     FlowRow(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Choice(rateName(reading.rate), RATES.map { rateName(it) to { player.setRate(it) } }, RATES.indexOf(reading.rate))
         Press(if (reading.loop) "Repeating this file" else "Repeat this file", on = reading.loop) { player.loop = !reading.loop }
@@ -348,9 +364,18 @@ private fun Settings(player: VideoPlayer, reading: Reading, picture: Boolean) {
         }
         val facts = listOfNotNull(
             reading.format?.let { "${it.sampleRate} Hz, ${it.layout}, ${it.encoding}" },
+            "through ${output.name}".takeIf { reading.format != null },
             "decoded on the GPU".takeIf { reading.hardware },
         )
         Text(facts.joinToString("   "), color = Faint, fontSize = 13.sp)
+        if (reading.format != null) {
+            val breaks = listOfNotNull(
+                "line ran empty: ${reading.ranEmpty}",
+                reading.serverMissed?.let { "missed by the server: $it" },
+            )
+            val broke = reading.ranEmpty > 0 || (reading.serverMissed ?: 0) > 0
+            Text(breaks.joinToString("   "), color = if (broke) Wrong else Faint, fontSize = 13.sp)
+        }
     }
 }
 

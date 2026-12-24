@@ -38,9 +38,16 @@ absent, unless `SKINEMA_REQUIRE_CAPS` lists the capability.
 ## Run it
 
 ```
-./gradlew :skinema-demo:run -Pvideo=<file, folder or .m3u> [-Psound] [-Psubs=<file>] [-Pvolume=0..1] [-PreadAhead=N]
+./gradlew :skinema-demo:run -Pvideo=<file, folder or .m3u> [-Psound] [-Psubs=<file>] [-Pvolume=0..1] [-Psink=libsound] [-PreadAhead=N]
 ./gradlew :skinema-demo:run -Pseam[=mp3]    # one held chord in four files: listen for the seams
 ```
+
+The window counts the times the line ran empty, which is the player coming
+late. A gap you hear while that stands still was made behind the player, by
+the audio server or the device. `-Psink=libsound` plays through
+[libsound](https://github.com/Kitty-Hivens/libsound) instead of JavaSound and
+adds the audio server's own count. `Sound.kt` is the adapter, and a model for
+one of your own.
 
 The other harness commands (spike, seekbench, soak, harness) and their
 flags are in [internal/testing.md](internal/testing.md). When you touch

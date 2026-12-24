@@ -27,6 +27,10 @@ dependencies {
     // that consumer would.
     implementation(project(":skinema-skiko"))
     implementation(compose.desktop.currentOs)
+    // For -Psink=libsound: a player whose sound leaves through an audio library
+    // of the consumer's own. The demo is the consumer, the library never is.
+    implementation(libs.libsound.audio)
+    runtimeOnly(libs.slf4j.simple)
 }
 
 compose.desktop {
@@ -42,7 +46,8 @@ compose.desktop {
 // Demo runner:
 //   ./gradlew :skinema-demo:run -Pvideo=<file, folder or .m3u> [-Psound] [-Phardware=AUTO]
 //   ./gradlew :skinema-demo:run -Pseam[=mp3]
-// Either with -Pvolume=0..1 for the gain it starts at.
+// Either with -Pvolume=0..1 for the gain it starts at, and -Psink=libsound to
+// play through libsound instead of JavaSound.
 // A folder or a playlist is a queue of the media in it, with sound. -Pseam makes a queue of
 // its own: one held chord cut into files, where anything heard between two of
 // them was put there by the player.
@@ -50,6 +55,7 @@ val demoVideo = providers.gradleProperty("video")
 val demoSound = providers.gradleProperty("sound")
 val demoSubs = providers.gradleProperty("subs")
 val demoSeam = providers.gradleProperty("seam")
+val demoSink = providers.gradleProperty("sink")
 val demoVolume = providers.gradleProperty("volume")
 
 // Read-ahead depth for every demo task: -PreadAhead=N (default 1).
@@ -86,6 +92,7 @@ tasks.withType<JavaExec>().configureEach {
                 demoVideo.orNull,
                 if (demoSound.isPresent) "sound" else null,
                 demoSubs.orNull?.let { "subs=$it" },
+                demoSink.orNull?.let { "sink=$it" },
                 demoSeam.orNull?.let { if (it.isEmpty()) "seam" else "seam=$it" },
             )
         }

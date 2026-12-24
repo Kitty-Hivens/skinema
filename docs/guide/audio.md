@@ -185,7 +185,8 @@ The `sink` constructor parameter is the seam. Implement
 `dev.hivens.skinema.audio.PcmSink` and the player pushes interleaved PCM
 through it instead of opening a platform line -- an adapter onto your own
 mixer, a socket, a server connection. No change is needed on this side;
-the adapter is yours.
+the adapter is yours. The desktop demo has a whole one, onto libsound, in
+`skinema-demo/src/main/kotlin/dev/hivens/skinema/demo/Sound.kt`.
 
 It only means anything with `audio = true`. A silent player decodes no sound,
 so it never opens the sink at all -- passing one is not an error and not a
