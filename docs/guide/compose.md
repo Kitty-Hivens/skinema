@@ -160,8 +160,9 @@ while (running) {
 ```
 
 The count moves when a frame or a subtitle overlay is published, when a
-subtitle track is selected or dropped, when `state` changes, and when a
-`setSource` is refused. Read it
+subtitle track is selected or dropped, when `state` changes, when a file
+starts, when a `setSource` is refused, and when a next file is handed over,
+taken back or refused. Read it
 before you look at the player and wait with that reading, and nothing that
 happens in between is missed.
 

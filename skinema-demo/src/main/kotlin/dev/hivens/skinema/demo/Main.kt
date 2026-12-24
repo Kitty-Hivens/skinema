@@ -2,320 +2,430 @@ package dev.hivens.skinema.demo
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.Button
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.DropdownMenu
 import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Slider
+import androidx.compose.material.SliderDefaults
 import androidx.compose.material.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import dev.hivens.skinema.audio.PcmFormat
 import dev.hivens.skinema.compose.VideoScale
 import dev.hivens.skinema.compose.VideoSurface
 import dev.hivens.skinema.compose.rememberPlayerState
 import dev.hivens.skinema.libav.AudioTrack
+import dev.hivens.skinema.libav.Chapter
 import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.libav.SubtitleTrack
 import dev.hivens.skinema.player.VideoPlayer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.time.Duration.Companion.milliseconds
+import kotlin.io.path.extension
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.name
+import kotlin.io.path.nameWithoutExtension
 import org.jetbrains.skia.Image as SkiaImage
 
-private const val SEEK_STEP_NANOS = 10_000_000_000L
+private const val SECOND = 1_000_000_000L
+private const val SEEK_STEP = 10 * SECOND
 
-private val RATE_STEPS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
+/** How far before the end "To the seam" lands: long enough to settle into the sound before it changes. */
+private const val BEFORE_SEAM = 4 * SECOND
 
-private fun rateLabel(rate: Float): String =
-    if (rate % 1f == 0f) "${rate.toInt()}x" else "${rate}x"
+/** How often the position is read while nothing else changes. */
+private const val POSITION_TICK = SECOND / 10
 
-private fun subtitleLabel(track: SubtitleTrack): String = buildString {
-    append(track.language ?: "und")
-    track.title?.let { append(" ").append(it) }
-    append(" (").append(track.codecName).append(")")
-    if (track.externalPath != null) append(" ext")
-}
+private val RATES = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
 
-private fun trackLabel(track: AudioTrack): String = buildString {
-    append(track.language ?: "und")
-    track.title?.let { append(" ").append(it) }
-    append(" ").append(track.sampleRate / 1000).append("kHz")
-}
+private val SOUND = setOf("mp3", "flac", "ogg", "opus", "m4a", "aac", "wav", "aiff", "mka")
+private val PICTURE = setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "webp", "gif")
+
+private val Ground = Color(0xFF14161A)
+private val Panel = Color(0xFF1C1F25)
+private val Raised = Color(0xFF2A2E37)
+private val Ink = Color(0xFFE8EAED)
+private val Faint = Color(0xFF8B919C)
+private val Accent = Color(0xFFE0A458)
+private val Wrong = Color(0xFFE5746B)
+
+private const val USAGE = "usage: skinema-demo <file or folder>... [sound] [subs=<file>] | seam[=mp3]"
 
 fun main(args: Array<String>) {
-    // Every file argument is an item; the queue, the order and what "next"
-    // means live here rather than in the library, and the player is asked only
-    // to change files.
-    val queue = args.filter { it != "sound" && !it.startsWith("subs=") }.map { Path.of(it) }
-    require(queue.isNotEmpty()) { "usage: skinema-demo <video> [more files...] [sound] [subs=<file>]" }
-    val sound = args.contains("sound")
-    val externalSubs = args.firstOrNull { it.startsWith("subs=") }?.removePrefix("subs=")
-    val readAhead = System.getProperty("skinema.demo.readAhead")?.toInt() ?: 1
+    val seam = args.firstOrNull { it == "seam" || it.startsWith("seam=") }
+    val files = args.filter { it != "sound" && it != seam && !it.startsWith("subs=") }.map(Path::of).flatMap(::mediaUnder).distinct()
+    val items = if (seam == null) files else seamPieces(seam.substringAfter('=', "flac"))
+    require(items.isNotEmpty()) { USAGE }
+    val options = Options(
+        sound = "sound" in args || seam != null || items.size > 1,
+        subtitles = args.firstOrNull { it.startsWith("subs=") }?.removePrefix("subs=")?.let(Path::of),
+        readAhead = System.getProperty("skinema.demo.readAhead")?.toInt() ?: 1,
+        volume = System.getProperty("skinema.demo.volume")?.toFloat() ?: 1f,
+    )
     application {
-        Window(onCloseRequest = ::exitApplication, title = "skinema demo") {
-            val player = remember {
-                VideoPlayer(MediaInput.File(queue.first()), loop = queue.size == 1, audio = sound, readAheadFrames = readAhead)
-            }
-            DisposableEffect(player) {
-                onDispose { player.close() }
-            }
+        var onKey: (KeyEvent) -> Boolean by remember { mutableStateOf({ false }) }
+        Window(
+            onCloseRequest = ::exitApplication,
+            title = "skinema demo",
+            state = rememberWindowState(size = DpSize(1120.dp, 680.dp)),
+            onPreviewKeyEvent = { onKey(it) },
+        ) {
+            // A failed player takes no more files, so the queue goes on with a
+            // new one from the item after it.
+            var start by remember { mutableIntStateOf(0) }
+            Deck(items, start, options, onKeys = { onKey = it }, onSkip = { start = (it + 1) % items.size })
+        }
+    }
+}
 
-            var paused by remember { mutableStateOf(false) }
-            var looping by remember { mutableStateOf(queue.size == 1) }
-            // The play order is a list of indices, so shuffling is a shuffle of
-            // it and nothing else has to know.
-            var order by remember { mutableStateOf(queue.indices.toList()) }
-            var position by remember { mutableIntStateOf(0) }
-            var shuffled by remember { mutableStateOf(false) }
-            fun jump(step: Int) {
-                if (order.size < 2) return
-                position = (position + step + order.size) % order.size
-                player.setSource(MediaInput.File(queue[order[position]]))
-            }
-            var volume by remember { mutableFloatStateOf(1f) }
-            var positionMs by remember { mutableLongStateOf(0L) }
-            var durationMs by remember { mutableLongStateOf(0L) }
-            var dragMs by remember { mutableStateOf<Long?>(null) }
-            var tracks by remember { mutableStateOf(emptyList<AudioTrack>()) }
-            var activeTrack by remember { mutableStateOf<Int?>(null) }
-            var coverBytes by remember { mutableStateOf<ByteArray?>(null) }
-            var chapterTitle by remember { mutableStateOf("") }
-            var rate by remember { mutableFloatStateOf(1f) }
-            var subTracks by remember { mutableStateOf(emptyList<SubtitleTrack>()) }
-            var activeSub by remember { mutableStateOf<Int?>(null) }
-            LaunchedEffect(player) {
-                // A subs= argument means the user wants them on.
-                externalSubs?.let { file ->
-                    player.addExternalSubtitles(Path.of(file)).firstOrNull()?.let {
-                        player.selectSubtitleTrack(it.id)
-                    }
-                }
-            }
-            LaunchedEffect(player) {
-                while (true) {
-                    positionMs = player.positionNanos() / 1_000_000
-                    durationMs = (player.durationNanos ?: 0) / 1_000_000
-                    tracks = player.audioTracks
-                    activeTrack = player.activeAudioTrack
-                    coverBytes = player.coverArt
-                    rate = player.rate
-                    subTracks = player.subtitleTracks
-                    activeSub = player.activeSubtitleTrack
-                    chapterTitle = player.chapters
-                        .lastOrNull { it.startNanos <= positionMs * 1_000_000 }?.title ?: ""
-                    // What a queue does at the end of an item, decided here.
-                    if (player.state is VideoPlayer.State.Ended) jump(1)
-                    kotlinx.coroutines.delay(200.milliseconds)
-                }
-            }
+/** [path] itself, or the media directly inside it in the order of their names. */
+private fun mediaUnder(path: Path): List<Path> {
+    if (!path.isDirectory()) return listOf(path)
+    return Files.list(path).use { found ->
+        found.filter { it.isRegularFile() && it.extension.lowercase() in SOUND + PICTURE }.sorted().toList()
+    }
+}
 
-            Column(Modifier.fillMaxSize().background(Color(0xFF101014))) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    // The cover sits BEHIND the surface: frameless playback
-                    // (music with embedded art) shows it for free, video
-                    // frames paint over it.
-                    coverBytes?.let { bytes ->
-                        val bitmap = remember(bytes) {
-                            SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-                        }
-                        Image(bitmap, contentDescription = null, modifier = Modifier.align(Alignment.Center))
-                    }
-                    // A viewer letterboxes; Cover (the background default) crops
-                    // whenever the window\'s aspect drifts from the video\'s.
-                    VideoSurface(player, Modifier.fillMaxSize(), scale = VideoScale.Fit)
-                    if (rememberPlayerState(player) is VideoPlayer.State.Seeking) {
-                        Text(
-                            "seeking...",
-                            color = Color.White,
-                            modifier = Modifier.align(Alignment.Center)
-                                .background(Color(0xAA000000)).padding(12.dp),
-                        )
-                    }
-                }
+private class Options(val sound: Boolean, val subtitles: Path?, val readAhead: Int, val volume: Float)
 
-                if (durationMs > 0) {
-                    // Timeline: dragging scrubs with instant keyframe
-                    // landings; letting go settles on the exact frame.
-                    Slider(
-                        value = (dragMs ?: positionMs).coerceIn(0, durationMs).toFloat() / durationMs,
-                        onValueChange = {
-                            val target = (it * durationMs).toLong()
-                            dragMs = target
-                            player.seek(target * 1_000_000, exact = false)
-                        },
-                        onValueChangeFinished = {
-                            dragMs?.let { player.seek(it * 1_000_000, exact = true) }
-                            dragMs = null
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    )
-                }
+/** What the player says about itself, read in one go whenever something changed. */
+private class Reading(player: VideoPlayer) {
+    val position = player.positionNanos()
+    val duration = player.durationNanos ?: 0L
+    val rate = player.rate
+    val loop = player.loop
+    val tags = player.tags
+    val cover = player.coverArt
+    val chapter: Chapter? = player.chapters.lastOrNull { it.startNanos <= position }
+    val format: PcmFormat? = player.activeAudioFormat
+    val hardware = player.hardwareActive
+    val tracks: List<AudioTrack> = player.audioTracks
+    val track = player.activeAudioTrack
+    val subtitles: List<SubtitleTrack> = player.subtitleTracks
+    val subtitle = player.activeSubtitleTrack
+}
 
-                Row(
-                    Modifier.fillMaxWidth().padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+@Composable
+private fun Deck(items: List<Path>, start: Int, options: Options, onKeys: ((KeyEvent) -> Boolean) -> Unit, onSkip: (Int) -> Unit) {
+    // Kept here rather than in the player, since a queue can go through several.
+    var volume by remember { mutableFloatStateOf(options.volume) }
+    val player = remember(start) {
+        VideoPlayer(
+            MediaInput.File(items[start]),
+            loop = items.size == 1,
+            audio = options.sound,
+            readAheadFrames = options.readAhead,
+            volume = volume,
+        )
+    }
+    val queue = remember(player) { Queue(player, items, start) }
+    var reading by remember(player) { mutableStateOf(Reading(player)) }
+    DisposableEffect(player) {
+        options.subtitles?.let { file ->
+            player.addExternalSubtitles(file).firstOrNull()?.let { player.selectSubtitleTrack(it.id) }
+        }
+        onDispose { player.closeAsync() }
+    }
+    LaunchedEffect(player) {
+        var seen = player.changeCount
+        while (true) {
+            queue.onChange()
+            reading = Reading(player)
+            seen = runInterruptible(Dispatchers.IO) { player.awaitChange(seen, POSITION_TICK) }
+        }
+    }
+    val state = rememberPlayerState(player)
+    val toggle = { if (player.state is VideoPlayer.State.Paused) player.resume() else player.pause() }
+    DisposableEffect(player) {
+        onKeys { event ->
+            if (event.type != KeyEventType.KeyDown) return@onKeys false
+            when (event.key) {
+                Key.Spacebar -> toggle()
+                Key.DirectionLeft -> player.seekBy(-SEEK_STEP, exact = false)
+                Key.DirectionRight -> player.seekBy(SEEK_STEP, exact = false)
+                Key.DirectionUp -> queue.step(-1)
+                Key.DirectionDown -> queue.step(1)
+                else -> return@onKeys false
+            }
+            true
+        }
+        onDispose { }
+    }
+
+    Row(Modifier.fillMaxSize().background(Ground)) {
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Stage(player, state, reading, items[queue.playing], Modifier.weight(1f).fillMaxWidth()) { onSkip(queue.playing) }
+            Column(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Timeline(player, reading)
+                Transport(player, state, reading, queue, volume.takeIf { options.sound }, toggle) {
+                    volume = it
+                    player.setVolume(it)
+                }
+                Settings(player, reading, picture = items[queue.playing].extension.lowercase() !in SOUND)
+            }
+        }
+        if (items.size > 1) QueueList(queue, Modifier.width(300.dp).fillMaxHeight())
+    }
+}
+
+@Composable
+private fun Stage(player: VideoPlayer, state: VideoPlayer.State, reading: Reading, file: Path, modifier: Modifier, onSkip: () -> Unit) {
+    Box(modifier) {
+        // Behind the surface: a player with sound alone draws nothing over it,
+        // and a picture covers it.
+        Column(Modifier.align(Alignment.Center), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+            reading.cover?.let { bytes ->
+                val bitmap = remember(bytes) { runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull() }
+                bitmap?.let { Image(it, contentDescription = null, modifier = Modifier.weight(1f, fill = false).padding(top = 24.dp)) }
+            }
+            Text(reading.tag("title") ?: file.nameWithoutExtension, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+            val by = listOfNotNull(reading.tag("artist"), reading.tag("album")).joinToString("  ·  ")
+            if (by.isNotEmpty()) Text(by, color = Faint, fontSize = 14.sp)
+        }
+        VideoSurface(player, Modifier.fillMaxSize(), scale = VideoScale.Fit)
+        when (state) {
+            is VideoPlayer.State.Failed -> Column(
+                Modifier.align(Alignment.BottomCenter).padding(16.dp).clip(RoundedCornerShape(6.dp)).background(Raised).padding(14.dp),
+                Arrangement.spacedBy(8.dp),
+            ) {
+                Text(state.cause.message ?: state.cause.toString(), color = Wrong, fontSize = 13.sp)
+                Press("Go on with the next file", onClick = onSkip)
+            }
+            is VideoPlayer.State.Opening, is VideoPlayer.State.Seeking -> Text(
+                if (state is VideoPlayer.State.Opening) "opening" else "seeking",
+                Modifier.align(Alignment.TopEnd).padding(16.dp), color = Faint, fontSize = 13.sp,
+            )
+            else -> {}
+        }
+    }
+}
+
+/** A tag by name, whichever case the container writes it in. */
+private fun Reading.tag(name: String): String? = tags.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+
+@Composable
+private fun Timeline(player: VideoPlayer, reading: Reading) {
+    var drag by remember(player) { mutableStateOf<Long?>(null) }
+    val duration = reading.duration
+    val at = drag ?: reading.position
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(clock(at), Modifier.width(76.dp), color = Ink, fontSize = 13.sp)
+        // Dragging scrubs on keyframes, which answer at once, and letting go
+        // settles on the exact frame.
+        Slider(
+            value = if (duration > 0) (at.toFloat() / duration).coerceIn(0f, 1f) else 0f,
+            onValueChange = {
+                val target = (it * duration).toLong()
+                drag = target
+                player.seek(target, exact = false)
+            },
+            onValueChangeFinished = {
+                drag?.let { player.seek(it, exact = true) }
+                drag = null
+            },
+            modifier = Modifier.weight(1f),
+            enabled = duration > 0 && player.seekable,
+            colors = sliderColours(),
+        )
+        Text(if (duration > 0) clock(duration) else "--:--", Modifier.padding(start = 12.dp), color = Faint, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun Transport(
+    player: VideoPlayer,
+    state: VideoPlayer.State,
+    reading: Reading,
+    queue: Queue,
+    volume: Float?,
+    toggle: () -> Unit,
+    onVolume: (Float) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        val many = queue.items.size > 1
+        if (many) Press("Previous") { queue.step(-1) }
+        Press("-10 s") { player.seekBy(-SEEK_STEP, exact = false) }
+        Press(if (state is VideoPlayer.State.Paused) "Play" else "Pause", main = true, onClick = toggle)
+        Press("+10 s") { player.seekBy(SEEK_STEP, exact = false) }
+        if (many) {
+            Press("Next") { queue.step(1) }
+            Press("To the seam") { player.seek((reading.duration - BEFORE_SEAM).coerceAtLeast(0)) }
+        }
+        Spacer(Modifier.weight(1f))
+        reading.chapter?.title?.let { Text(it, color = Faint, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (volume != null) {
+            Text("Volume", color = Faint, fontSize = 13.sp)
+            Slider(
+                value = volume,
+                onValueChange = onVolume,
+                modifier = Modifier.width(120.dp),
+                colors = sliderColours(),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Settings(player: VideoPlayer, reading: Reading, picture: Boolean) {
+    FlowRow(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Choice(rateName(reading.rate), RATES.map { rateName(it) to { player.setRate(it) } }, RATES.indexOf(reading.rate))
+        Press(if (reading.loop) "Repeating this file" else "Repeat this file", on = reading.loop) { player.loop = !reading.loop }
+        if (picture) {
+            Press("Frame back") { player.stepBackward() }
+            Press("Frame on") { player.stepForward() }
+        }
+        if (reading.tracks.size > 1) {
+            val active = reading.tracks.indexOfFirst { it.streamIndex == reading.track }
+            Choice(
+                reading.tracks.getOrNull(active)?.let(::trackName) ?: "Sound",
+                reading.tracks.map { trackName(it) to { player.selectAudioTrack(it.streamIndex) } },
+                active,
+            )
+        }
+        if (reading.subtitles.isNotEmpty()) {
+            val active = reading.subtitles.indexOfFirst { it.id == reading.subtitle }
+            Choice(
+                reading.subtitles.getOrNull(active)?.let(::subtitleName) ?: "No subtitles",
+                listOf("No subtitles" to { player.selectSubtitleTrack(null) }) +
+                    reading.subtitles.map { subtitleName(it) to { player.selectSubtitleTrack(it.id) } },
+                active + 1,
+            )
+        }
+        val facts = listOfNotNull(
+            reading.format?.let { "${it.sampleRate} Hz, ${it.layout}, ${it.encoding}" },
+            "decoded on the GPU".takeIf { reading.hardware },
+        )
+        Text(facts.joinToString("   "), color = Faint, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun QueueList(queue: Queue, modifier: Modifier) {
+    var shuffled by remember(queue) { mutableStateOf(false) }
+    Column(modifier.background(Panel).padding(14.dp), Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Press("Joined", on = queue.joined) { queue.join(true) }
+            Press("After the end", on = !queue.joined) { queue.join(false) }
+            Press("Shuffle", on = shuffled) {
+                shuffled = !shuffled
+                queue.shuffle(shuffled)
+            }
+        }
+        Text(
+            if (queue.joined) "Each file is handed over ahead of time and follows the one before it."
+            else "Each file is asked for once the one before it has ended.",
+            color = Faint, fontSize = 12.sp,
+        )
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            itemsIndexed(queue.order) { _, item ->
+                val playing = item == queue.playing
+                val refusal = queue.refused[item]
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+                        .background(if (playing) Raised else Color.Transparent)
+                        .clickable { queue.play(item) }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
-                    Button(onClick = {
-                        if (paused) player.resume() else player.pause()
-                        paused = !paused
-                    }) {
-                        Text(if (paused) "Play" else "Pause")
-                    }
-                    // Skip buttons land on keyframes: instant picture and
-                    // sound beat frame-exact targets for this gesture.
-                    Button(onClick = { player.seekBy(-SEEK_STEP_NANOS, exact = false) }) {
-                        Text("-10s")
-                    }
-                    Button(onClick = { player.seekBy(SEEK_STEP_NANOS, exact = false) }) {
-                        Text("+10s")
-                    }
-                    // Frame steps leave the player paused on the frame.
-                    Button(onClick = {
-                        player.stepBackward()
-                        paused = true
-                    }) {
-                        Text("<|")
-                    }
-                    Button(onClick = {
-                        player.stepForward()
-                        paused = true
-                    }) {
-                        Text("|>")
-                    }
-                    Box {
-                        var rateMenu by remember { mutableStateOf(false) }
-                        Button(onClick = { rateMenu = true }) {
-                            Text(rateLabel(rate))
-                        }
-                        DropdownMenu(expanded = rateMenu, onDismissRequest = { rateMenu = false }) {
-                            RATE_STEPS.forEach { step ->
-                                DropdownMenuItem(onClick = {
-                                    player.setRate(step)
-                                    rateMenu = false
-                                }) {
-                                    Text((if (step == rate) "* " else "  ") + rateLabel(step))
-                                }
-                            }
-                        }
-                    }
-                    // A live flag, so the button changes the mode without
-                    // building a second player and losing the position.
-                    Button(onClick = {
-                        looping = !looping
-                        player.loop = looping
-                    }) {
-                        Text(if (looping) "loop on" else "loop off")
-                    }
-                    if (queue.size > 1) {
-                        Button(onClick = { jump(-1) }) { Text("|<<") }
-                        Button(onClick = { jump(1) }) { Text(">>|") }
-                        Button(onClick = {
-                            shuffled = !shuffled
-                            // Keep the item that is playing where it is; only
-                            // what comes after it changes.
-                            val current = order[position]
-                            order = if (shuffled) queue.indices.shuffled() else queue.indices.toList()
-                            position = order.indexOf(current)
-                        }) {
-                            Text(if (shuffled) "shuffle" else "in order")
-                        }
-                        Text("${position + 1}/${queue.size}", color = Color.Gray)
-                    }
-                    val total = if (durationMs > 0) {
-                        " / %d:%02d".format(durationMs / 60_000, durationMs / 1_000 % 60)
-                    } else {
-                        ""
-                    }
-                    Text(
-                        "%d:%02d.%03d".format(positionMs / 60_000, positionMs / 1_000 % 60, positionMs % 1_000) + total,
-                        color = Color.White,
-                    )
-                    if (chapterTitle.isNotEmpty()) {
-                        Text(chapterTitle, color = Color.Gray)
-                    }
-                    if (sound) {
-                        Text("vol", color = Color.Gray)
-                        Slider(
-                            value = volume,
-                            onValueChange = {
-                                volume = it
-                                player.setVolume(it)
-                            },
-                            modifier = Modifier.width(120.dp),
-                        )
-                    }
-                    if (subTracks.isNotEmpty()) {
-                        Box {
-                            var subMenu by remember { mutableStateOf(false) }
-                            Button(onClick = { subMenu = true }) {
-                                Text(subTracks.firstOrNull { it.id == activeSub }?.let(::subtitleLabel) ?: "subs off")
-                            }
-                            DropdownMenu(expanded = subMenu, onDismissRequest = { subMenu = false }) {
-                                DropdownMenuItem(onClick = {
-                                    player.selectSubtitleTrack(null)
-                                    subMenu = false
-                                }) {
-                                    Text((if (activeSub == null) "* " else "  ") + "off")
-                                }
-                                subTracks.forEach { track ->
-                                    DropdownMenuItem(onClick = {
-                                        player.selectSubtitleTrack(track.id)
-                                        subMenu = false
-                                    }) {
-                                        Text((if (track.id == activeSub) "* " else "  ") + subtitleLabel(track))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (tracks.size > 1) {
-                        Box {
-                            var menuOpen by remember { mutableStateOf(false) }
-                            Button(onClick = { menuOpen = true }) {
-                                Text(tracks.firstOrNull { it.streamIndex == activeTrack }?.let(::trackLabel) ?: "audio")
-                            }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                tracks.forEach { track ->
-                                    DropdownMenuItem(onClick = {
-                                        player.selectAudioTrack(track.streamIndex)
-                                        menuOpen = false
-                                    }) {
-                                        Text((if (track.streamIndex == activeTrack) "* " else "  ") + trackLabel(track))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    when (val state = rememberPlayerState(player)) {
-                        is VideoPlayer.State.Failed -> Text(
-                            "failed: ${state.cause.message}",
-                            color = Color(0xFFFF6B6B),
-                        )
-                        else -> Text("state: ${state::class.simpleName}", color = Color.Gray)
-                    }
+                    val colour = if (refusal != null) Faint else if (playing) Accent else Ink
+                    Text(queue.items[item].name, color = colour, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    refusal?.let { Text(it, color = Wrong, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun Press(label: String, main: Boolean = false, on: Boolean = false, onClick: () -> Unit) {
+    Text(
+        label,
+        Modifier.clip(RoundedCornerShape(5.dp))
+            .background(if (main) Accent else Raised)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (main) 18.dp else 11.dp, vertical = 7.dp),
+        color = if (main) Ground else if (on) Accent else Ink,
+        fontSize = 13.sp,
+        maxLines = 1,
+    )
+}
+
+@Composable
+private fun Choice(label: String, options: List<Pair<String, () -> Unit>>, chosen: Int) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Press(label) { open = true }
+        DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.background(Raised)) {
+            options.forEachIndexed { i, (name, choose) ->
+                DropdownMenuItem(onClick = {
+                    choose()
+                    open = false
+                }) {
+                    Text(name, color = if (i == chosen) Accent else Ink, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun sliderColours() = SliderDefaults.colors(
+    thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Raised, disabledThumbColor = Faint,
+)
+
+private fun clock(nanos: Long): String {
+    val tenths = nanos.coerceAtLeast(0) / (SECOND / 10)
+    return "%d:%02d.%d".format(tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+private fun rateName(rate: Float): String = if (rate % 1f == 0f) "${rate.toInt()}x" else "${rate}x"
+
+private fun trackName(track: AudioTrack): String =
+    listOfNotNull(track.language ?: "und", track.title, "${track.sampleRate / 1000} kHz").joinToString(" ")
+
+private fun subtitleName(track: SubtitleTrack): String =
+    listOfNotNull(track.language ?: "und", track.title, "(${track.codecName})", "from a file".takeIf { track.externalPath != null })
+        .joinToString(" ")

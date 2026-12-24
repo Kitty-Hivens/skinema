@@ -38,7 +38,8 @@ absent, unless `SKINEMA_REQUIRE_CAPS` lists the capability.
 ## Run it
 
 ```
-./gradlew :skinema-demo:run -Pvideo=<file> [-Psound] [-Psubs=<file>] [-PreadAhead=N]
+./gradlew :skinema-demo:run -Pvideo=<file or folder> [-Psound] [-Psubs=<file>] [-Pvolume=0..1] [-PreadAhead=N]
+./gradlew :skinema-demo:run -Pseam[=mp3]    # one held chord in four files: listen for the seams
 ```
 
 The other harness commands (spike, seekbench, soak, harness) and their

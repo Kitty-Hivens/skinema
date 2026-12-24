@@ -39,10 +39,18 @@ compose.desktop {
     }
 }
 
-// Demo runner: ./gradlew :skinema-demo:run -Pvideo=/path/file.mp4 [-Psound]
+// Demo runner:
+//   ./gradlew :skinema-demo:run -Pvideo=<file or folder> [-Psound]
+//   ./gradlew :skinema-demo:run -Pseam[=mp3]
+// Either with -Pvolume=0..1 for the gain it starts at.
+// A folder is a queue of the media in it, with sound. -Pseam makes a queue of
+// its own: one held chord cut into files, where anything heard between two of
+// them was put there by the player.
 val demoVideo = providers.gradleProperty("video")
 val demoSound = providers.gradleProperty("sound")
 val demoSubs = providers.gradleProperty("subs")
+val demoSeam = providers.gradleProperty("seam")
+val demoVolume = providers.gradleProperty("volume")
 
 // Read-ahead depth for every demo task: -PreadAhead=N (default 1).
 val demoReadAhead = providers.gradleProperty("readAhead")
@@ -64,6 +72,7 @@ val demoSoakVolume = providers.gradleProperty("soakVolume")
 val demoSoakReport = providers.gradleProperty("soakReport")
 tasks.withType<JavaExec>().configureEach {
     demoReadAhead.orNull?.let { systemProperty("skinema.demo.readAhead", it) }
+    demoVolume.orNull?.let { systemProperty("skinema.demo.volume", it) }
     demoSoakAudio.orNull?.let { systemProperty("skinema.demo.soakAudio", it) }
     demoSoakHardware.orNull?.let { systemProperty("skinema.demo.hardware", it) }
     demoSoakImages.orNull?.let { systemProperty("skinema.demo.soakImages", it) }
@@ -77,6 +86,7 @@ tasks.withType<JavaExec>().configureEach {
                 demoVideo.orNull,
                 if (demoSound.isPresent) "sound" else null,
                 demoSubs.orNull?.let { "subs=$it" },
+                demoSeam.orNull?.let { if (it.isEmpty()) "seam" else "seam=$it" },
             )
         }
     }
