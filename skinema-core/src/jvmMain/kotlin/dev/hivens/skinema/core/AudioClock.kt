@@ -245,6 +245,26 @@ class AudioClock(
         }
     }
 
+    /**
+     * [pause] from the side that has just stopped the line. A clock paused
+     * already was paused ahead of it, and stands behind by what the line went on
+     * to play: that was heard, so it is counted.
+     */
+    fun pauseWithDevice() {
+        val generation = anchorGeneration
+        val frames = sampleDevice()
+        val wall = System.nanoTime()
+        synchronized(lock) {
+            if (!isPaused) {
+                pausedAt = currentLocked(frames.takeIf { anchorGeneration == generation }, wall)
+                isPaused = true
+            } else if (frames != null && anchorGeneration == generation && detachedAtWall < 0 && !detachedPaused) {
+                val played = baseMediaNanos + framesToNanos(((frames - baseFrames) * tempo).toLong())
+                pausedAt = maxOf(pausedAt, played)
+            }
+        }
+    }
+
     override fun resume() {
         val generation = anchorGeneration
         val frames = sampleDevice()
@@ -332,7 +352,9 @@ class AudioClock(
             val left = baseMediaNanos + framesToNanos(((atFrame - baseFrames) * tempo).toLong())
             baseMediaNanos = mediaNanos
             baseFrames = atFrame
-            floorNanos = Long.MIN_VALUE
+            // A caller that could not wait hands over ahead of the device, and
+            // the file has not begun until it gets there.
+            floorNanos = mediaNanos
             pausedAt = (pausedAt - left + mediaNanos).coerceAtLeast(mediaNanos)
         }
     }

@@ -527,7 +527,7 @@ internal class SharedDemux private constructor(
         fun open(source: MediaSource, softCapBytes: Long = SOFT_CAP_BYTES): SharedDemux {
             val arena = Arena.ofShared()
             val once = CloseOnce(source)
-            val opened = openInput(arena, once)
+            val opened = openInput(arena, once, seekable = false)
             val avio = checkNotNull(opened.avioSource)
             val demux = try {
                 Libav.checkAv(Libav.avformatFindStreamInfo(opened.fmtCtx), "avformat_find_stream_info(stream)")

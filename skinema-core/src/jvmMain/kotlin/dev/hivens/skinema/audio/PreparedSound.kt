@@ -74,7 +74,7 @@ internal class PreparedSound(val input: ResolvedInput, val decoder: AudioDecoder
 
 /** The sound of [input] from its start, or null when it has none to play. Throws what the open threw. */
 internal fun prepareSound(input: ResolvedInput): PreparedSound? {
-    val decoder = input.openSound(null) ?: return null
+    val decoder = input.openSound(null, movable = true) ?: return null
     val crop = try {
         cropAt(decoder, 0L)
     } catch (t: Throwable) {

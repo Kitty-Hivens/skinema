@@ -65,6 +65,10 @@ object LibavAbi {
     /** AVIOContext: only its buffer pointer is read, to free it after a custom-IO session. */
     object AvioContext {
         const val BUFFER = 8L
+
+        /** Behind an `unsigned long`, which is four bytes on Windows and eight elsewhere. */
+        val SEEKABLE: Long = if (Os.current() == Os.WINDOWS) 136L else 144L
+        const val AVIO_SEEKABLE_NORMAL = 1
     }
 
     object Stream {
@@ -321,6 +325,9 @@ object LibavAbi {
         const val SIZEOF = 424L
     }
 
+    /** AVChannelLayout.order, its first field: a count of channels that says nothing of which. */
+    const val AV_CHANNEL_ORDER_UNSPEC = 0
+
     object ChannelLayout {
         const val NB_CHANNELS = 4L
         const val SIZEOF = 24L
@@ -487,6 +494,7 @@ object LibavAbi {
     const val AV_LOG_TRACE = 56
 
     const val AVERROR_EOF = -541478725
+    const val AVERROR_INVALIDDATA = -1094995529
 
     /**
      * av_find_best_stream found no stream of the requested type. Distinct

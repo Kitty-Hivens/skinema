@@ -1289,15 +1289,14 @@ actual class VideoDecoder private constructor(
          * A decoder for the picture of a forward-only stream, taking its
          * packets from a lane of [demux] rather than from a demuxer of its own.
          * Same refusals as an open: no picture, a picture this build cannot
-         * decode, or a hardware policy the machine cannot meet. Movable, as
-         * [openMovable]'s are.
+         * decode, or a hardware policy the machine cannot meet.
          */
-        internal fun openLane(demux: SharedDemux, hardware: HwAccel): VideoDecoder {
+        internal fun openLane(demux: SharedDemux, hardware: HwAccel, movable: Boolean = false): VideoDecoder {
             val index = demux.bestVideo
             val info = demux.streams.getOrNull(index)
                 ?: throw NoVideoStreamException("the stream carries no video this build can decode")
             if (info.attachedPicture) throw NoVideoStreamException("the only video stream of the stream is an attached picture")
-            val arena = Arena.ofShared()
+            val arena = if (movable) Arena.ofShared() else Arena.ofConfined()
             val lane = try {
                 demux.lane(index)
             } catch (t: Throwable) {
@@ -1571,10 +1570,16 @@ internal fun openInput(arena: Arena, path: Path): OpenedInput {
  * the rest is ours. A caller whose arena outlives the open (the subtitle
  * side keeps its renderer in it) passes [closeArenaOnFailure] false.
  */
-internal fun openInput(arena: Arena, source: MediaSource, closeArenaOnFailure: Boolean = true): OpenedInput {
+internal fun openInput(
+    arena: Arena,
+    source: MediaSource,
+    closeArenaOnFailure: Boolean = true,
+    /** Whether [source] can move, where the caller has asked it already; null asks. */
+    seekable: Boolean? = null,
+): OpenedInput {
     var avioSource: AvioSource? = null
     val fmtCtx = try {
-        val avio = AvioSource(arena, source)
+        val avio = AvioSource(arena, source, seekable ?: SharedSource.canSeek(source))
         avioSource = avio
         val ctx = Libav.avformatAllocContext()
         if (ctx == MemorySegment.NULL) throw LibavException("avformat_alloc_context returned NULL")

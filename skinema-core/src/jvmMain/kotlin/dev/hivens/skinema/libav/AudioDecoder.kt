@@ -103,6 +103,9 @@ actual class AudioDecoder private constructor(
     // canonical name libav prints, and the call reports what it wanted anyway.
     private val layoutName = arena.allocate(64)
 
+    // A default layout holds no allocation of its own, so there is nothing to uninit.
+    private val namedLayout = arena.allocate(LibavAbi.ChannelLayout.SIZEOF)
+
     /**
      * What [nextChunk] converts into, or null for the file's own shape.
      *
@@ -127,6 +130,8 @@ actual class AudioDecoder private constructor(
                 0 -> return convertCurrentFrame()
                 LibavAbi.AVERROR_EAGAIN -> feedOnePacket()
                 LibavAbi.AVERROR_EOF -> return null
+                // A packet that does not decode costs itself: see [feedOnePacket].
+                LibavAbi.AVERROR_INVALIDDATA -> continue
                 else -> Libav.checkAv(ret, "avcodec_receive_frame(audio)")
             }
         }
@@ -171,6 +176,11 @@ actual class AudioDecoder private constructor(
             }
             val sent = Libav.avcodecSendPacket(codecCtx, packet)
             Libav.avPacketUnref(packet)
+            // Bytes damaged in the middle of a file are a moment of it lost and
+            // not the rest, which is what every other player and FFmpeg's own
+            // tools make of them. The packets that follow carry their own times,
+            // so nothing after the gap moves. Ends with the file at the latest.
+            if (sent == LibavAbi.AVERROR_INVALIDDATA) continue
             Libav.checkAv(sent, "avcodec_send_packet(audio)")
             return
         }
@@ -201,7 +211,19 @@ actual class AudioDecoder private constructor(
 
     /** The shape the file itself has, from the frame in hand. */
     private fun sourceFormatOfFrame(): PcmFormat {
-        val layout = frame.asSlice(LibavAbi.Frame.CH_LAYOUT, LibavAbi.ChannelLayout.SIZEOF)
+        val stated = frame.asSlice(LibavAbi.Frame.CH_LAYOUT, LibavAbi.ChannelLayout.SIZEOF)
+        // A WAV or an AIFF says how many channels it has and not which, and
+        // then the layout is a count with no order. It is named as the default
+        // one for that count, as [PcmFormat.layout] says: left as "2 channels"
+        // it was another shape than the "stereo" of every other file, and one
+        // the stretcher's graph could not be built to match.
+        val layout = if (stated.get(JAVA_INT, 0) == LibavAbi.AV_CHANNEL_ORDER_UNSPEC) {
+            namedLayout.also {
+                Libav.avChannelLayoutDefault(it, stated.get(JAVA_INT, LibavAbi.ChannelLayout.NB_CHANNELS))
+            }
+        } else {
+            stated
+        }
         val encoding = encodingFor(frame.get(JAVA_INT, LibavAbi.Frame.FORMAT))
         val width = encoding.bytesPerSample * 8
         // Set by the decoder rather than by the container, so it is read here
@@ -421,15 +443,15 @@ actual class AudioDecoder private constructor(
         /**
          * The sound of a forward-only stream, from a lane of [demux]: the
          * requested [streamIndex] or the best pick. Null when the stream has no
-         * sound, as [openOrNull] answers. Movable, as [openMovable]'s are.
+         * sound, as [openOrNull] answers.
          */
-        internal fun openLane(demux: SharedDemux, streamIndex: Int?): AudioDecoder? {
+        internal fun openLane(demux: SharedDemux, streamIndex: Int?, movable: Boolean = false): AudioDecoder? {
             val index = streamIndex ?: demux.bestAudio.takeIf { it >= 0 } ?: return null
             if (demux.audioTracks.none { it.streamIndex == index }) {
                 throw LibavException("stream $index is not an audio track of the stream")
             }
             val info = demux.streams[index]
-            val arena = Arena.ofShared()
+            val arena = if (movable) Arena.ofShared() else Arena.ofConfined()
             val lane = try {
                 demux.lane(index)
             } catch (t: Throwable) {

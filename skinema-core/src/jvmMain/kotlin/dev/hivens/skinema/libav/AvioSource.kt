@@ -21,7 +21,18 @@ import java.lang.invoke.MethodHandles
  * the decode session. skinema does no I/O of its own here -- every byte
  * comes from the consumer's [MediaSource].
  */
-internal class AvioSource(arena: Arena, private val source: MediaSource) {
+internal class AvioSource(
+    arena: Arena,
+    private val source: MediaSource,
+    /**
+     * Whether the demuxer may ask [source] to move. Installing the seek
+     * callback is what tells FFmpeg it can, and a demuxer that believes it
+     * reads ahead and goes back for what it skipped: on a source that then
+     * refuses, a WAV lost its first 8192 frames. The callback stays either way,
+     * since it is also how the size is asked.
+     */
+    seekable: Boolean = true,
+) {
 
     private val scratch = ByteArray(LibavAbi.AVIO_BUFFER_SIZE)
 
@@ -57,6 +68,13 @@ internal class AvioSource(arena: Arena, private val source: MediaSource) {
             throw LibavException("avio_alloc_context returned NULL")
         }
         context = ctx
+        if (!seekable) {
+            val field = ctx.reinterpret(LibavAbi.AvioContext.SEEKABLE + JAVA_INT.byteSize())
+            check(field.get(JAVA_INT, LibavAbi.AvioContext.SEEKABLE) == LibavAbi.AvioContext.AVIO_SEEKABLE_NORMAL) {
+                "AVIOContext.seekable is not where this build of the bindings expects it"
+            }
+            field.set(JAVA_INT, LibavAbi.AvioContext.SEEKABLE, 0)
+        }
     }
 
     /**

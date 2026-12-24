@@ -159,10 +159,18 @@ internal class TempoFilter(
         // reclaims them per build, so a reset (seek, loop wrap, scrub) does
         // not pile them up in the session arena until close.
         Arena.ofConfined().use { strings ->
+            // The layout [process] stamps on every frame, by its name. The two
+            // have to agree or the graph refuses the first frame, and the order
+            // of the channels is nothing to a stretcher: the bytes come back in
+            // the order they went in.
+            val layout = strings.allocate(LibavAbi.ChannelLayout.SIZEOF)
+            Libav.avChannelLayoutDefault(layout, format.channels)
+            val name = strings.allocate(64)
+            Libav.checkAv(Libav.avChannelLayoutDescribe(layout, name, name.byteSize()), "av_channel_layout_describe")
             src = createFilter(
                 strings, "abuffer", "in",
                 "time_base=1/$sampleRate:sample_rate=$sampleRate:" +
-                    "sample_fmt=${sampleFormatName(format.encoding)}:channel_layout=${format.layout}",
+                    "sample_fmt=${sampleFormatName(format.encoding)}:channel_layout=${name.getString(0)}",
             )
             val atempo = createFilter(strings, "atempo", "atempo", "tempo=$tempo")
             sink = createFilter(strings, "abuffersink", "out", null)

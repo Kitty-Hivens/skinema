@@ -16,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** One file's sound going on into the next on the same line, sample behind sample. */
@@ -203,8 +204,12 @@ class SoundJoinTest {
             assertEquals(NextFate.RETURNED, pipeline.takeNext(next).get(5, TimeUnit.SECONDS))
             assertTrue(clock.mediaNanos() >= at, "the old file must not go back")
             assertEquals(1_000_000_000L, pipeline.durationNanos)
-            // Handed over again it starts with the samples it had already given.
-            pipeline.setNext(next)
+            assertTrue(awaitTrue { pipeline.hasEnded }, "the old file must play out")
+            val rest = samples(one).let { it.copyOfRange(it.size - it.size / 4, it.size) }
+            assertContentEquals(rest, sink.bytes.let { it.copyOfRange(it.size - rest.size, it.size) }, "to its own last sample")
+            // Played later it starts with the samples it had already given.
+            assertNull(pipeline.setSource(next.input, alone = true, ahead = next).get(5, TimeUnit.SECONDS))
+            pipeline.videoLanded(0)
             assertTrue(awaitTrue { pipeline.hasEnded }, "it must play out")
             val all = samples(two)
             assertContentEquals(all, sink.bytes.let { it.copyOfRange(it.size - all.size, it.size) }, "all of the next file")
@@ -236,6 +241,80 @@ class SoundJoinTest {
             pipeline.videoLanded()
             assertTrue(awaitTrue { sink.flushes == 1 }, "where one meant for this file does")
         } finally {
+            pipeline.close()
+        }
+    }
+
+    /** The press is about the file being heard, and what the line holds of the next one is not in its way. */
+    @Test
+    fun `a rate change over the join acts on the file being heard`() {
+        Fixtures.assumeDecodeEnvironment()
+        val one = tone("one.flac", 440)
+        val two = tone("two.flac", 660)
+        val sink = FakePcmSink().apply { positionFrames.set(0) }
+        val pipeline = AudioPipeline(ResolvedInput.File(one), sink)
+        try {
+            val clock = assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
+            pipeline.setNext(prepared(two))
+            val whole = 44_100 * checkNotNull(sink.format).bytesPerFrame
+            assertTrue(awaitTrue { sink.totalBytes == 2 * whole }, "both must be written")
+            sink.positionFrames.set(22_050)
+            pipeline.setTempo(2.0)
+            // Half of the old file and all of the next, at twice the speed.
+            assertTrue(awaitTrue { sink.flushes == 1 && sink.bytesSinceLastFlush > whole * 7 / 10 }, "got ${sink.bytesSinceLastFlush * 100 / whole}% of a file")
+            assertEquals(1_000_000_000L, pipeline.durationNanos, "the old file is what is heard")
+            assertTrue(clock.mediaNanos() in 490_000_000L..700_000_000L, "at ${clock.mediaNanos()}")
+        } finally {
+            pipeline.close()
+        }
+    }
+
+    @Test
+    fun `a track switch over the join is one of the file being heard`() {
+        Fixtures.assumeDecodeEnvironment()
+        val one = Fixtures.generate(
+            dir.resolve("tracks.mka"),
+            "-f", "lavfi", "-t", "1", "-i", "sine=frequency=440:sample_rate=44100",
+            "-f", "lavfi", "-t", "1", "-i", "sine=frequency=880:sample_rate=44100",
+            "-map", "0:a", "-map", "1:a", "-c:a", "flac", "-disposition:a:0", "default",
+        )
+        val sink = FakePcmSink().apply { positionFrames.set(0) }
+        val pipeline = AudioPipeline(ResolvedInput.File(one), sink)
+        try {
+            assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
+            pipeline.setNext(prepared(tone("two.flac", 660)))
+            val whole = 44_100 * checkNotNull(sink.format).bytesPerFrame
+            assertTrue(awaitTrue { sink.totalBytes == 2 * whole }, "both must be written")
+            sink.positionFrames.set(22_050)
+            pipeline.selectTrack(1)
+            assertTrue(awaitTrue { pipeline.activeAudioTrack == 1 }, "its other track")
+            assertTrue(awaitTrue { sink.bytesSinceLastFlush in whole * 14 / 10..whole * 16 / 10 }, "half of it and the whole of the next file")
+        } finally {
+            pipeline.close()
+        }
+    }
+
+    /** The refused track must cost the one that plays on nothing, not even what the line held of it. */
+    @Test
+    fun `a refused track leaves every sample of the one playing`() {
+        Fixtures.assumeDecodeEnvironment()
+        val file = Fixtures.generate(
+            dir.resolve("short-second.mka"),
+            "-f", "lavfi", "-t", "2", "-i", "sine=frequency=440:sample_rate=44100",
+            "-f", "lavfi", "-t", "0.3", "-i", "sine=frequency=880:sample_rate=44100",
+            "-map", "0:a", "-map", "1:a", "-c:a", "flac", "-disposition:a:0", "default",
+        )
+        val sink = RecordingSink(bufferFrames = 13_230)
+        val pipeline = AudioPipeline(ResolvedInput.File(file), sink)
+        try {
+            val clock = assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
+            assertTrue(awaitTrue { clock.mediaNanos() > 700_000_000L })
+            pipeline.selectTrack(1)
+            assertTrue(awaitTrue { pipeline.hasEnded }, "it must play out")
+            assertEquals(0, pipeline.activeAudioTrack)
+            assertContentEquals(samples(file), sink.bytes)
+        } finally {
+            sink.close()
             pipeline.close()
         }
     }
