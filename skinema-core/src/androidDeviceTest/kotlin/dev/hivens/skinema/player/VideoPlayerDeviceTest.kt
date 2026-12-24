@@ -321,7 +321,9 @@ class VideoPlayerDeviceTest {
 
     @Test
     fun aNextFileThatWillNotPlayIsRefusedAndTheEndIsAnEnd() {
-        val p = player("long-with-sound.mp4")
+        // Nothing here reads the frames, and a silent player nobody watches
+        // stops itself unless told to keep time.
+        val p = player("long-with-sound.mp4", unwatched = WhenUnwatched.KeepTime)
         awaitFrame(p)
         p.setNextSource(MediaInput.File(Path.of("/nonexistent/skinema.mp4")))
         awaitTrue(what = "the refusal") { p.sourceFailure != null }
@@ -336,7 +338,7 @@ class VideoPlayerDeviceTest {
 
     @Test
     fun loopingOutranksTheNextFileAndASwitchDropsIt() {
-        val p = player("red-h264.mp4", loop = true)
+        val p = player("red-h264.mp4", loop = true, unwatched = WhenUnwatched.KeepTime)
         awaitFrame(p)
         p.setNextSource(file("green-vp9.webm"))
         awaitTrue(what = "the hand-over") { p.nextSource != null }
