@@ -564,16 +564,18 @@ jobs:
       # A DATED release, not the rolling `latest` one. BtbN keeps only the
       # lines upstream still builds, so when a line is dropped the asset leaves
       # `latest` and this step began answering 404 on every branch at once,
-      # with nothing in this repository having changed. A dated tag keeps the
-      # bytes the pin names until the pin itself moves, and the hash is here
+      # with nothing in this repository having changed. And the last build of a
+      # MONTH, because those are the dated ones that stay: the daily ones are
+      # deleted after two weeks, which is the same 404 with a delay. A dated tag
+      # keeps the bytes the pin names until the pin itself moves, and the hash is here
       # for the reason the Gradle wrapper's is: a replaced asset must not pass
       # silently. From the release's own checksums.sha256. Both follow the
       # FFmpeg pin (ROADMAP section 4).
       - name: Install ffmpeg CLI (fixtures)
         run: |
           curl -fsSL --retry 3 -o ffmpeg.tar.xz \
-            https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-09-12-43/ffmpeg-n9.1-16-gc287508b84-linux64-gpl-9.1.tar.xz
-          echo "fdb4dd608bbd9acdc38015358ab09f7b8c1c2be04a28147027666157ce833b1c  ffmpeg.tar.xz" | sha256sum -c -
+            https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz
+          echo "1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173  ffmpeg.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           tar -xJf ffmpeg.tar.xz -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
           echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
