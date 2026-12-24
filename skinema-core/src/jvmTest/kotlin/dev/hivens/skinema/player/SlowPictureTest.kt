@@ -1,42 +1,100 @@
 package dev.hivens.skinema.player
 
 import dev.hivens.skinema.audio.ChannelPreference
-import dev.hivens.skinema.core.PlaybackClock
+import dev.hivens.skinema.core.MediaClock
 import dev.hivens.skinema.libav.MediaInput
 import java.nio.file.Path
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
- * A machine that decodes in time and cannot turn every frame into a picture:
- * a GPU whose frames take longer to download and convert than they last.
+ * A player whose clock gets ahead of what it can show: a machine that decodes
+ * in time and cannot turn every frame into a picture, or a file played faster
+ * than that. Time here is the test's own, moved a stride at a time.
  */
 class SlowPictureTest {
 
+    /** A clock that stands where it is put. */
+    private class HandClock : MediaClock {
+        private val now = AtomicLong(0)
+
+        @Volatile
+        override var isPaused = true
+            private set
+
+        override fun start(atMediaNanos: Long) {
+            now.set(atMediaNanos)
+            isPaused = false
+        }
+
+        override fun pause() {
+            isPaused = true
+        }
+
+        override fun resume() {
+            isPaused = false
+        }
+
+        override fun seek(mediaNanos: Long) = now.set(mediaNanos)
+
+        override fun mediaNanos(): Long = now.get()
+
+        fun advance(nanos: Long) {
+            now.addAndGet(nanos)
+        }
+    }
+
+    private fun awaitTrue(deadlineMs: Long = 10_000, condition: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + deadlineMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return true
+            Thread.sleep(5)
+        }
+        return condition()
+    }
+
     /**
-     * Fifty frames a second, and a picture that takes 50 ms to make. One frame
-     * in three or four can be shown, and each of those in its own time. Shown
-     * late instead, they fall a quarter of a second behind within half a
-     * second and stay there.
+     * Time moves three and a half frames at a stride. Each stride leaves one
+     * frame more than a frame late, one that is still within its own time, and
+     * one that is early. Made into pictures all the same, the late ones are a
+     * quarter of everything shown, and each of them goes up after the frame
+     * that should have replaced it was due.
      */
     @Test
-    fun `pictures that cannot all be made are shown on time, not all late`() {
+    fun `a frame that would go up after its successor is due is not made into a picture`() {
         val period = 20_000_000L
-        val source = ScriptedFrameSource(frameCount = 400, periodNanos = period, convertMillis = 50)
+        val clock = HandClock()
+        val lateAtPicture = Collections.synchronizedList(mutableListOf<Long>())
+        val source = ScriptedFrameSource(
+            frameCount = 400,
+            periodNanos = period,
+            onConvert = { index -> lateAtPicture += clock.mediaNanos() - index * period },
+        )
         VideoPlayer(
-            MediaInput.File(Path.of("scripted")), false, false, PlaybackClock(), null, 1, null, WhenUnwatched.KeepTime, false, 1f, ChannelPreference.Source,
+            MediaInput.File(Path.of("scripted")), false, false, clock, null, 1, null, WhenUnwatched.KeepTime, false, 1f, ChannelPreference.Source,
         ) { source }.use { p ->
-            val settled = System.nanoTime() + 1_500_000_000L
-            val until = settled + 1_500_000_000L
-            val late = mutableListOf<Long>()
-            while (System.nanoTime() < until) {
-                val frame = p.acquireFrame()
-                if (frame != null && System.nanoTime() >= settled) late += (p.positionNanos() - frame.ptsNanos) / 1_000_000
-                Thread.sleep(1)
+            assertTrue(awaitTrue { p.acquireFrame() != null }, "playback must start")
+            // The clock is started behind the first picture, and a stride taken
+            // before that would be taken back.
+            assertTrue(awaitTrue { p.state is VideoPlayer.State.Playing }, "state=${p.state}")
+            repeat(30) {
+                clock.advance(period * 7 / 2)
+                val firstNotDue = (clock.mediaNanos() / period).toInt() + 1
+                assertTrue(
+                    awaitTrue { source.maxStartedIndex.get() >= firstNotDue },
+                    "the player must get as far as frame $firstNotDue, and is at ${source.maxStartedIndex.get()}",
+                )
+                p.acquireFrame()
             }
-            assertTrue(late.size >= 10, "pictures must keep coming, ${late.size} did in a second and a half")
-            val onTime = late.count { it < 100 }
-            assertTrue(onTime * 5 >= late.size * 4, "most pictures must be near their time, and they were this late, in ms: $late")
         }
+        // The first two have no frame before them to give a period.
+        val judged = lateAtPicture.drop(2)
+        assertTrue(judged.size >= 30, "a picture must be made at every stride, ${judged.size} were in thirty")
+        // Not none: a machine that stalls between two pictures for longer than
+        // the guard waits is owed one whatever its time.
+        val late = judged.count { it > period }
+        assertTrue(late * 10 <= judged.size, "$late of ${judged.size} pictures were made more than a frame late, in ms: ${judged.map { it / 1_000_000 }}")
     }
 }

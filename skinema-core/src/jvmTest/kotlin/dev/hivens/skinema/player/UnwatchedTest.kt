@@ -66,6 +66,15 @@ class UnwatchedTest {
     }
 
     /**
+     * How far the clock is turned at a time to pile pictures up in a mailbox
+     * nobody reads. A quarter of a frame, so that the frames come due one by
+     * one and each is published: turned by two frames at a time, half of them
+     * are left out as too late to show, and what is published can run short of
+     * the count the notice waits for before the file runs out.
+     */
+    private val UNREAD_STRIDE_MS = 25L
+
+    /**
      * The explicit switch, and the policy a background wants: the timeline
      * stops with the picture and carries on from there. What proves the
      * decoding stopped is the source's own count -- the state alone would
@@ -435,7 +444,7 @@ class UnwatchedTest {
             player.reportVisible(null)
             assertTrue(
                 awaitTrue(15_000) {
-                    advance(200)
+                    advance(UNREAD_STRIDE_MS)
                     player.state is VideoPlayer.State.Paused
                 },
                 "an unread mailbox must be noticed once the report is withdrawn, state=${player.state}",
@@ -462,7 +471,7 @@ class UnwatchedTest {
             // and the notice is about frames thrown away rather than time.
             assertTrue(
                 awaitTrue(15_000) {
-                    advance(200)
+                    advance(UNREAD_STRIDE_MS)
                     player.state is VideoPlayer.State.Paused
                 },
                 "an unread mailbox must be noticed, state=${player.state}",
