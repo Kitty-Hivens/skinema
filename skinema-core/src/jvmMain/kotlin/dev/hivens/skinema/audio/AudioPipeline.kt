@@ -329,6 +329,15 @@ internal class AudioPipeline(
     var failure: Throwable? = null
         private set
 
+    /**
+     * Why the first file gives nothing to hear: no track this build decodes, or
+     * one that gave not a sample. Null for a file that could be heard, which one
+     * on a machine with no device still is. Set before [clockFuture] resolves.
+     */
+    @Volatile
+    var nothingToHear: Throwable? = null
+        private set
+
     // The same as the reads meet it, which is ahead of what is heard: over a
     // join it is the next file's, and this one still plays to its end. Owned by
     // the audio thread.
@@ -653,11 +662,13 @@ internal class AudioPipeline(
             input.openSound(initialTrack, movable = true)
         } catch (t: Throwable) {
             failure = t
+            nothingToHear = t
             runCatching { sink.close() }.onFailure { Debug.trace("audio sink close after the open refused", it) }
             finish()
             return
         }
         if (opened == null) {
+            nothingToHear = LibavException("${input.label} carries no sound this build can play")
             runCatching { sink.close() }.onFailure { Debug.trace("audio sink close for a file with no sound", it) }
             finish()
             return
@@ -729,6 +740,7 @@ internal class AudioPipeline(
         val first = reading(input) { checkNotNull(decoder).nextChunk() }
         if (first == null) {
             failure = brokenRead
+            nothingToHear = brokenRead ?: LibavException("the sound of ${input.label} gives no samples")
             clockFuture.complete(null)
             return
         }

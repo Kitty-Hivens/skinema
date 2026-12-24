@@ -1,13 +1,12 @@
 package dev.hivens.skinema.player
 
 import dev.hivens.skinema.audio.PcmFormat
-import dev.hivens.skinema.audio.ChannelPreference
 import dev.hivens.skinema.audio.FakePcmSink
 import dev.hivens.skinema.audio.PacedPcmSink
 import dev.hivens.skinema.audio.PcmSink
 import dev.hivens.skinema.libav.Fixtures
 import dev.hivens.skinema.libav.MediaInput
-import dev.hivens.skinema.libav.NoVideoStreamException
+import dev.hivens.skinema.libav.MediaSource
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
@@ -135,36 +134,59 @@ class FramelessPlaybackTest {
     /**
      * A frameless lap that cannot be measured has to end rather than turn.
      *
-     * Both marks go at once here: an audio side that never opened a stream
-     * sets its ended flag together with the flag saying it is gone, and with
-     * no track there is no duration to fall back on either. The lap then reads
-     * as finished on every pass, and looping on that answer wrapped to zero
-     * ten times a second for as long as the file stayed open -- the position
+     * With no device nothing says when the sound is over, and a stream that does
+     * not say how long it is leaves nothing to read the end off either. The lap
+     * then reads as finished on every pass, and looping on that answer wrapped to
+     * zero ten times a second for as long as the file stayed open -- the position
      * pinned there, the state still reporting Playing, and nothing to tell a
      * consumer anything was wrong.
-     *
-     * The pair is reached through the frame-source seam rather than a fixture.
-     * What has to exist is a container this build can neither show nor play,
-     * and the seam states that in one line where a file would have to lean on
-     * a codec no build is promised to lack.
      */
     @Test
     fun `a looping frameless lap with nothing to measure ends instead of spinning`() {
         Fixtures.assumeDecodeEnvironment()
-        // Video only, so the audio side finds no stream and never gets a
-        // duration; the seam then takes the picture away as well.
-        val noSound = Fixtures.generate(
-            dir.resolve("nosound.mp4"),
-            "-f", "lavfi", "-i", "color=c=black:s=32x32:r=5", "-t", "1",
-            "-c:v", "libx264", "-preset", "ultrafast",
+        val bytes = Files.readAllBytes(
+            Fixtures.generate(dir.resolve("unmeasured.wav"), "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "3", "-f", "wav", "-c:a", "pcm_s16le"),
         )
-        VideoPlayer(
-            MediaInput.File(noSound), true, true, null, NoDevice(), 1, null, WhenUnwatched.Freeze, false, 1f, ChannelPreference.Source,
-        ) { throw NoVideoStreamException("nothing this player can show") }.use { player ->
+        // The sizes a WAV states, taken out of it as a recorder still running leaves them.
+        for (at in (4..7) + (bytes.indexOfData() + 4..bytes.indexOfData() + 7)) bytes[at] = -1
+        val unmeasured = object : MediaSource {
+            var at = 0
+            override fun seek(position: Long): Long = position.also { at = it.toInt().coerceAtMost(bytes.size) }
+            override fun read(dst: ByteArray, offset: Int, length: Int): Int {
+                if (at == bytes.size) return -1
+                val n = minOf(length, bytes.size - at)
+                bytes.copyInto(dst, offset, at, at + n)
+                at += n
+                return n
+            }
+        }
+        VideoPlayer(MediaInput.Stream(unmeasured), loop = true, audio = true, sink = NoDevice()).use { player ->
             assertTrue(
                 awaitTrue(5_000) { player.state is VideoPlayer.State.Ended },
-                "a lap with nothing to measure must end rather than turn, state=${player.state}",
+                "a lap with nothing to measure must end rather than turn, state=${player.state} duration=${player.durationNanos}",
             )
+            assertNull(player.durationNanos, "or this measured nothing")
+        }
+    }
+
+    private fun ByteArray.indexOfData(): Int = (0..size - 4).first { String(this, it, 4, Charsets.US_ASCII) == "data" }
+
+    /**
+     * What a queue met when its first item was a container with nothing in it to
+     * play: Ended, as for a song that had been heard, and silence from every
+     * item after it, since the sound side had left with the first.
+     */
+    @Test
+    fun `a file with nothing to show and nothing to hear fails the player`() {
+        Fixtures.assumeDecodeEnvironment()
+        val srt = dir.resolve("cues.srt").also { Files.writeString(it, "1\n00:00:00,000 --> 00:00:01,000\nHello\n\n") }
+        val subtitles = Fixtures.generate(dir.resolve("subtitles.mkv"), "-i", srt.toString(), "-c:s", "srt")
+        for (loop in listOf(false, true)) {
+            VideoPlayer(MediaInput.File(subtitles), loop = loop, audio = true, sink = NoDevice()).use { player ->
+                assertTrue(awaitTrue(5_000) { player.state is VideoPlayer.State.Failed }, "state=${player.state}")
+                val cause = assertIs<VideoPlayer.State.Failed>(player.state).cause
+                assertTrue("subtitles.mkv" in cause.message.orEmpty(), "names the file: $cause")
+            }
         }
     }
 

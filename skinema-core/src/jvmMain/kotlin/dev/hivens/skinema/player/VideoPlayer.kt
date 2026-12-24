@@ -1348,7 +1348,17 @@ actual class VideoPlayer internal constructor(
             // promises it degrades to silent playback on the wall clock and
             // runs the usual lifecycle. Asking only for audio to have been
             // REQUESTED separates the two.
-            if (audioPipeline != null && t is NoVideoStreamException) {
+            //
+            // A file that gives neither is no file to play. Ended is what it used
+            // to read, as if it had been heard to its end, and the sound side had
+            // gone with it: every file after it played on in silence, with
+            // nothing anywhere to say so.
+            val unheard = if (t is NoVideoStreamException) audioPipeline?.nothingToHear else null
+            if (unheard != null) {
+                val why = LibavException("${resolved.label} gives nothing to show and nothing to hear: ${unheard.message}")
+                publishState(State.Failed(why.apply { initCause(unheard) }))
+                tearDownSides()
+            } else if (audioPipeline != null && t is NoVideoStreamException) {
                 // No video stream: frameless mode, with or without sound.
                 frameless = true
                 durationNanos = audioPipeline.durationNanos

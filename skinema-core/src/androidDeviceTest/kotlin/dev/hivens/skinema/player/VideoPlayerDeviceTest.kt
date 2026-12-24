@@ -208,6 +208,13 @@ class VideoPlayerDeviceTest {
     }
 
     @Test
+    fun aFileWithNothingToShowAndNothingToHearFails() {
+        val p = player("only-subs.mkv", audio = true)
+        awaitTrue(what = "Failed") { p.state is VideoPlayer.State.Failed }
+        assertTrue("nothing to hear" in assertIs<VideoPlayer.State.Failed>(p.state).cause.message.orEmpty(), "${p.state}")
+    }
+
+    @Test
     fun aSoundPlayerKeepsItsShapeThroughAVideo() {
         val p = player("sine-aac.m4a", audio = true, loop = true)
         awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }

@@ -124,7 +124,7 @@ val state: VideoPlayer.State   // @Volatile, read anywhere
 | `Paused`  | Frozen; the last frame stays on screen. Also how a player reads while it has paused itself for a picture nobody takes, see below. |
 | `Seeking` | A landing is in flight (a loading affordance can show).                                                                           |
 | `Ended`   | EOF with nothing left to play -- see below.                                                                                       |
-| `Failed`  | `Failed(cause: Throwable)` -- open or mid-decode error.                                                                           |
+| `Failed`  | `Failed(cause: Throwable)` -- open or mid-decode error, or a first file with nothing in it to show or to hear.                    |
 | `Closed`  | `close()` has run.                                                                                                                |
 
 `Ended` is not only for non-looping files: a looping player ends too

@@ -2122,8 +2122,14 @@ actual class VideoPlayer actual constructor(
                     // for want of one: it applies now.
                     applyWatch(if (presentingSaid) presenting else reportedVisible ?: true)
                 }
-                // Nothing to show and nothing asked to be heard: the desktop
-                // fails here too, since there is nothing to play.
+                // Nothing to show and nothing to hear, or nothing asked to be
+                // heard: the desktop fails here too, since there is nothing to
+                // play.
+                val heard = groups.any { it.type == C.TRACK_TYPE_AUDIO && it.isSupported(true) }
+                if (!hasVideo && audio && !heard) {
+                    fail(LibavException("${resolved?.label} gives nothing to show and nothing to hear"))
+                    return
+                }
                 if (!hasVideo && !audio) {
                     fail(NoVideoStreamException("${resolved?.label} carries no video stream, and the player was made without sound"))
                     return

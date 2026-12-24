@@ -35,6 +35,11 @@ as the guide's does. A stream asked for just before a close is closed.
 read of it has been heard, as the guide always said. It used to end. A damaged
 packet costs itself and not the rest of the sound.
 
+**A first file with nothing to show and nothing to hear fails the player.** A
+container of subtitles alone, or a song in a codec the build does not carry, read
+`Ended` as if it had been heard, and every file after it played without sound. A
+file like that later in a queue is refused, as before.
+
 **`seekBy` counts from the position.** On a player with no picture it counted
 from the last seek, and with one it was wrong behind a hidden window and where
 the sound outlasts the picture. A seek on a sound-only player with no audio

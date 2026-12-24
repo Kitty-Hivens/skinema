@@ -48,7 +48,8 @@ expect class VideoPlayer(
      * Decode and play the file's sound. The sound then masters the clock.
      * Files without sound, and machines without a device, play silent on the
      * wall clock. Files without a picture play frameless: [acquireFrame] stays
-     * null while [state] runs the usual lifecycle.
+     * null while [state] runs the usual lifecycle. A file with neither, or with
+     * neither that this build can decode, is [State.Failed].
      */
     audio: Boolean = false,
     /**
