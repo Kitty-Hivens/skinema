@@ -58,7 +58,8 @@ the video stream, sends ours to the decoder, and on input EOF sends a
 NULL flush packet so the decoder drains. Packets a software fallback still
 owes (see below) go out first, ahead of anything new from the demuxer. The whole format zoo collapses
 at one swscale chokepoint: decoded YUV becomes RGBA8888 in
-`convertCurrentFrame`. The swscale and destination buffers are reused
+`RgbaConverter`, which `convertCurrentFrame` hands every picture that is
+not tone-mapped. The swscale and destination buffers are reused
 across frames (allocating per frame would churn the GC), and the
 destination array can be the caller's `target` when it is the right
 size -- that is how the pacer hands a frame straight into the mailbox
@@ -140,6 +141,28 @@ downloads it with `av_hwframe_transfer_data` into a software frame, and
 everything downstream -- swscale, the tone-map, the RGBA contract -- is
 identical to the software path. What the GPU buys is the decode, not a
 zero-copy path to the screen.
+
+**NV12 goes to RGBA through planar 4:2:0 on x86.** A device hands an
+eight-bit picture down as NV12, and swscale on x86 has no converter written
+for NV12 to RGBA: it takes its general path, which is five times the cost
+of the planar one. `rgbaSourceFormat` therefore has such a picture repacked
+first, by a second context that only moves the chroma apart. Measured on
+swscale 10.5, one thread, a 4K picture:
+
+| Conversion              | Cost    |
+|-------------------------|---------|
+| NV12 to RGBA            | 36 ms   |
+| NV12 to planar 4:2:0    | 2 ms    |
+| planar 4:2:0 to RGBA    | 7.5 ms  |
+| P010 to RGBA            | 27 ms   |
+| P010 by way of planar   | 38 ms   |
+
+At 1080p the first three are 9.1, 0.2 and 1.9 ms. Ten bits gain nothing,
+so they keep the direct route. ARM is left on the direct route too:
+swscale carries NEON converters for NV12 there, which has not been measured
+here. Measure again when the FFmpeg pin moves. `RgbaConverterTest` holds the
+two routes to the same picture on frames built in memory, since no runner
+has a device to download one from.
 
 **A download failure costs a picture, not the session.** It was fatal by
 design, on the reasoning that decoding on the device has nothing to fall
@@ -232,7 +255,7 @@ rotation is a draw-time transform in `VideoSurface`.
 swscale's silent default is BT.601 / limited range for everything, so
 every BT.709 (HD) file decoded through the wrong matrix (a small but
 measurable shift, strongest in saturated greens) and full-range streams
-came out with crushed levels. `ensureColorspaceDetails` reads each
+came out with crushed levels. `RgbaConverter.ensureColorspaceDetails` reads each
 frame's declared `colorspace` (YUV matrix) and `color_range` and calls
 `sws_setColorspaceDetails` when they change. Untagged streams take the
 convention players agree on: HD geometry means BT.709, smaller means

@@ -284,37 +284,14 @@ actual class VideoDecoder private constructor(
     // allocated on the first hw frame.
     private var swFrame = MemorySegment.NULL
 
-    // swscale state, (re)built lazily on the first frame and on any
-    // mid-stream geometry/format change.
-    private var swsCtx = MemorySegment.NULL
-    private var swsWidth = 0
-    private var swsHeight = 0
-    private var swsFormat = Int.MIN_VALUE
-    private var swsColorspace = Int.MIN_VALUE
-    private var swsRange = Int.MIN_VALUE
-    /**
-     * Holds the buffers whose size is the current geometry's, so they can be
-     * released when it changes. The session arena cannot free one segment, and
-     * these were taken from it: a stream that switches resolution -- MPEG-TS,
-     * an adaptive segment boundary -- kept every buffer it had ever used for
-     * the life of the decoder, several megabytes a switch and no ceiling. That
-     * ends as a native out-of-memory, which arrives as a killed process rather
-     * than an exception something could catch.
-     *
-     * Taken at the first conversion rather than at the open, because it is
-     * confined to the thread that converts, and the open can be another's.
-     */
-    private var swsArena: Arena? = null
-    private var dstData = MemorySegment.NULL
-    private var dstStride = MemorySegment.NULL
-    private var rgbaNative = MemorySegment.NULL
-    private var rgbaHeap = ByteArray(0)
+    // Every picture that is not tone-mapped reaches RGBA through this.
+    private val rgba = RgbaConverter()
 
     // HDR (PQ/HLG) path: a parallel swscale context outputs 16-bit RGBA64
     // so the transfer is inverted before 8-bit quantization, then a pure-
     // Kotlin ToneMapper writes the SDR 8-bit result into its OWN hdrOutHeap
-    // -- never the SDR rgbaHeap, whose size ensureSws caches and early-
-    // returns on (a shared buffer would mis-size a later SDR frame). Built
+    // -- never the array [rgba] keeps, whose size it caches and returns
+    // early on (a shared buffer would mis-size a later SDR frame). Built
     // lazily on the first HDR frame; hdrFallback latches the SDR path if the
     // 16-bit context cannot be created.
     private var hdrCtx = MemorySegment.NULL
@@ -640,31 +617,7 @@ actual class VideoDecoder private constructor(
         if (!hdrFallback && isHdrTransfer(trc) && ensureHdr(src, width, height, format, trc)) {
             return toneMappedFrame(src, width, height, target)
         }
-        ensureSws(width, height, format)
-        ensureColorspaceDetails(src, width, height)
-
-        // Checked, because the destination is not empty when this fails.
-        // The arena zero-fills, so a refusal on the first frame publishes a
-        // fully transparent black picture; on any later one it re-publishes
-        // whatever the buffer still holds -- the PREVIOUS frame -- as if it
-        // were newly decoded. Either way the picture stops while the position
-        // runs on and the state stays Playing, which is the one failure this
-        // pipeline is built never to produce.
-        Libav.checkAv(
-            Libav.swsScale(
-                swsCtx,
-                src.asSlice(LibavAbi.Frame.DATA),
-                src.asSlice(LibavAbi.Frame.LINESIZE),
-                0,
-                height,
-                dstData,
-                dstStride,
-            ),
-            "sws_scale(decode)",
-        )
-        val out = target?.takeIf { it.size == rgbaHeap.size } ?: rgbaHeap
-        MemorySegment.copy(rgbaNative, JAVA_BYTE, 0, out, 0, out.size)
-        return RgbaFrame(width, height, currentPtsNanos(src), out)
+        return RgbaFrame(width, height, currentPtsNanos(src), rgba.convert(src, width, height, format, target))
     }
 
     /**
@@ -758,71 +711,6 @@ actual class VideoDecoder private constructor(
         return (ptsToNanos(pts, timeBaseNum, timeBaseDen) - startTimeNanos).coerceAtLeast(0L)
     }
 
-    private fun ensureSws(width: Int, height: Int, format: Int) {
-        if (swsCtx != MemorySegment.NULL && width == swsWidth && height == swsHeight && format == swsFormat) return
-        if (swsCtx != MemorySegment.NULL) Libav.swsFreeContext(swsCtx)
-
-        swsCtx = Libav.swsGetContext(width, height, format, width, height, LibavAbi.AV_PIX_FMT_RGBA, LibavAbi.SWS_BILINEAR)
-        if (swsCtx == MemorySegment.NULL) {
-            throw LibavException("sws_getContext refused ${width}x$height format=$format")
-        }
-        swsArena?.close()
-        val sized = Arena.ofConfined().also { swsArena = it }
-        val bytes = width.toLong() * height * 4
-        // swscale's packed-output writer emits whole SIMD blocks, rounding the
-        // row width up to the block, so it spills past the last row for a width
-        // that is not block-aligned (e.g. 1080). Pad the native destination so
-        // the spill lands in slack, not the next heap allocation -- an unpadded
-        // buffer corrupts the heap, surfacing as an abort far from here.
-        rgbaNative = sized.allocate(bytes + SWS_WRITE_PADDING)
-        rgbaHeap = ByteArray(bytes.toInt())
-        // sws_scale takes plane arrays; RGBA is single-plane, slots 1..7 NULL/0.
-        dstData = sized.allocate(ADDRESS, 8)
-        dstData.setAtIndex(ADDRESS, 0, rgbaNative)
-        dstStride = sized.allocate(JAVA_INT, 8)
-        dstStride.setAtIndex(JAVA_INT, 0, width * 4)
-        // Cached LAST, once everything it describes exists. Published first,
-        // an OutOfMemoryError on the heap buffer above -- 33 MB at 4K, 132 at
-        // 8K -- left the cache saying "this context matches" while dstData
-        // still pointed into an arena that had just been closed, so every
-        // later frame took the early return and died on sws_scale instead.
-        swsWidth = width
-        swsHeight = height
-        swsFormat = format
-        // A fresh context starts from swscale's defaults; force the next
-        // ensureColorspaceDetails to reapply the stream's own values.
-        swsColorspace = Int.MIN_VALUE
-        swsRange = Int.MIN_VALUE
-    }
-
-    /**
-     * Keeps the conversion's YUV matrix and sample range in step with what
-     * the frames declare. Without this swscale converts everything with
-     * its BT.601/limited defaults -- subtly wrong colors on every BT.709
-     * (HD) file, crushed levels on full-range streams.
-     */
-    private fun ensureColorspaceDetails(src: MemorySegment, width: Int, height: Int) {
-        val colorspace = src.get(JAVA_INT, LibavAbi.Frame.COLORSPACE)
-        val range = src.get(JAVA_INT, LibavAbi.Frame.COLOR_RANGE)
-        if (colorspace == swsColorspace && range == swsRange) return
-        val coefficients = Libav.swsGetCoefficients(swsCoefficientsFor(colorspace, width, height))
-        val srcFullRange = if (range == LibavAbi.AVCOL_RANGE_JPEG) 1 else 0
-        // RGBA output is always full range. Sources without a YUV matrix
-        // (paletted gif, rgba apng) answer a negative and swscale keeps
-        // its defaults, which is correct there.
-        val applied = Libav.swsSetColorspaceDetails(swsCtx, coefficients, srcFullRange, coefficients, 1, 0, SWS_UNIT, SWS_UNIT)
-        // Cached AFTER the call, not before it. Written first, a refusal for
-        // any reason other than the no-matrix case above left the cache
-        // saying "applied" for a geometry where it never was, and every later
-        // frame took the early return -- so one refused call meant the whole
-        // stream converted with swscale's defaults instead of the file's own
-        // matrix. The tone-map path next door already checked its return.
-        if (applied >= 0) {
-            swsColorspace = colorspace
-            swsRange = range
-        }
-    }
-
     /** PQ and HLG are the only transfers the tone-mapper handles. */
     private fun isHdrTransfer(trc: Int): Boolean =
         trc == LibavAbi.AVCOL_TRC_SMPTE2084 || trc == LibavAbi.AVCOL_TRC_ARIB_STD_B67
@@ -834,7 +722,7 @@ actual class VideoDecoder private constructor(
      * the staging buffers, and a [ToneMapper] for the transfer. Returns
      * false -- and latches [hdrFallback] -- if the 16-bit context cannot be
      * built, so playback degrades to the (washed-out) SDR path instead of
-     * failing. Rebuilds on any geometry/format/colour change, like ensureSws.
+     * failing. Rebuilds on any geometry/format/colour change, like [RgbaConverter].
      */
     private fun ensureHdr(src: MemorySegment, width: Int, height: Int, format: Int, trc: Int): Boolean {
         val colorspace = src.get(JAVA_INT, LibavAbi.Frame.COLORSPACE)
@@ -876,7 +764,7 @@ actual class VideoDecoder private constructor(
         toneMapper = ToneMapper(
             if (trc == LibavAbi.AVCOL_TRC_ARIB_STD_B67) ToneMapper.HdrTransfer.HLG else ToneMapper.HdrTransfer.PQ,
         )
-        // Cached last, for the reason ensureSws gives.
+        // Cached last, for the reason RgbaConverter gives.
         hdrWidth = width
         hdrHeight = height
         hdrFormat = format
@@ -941,9 +829,8 @@ actual class VideoDecoder private constructor(
     actual override fun close() {
         if (!closed.compareAndSet(false, true)) return
         dropPacketsInFlight()
-        swsArena?.close()
+        rgba.close()
         hdrArena?.close()
-        if (swsCtx != MemorySegment.NULL) Libav.swsFreeContext(swsCtx)
         if (hdrCtx != MemorySegment.NULL) Libav.swsFreeContext(hdrCtx)
         // The free functions take T** and null the pointer; one scratch slot.
         val ptrPtr = arena.allocate(ADDRESS)
@@ -978,17 +865,6 @@ actual class VideoDecoder private constructor(
     actual companion object {
 
         private val NO_PIXELS = ByteArray(0)
-
-        /**
-         * Slack after a swscale destination. Its packed writer can spill up to
-         * one 16-pixel SIMD block past a non-block-aligned width; sized for the
-         * widest output (RGBA64, 8 B/px -> 128 B), so both the RGBA and RGBA64
-         * targets are covered.
-         */
-        private const val SWS_WRITE_PADDING = 128L
-
-        /** 1.0 in swscale's 16.16 fixed point (brightness/contrast/saturation). */
-        private const val SWS_UNIT = 1 shl 16
 
         /**
          * How many packets a device-picked decoder may take without a frame
