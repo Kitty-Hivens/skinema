@@ -30,6 +30,14 @@ channels: JavaSound has no gain control for such a line, and that is where mp3,
 aac, opus and vorbis usually end up. `JavaSoundSink` now scales the samples
 itself there.
 
+**A machine that cannot make every picture shows the ones it can, on time.** A
+file whose frames decode in time but cost more to convert than they last (4K60
+on a modest GPU, or any file sped up far enough) fell a quarter of a second
+behind and then showed about six frames a second, most of the work thrown away.
+Frames that would reach the screen after their successor is due are now left
+out before they are converted. The same file shows about thirty-five a second,
+within a frame of the sound.
+
 **Hardware-decoded pictures cost a quarter of the CPU time on x86.** A device
 hands a picture down as NV12, and swscale on x86 converts that to RGBA the slow
 way: 36 ms for a 4K picture and 9 for a 1080p one, more than the decode it

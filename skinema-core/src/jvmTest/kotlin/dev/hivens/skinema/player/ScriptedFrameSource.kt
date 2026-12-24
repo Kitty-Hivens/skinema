@@ -53,6 +53,8 @@ class ScriptedFrameSource(
      * [VideoPlayer.hardwareActive] is the only thing that can report it.
      */
     private val hardwareUntilFirstLoss: Boolean = false,
+    /** How long a conversion takes, for a machine that decodes faster than it can make pictures. */
+    private val convertMillis: Long = 0L,
 ) : FrameSource {
 
     /** Conversions that raised instead of producing pixels. */
@@ -106,6 +108,7 @@ class ScriptedFrameSource(
             lostPictures.incrementAndGet()
             throw LostPictureException("scripted lost picture at frame $lastIndex")
         }
+        if (convertMillis > 0) Thread.sleep(convertMillis)
         return fill(target, lastIndex)
     }
 

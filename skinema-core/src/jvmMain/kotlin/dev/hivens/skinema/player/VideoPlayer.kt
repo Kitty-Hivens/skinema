@@ -631,6 +631,15 @@ actual class VideoPlayer internal constructor(
     @Volatile
     private var lastPublishGapNanos = 0L
 
+    // The pts of the frame decoded before this one, which with this one's says
+    // how long a frame stays up. Owned by the decode thread.
+    private var decodedBeforePts = Long.MIN_VALUE
+
+    // What turning a frame into a picture has been costing: the conversion, and
+    // on a GPU the wait for the device and the download before it. Smoothed.
+    // Owned by the decode thread.
+    private var pictureCostNanos = 0L
+
     // Decode ran out of stream but the pacer may still hold the tail;
     // the EOF actions (loop wrap, park, Ended) wait for that drain.
     private var eofPending = false
@@ -2067,6 +2076,8 @@ actual class VideoPlayer internal constructor(
         seekInFlight = false
         stateBeforeSeek.set(null)
         lapProducedFrames = false
+        decodedBeforePts = Long.MIN_VALUE
+        pictureCostNanos = 0L
         stepBackRun = null
         landedPts = -1L
         intendedPositionNanos = 0L
@@ -2450,6 +2461,8 @@ actual class VideoPlayer internal constructor(
                 eofPending = true
                 continue
             }
+            val periodNanos = if (decodedBeforePts == Long.MIN_VALUE) 0L else frame.ptsNanos - decodedBeforePts
+            decodedBeforePts = frame.ptsNanos
             if (rejoinFloorPts != Long.MIN_VALUE) {
                 // Behind the picture already on screen: see [rejoinClock].
                 if (frame.ptsNanos <= rejoinFloorPts) continue
@@ -2466,6 +2479,19 @@ actual class VideoPlayer internal constructor(
                 // re-judge -- deciding twice double-drops.
                 if (!shouldPublishLateFrame(lateNanos, System.nanoTime() - lastPublishWallNanos)) continue
                 enqueue(decoder, frame, forced = true)
+                continue
+            }
+            // A machine that cannot make every picture makes the ones that
+            // still land in their own time, and leaves out the rest before
+            // paying for them. Shown late instead, each one puts the next
+            // further behind, up to the catch-up above, where most of what is
+            // converted is thrown away for being late: a 4K60 file on a GPU
+            // that needs 28 ms a picture showed six a second, a third of a
+            // second behind. The same wall-time guard keeps a picture coming
+            // where even this is too much.
+            if (!landsInTime(lateNanos, pictureCostNanos, rate, periodNanos) && !clockSettling() &&
+                System.nanoTime() - lastPublishWallNanos < CHASE_PUBLISH_INTERVAL_NANOS
+            ) {
                 continue
             }
             enqueue(decoder, frame, forced = false)
@@ -2516,6 +2542,7 @@ actual class VideoPlayer internal constructor(
         val cell = queue.writeCell()
         val bytes = raw.width * raw.height * 4
         if (cell.rgba.size != bytes) cell.rgba = ByteArray(bytes)
+        val started = System.nanoTime()
         val converted = try {
             decoder.convertLast(cell.rgba)
         } catch (_: LostPictureException) {
@@ -2534,6 +2561,7 @@ actual class VideoPlayer internal constructor(
             if (hardwareActive && !decoder.hardwareActive()) hardwareActive = false
             return
         }
+        pictureCostNanos += (System.nanoTime() - started - pictureCostNanos) / 4
         // On a size mismatch convertLast falls back to its internal reused
         // buffer, which must never be enqueued -- the next decode would
         // overwrite it. The pre-sizing above makes this branch dead in
@@ -3930,6 +3958,27 @@ internal const val CHASE_DROP_NANOS = 250_000_000L
  * overloaded machine degrades to a slideshow, not a freeze.
  */
 internal const val CHASE_PUBLISH_INTERVAL_NANOS = 150_000_000L
+
+/**
+ * The longest one frame is taken to stay up. A wider gap between two decoded
+ * frames is a seek or another file, and says nothing about the frame rate.
+ */
+internal const val LONGEST_FRAME_NANOS = 1_000_000_000L
+
+/**
+ * Whether a frame [lateNanos] past its time now, with [pictureCostNanos] still
+ * to pay for its picture, reaches the screen in its own time: before the frame
+ * after it is due, [periodNanos] later. One that does not is better left out
+ * than shown, since the next one can still be on time.
+ *
+ * Measured in frames and not in milliseconds, so that a file of ten frames a
+ * second keeps a frame that is 50 ms late, which a file of sixty has no use
+ * for. The cost is wall time, and at [rate] the clock covers that much more or
+ * less of the file while it is paid. A period that says nothing lets every
+ * frame in, which is every first frame after the decoder moved.
+ */
+internal fun landsInTime(lateNanos: Long, pictureCostNanos: Long, rate: Float, periodNanos: Long): Boolean =
+    periodNanos !in 1..LONGEST_FRAME_NANOS || lateNanos + (pictureCostNanos * rate).toLong() <= periodNanos
 
 /**
  * Whether a frame that missed its presentation time still converts and

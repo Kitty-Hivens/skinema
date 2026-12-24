@@ -2369,7 +2369,12 @@ and a release that moves it says so in its notes, as 0.10.0 did.
   publish policy, where frames later than 250 ms drop unconverted, a
   starvation guard surfaces one per 150 ms, so a chase costs bare
   decode and an overloaded machine degrades to a slideshow instead of
-  a freeze.
+  a freeze. Refined 2026-12-24: the 250 ms rule answers a clock jump and
+  not a machine that decodes in time and cannot make every picture, which
+  sat at the threshold showing six frames a second with most conversions
+  thrown away. The fill side now leaves out a frame that would land after
+  its successor is due (`landsInTime`), and the slideshow is what is left
+  for a machine that cannot even decode in time.
 - ~~Whether Nexira's existing background "animated" path (Coil) migrates to
   skinema or stays separate until skinema proves itself~~ settled by the
   consumer rather than by this file, and settled the way it hoped: the two

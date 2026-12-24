@@ -91,6 +91,19 @@ slot. Two constants shape it:
   publish. So a catch-up run after a clock jump costs bare decode
   (frames drop unconverted) but still surfaces ~1 frame per 150ms, and
   an overloaded machine degrades to a slideshow instead of a freeze.
+- Before that, on the fill side, `landsInTime`: a frame is turned into a
+  picture only if it would reach the screen before its successor is due,
+  counting what the picture costs (a smoothed measure of the conversion,
+  and on a GPU of the download before it). One that would not is left out
+  unconverted, under the same 150 ms guard. This is what a machine that
+  decodes in time and cannot make every picture runs on: it shows the
+  frames it can, each within a frame of its time, where showing all of
+  them late ended in the catch-up above with most conversions thrown
+  away. Measured on a 4K60 file whose pictures cost 28 ms each on a GPU:
+  six a second and a third of a second behind before, about thirty-five a
+  second and 25 ms behind after. The first frame after the decoder moved
+  has no period to be judged by and is always let in, so a lap or a
+  landing always shows.
 
 EOF, loop wrap and Ended all wait for the pacer to drain the queue tail
 first (`eofPending`). A backward clock jump without a seek is read as a
