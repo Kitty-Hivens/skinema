@@ -88,21 +88,27 @@ jobs:
           # hwaccel. That row is left where it was on purpose: there the two are
           # meant to RUN, and two skips appearing would be exactly the silence
           # the ceiling exists to make loud.
+          #
+          # And by one more, on every row, when a device's pictures were held
+          # to the software ones over a run of frames, mapped and transferred
+          # alike. That needs frames that come back from a device, so it skips
+          # on macos-arm64 as well, where the device opens and then decodes in
+          # software.
           - os: ubuntu-latest
             platform: linux-x64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 32
+            maxSkipped: 33
           - os: ubuntu-24.04-arm
             platform: linux-arm64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 32
+            maxSkipped: 33
           - os: windows-latest
             platform: windows-x64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 36
+            maxSkipped: 37
           # windows-arm64 is here for the clean-PATH step below, which is the
           # only proof a bundle resolves its runtime imports from itself. The
           # natives workflow's own acceptance run cannot give it: that one
@@ -112,7 +118,7 @@ jobs:
             platform: windows-arm64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 36
+            maxSkipped: 37
           # Twenty-two measured, and every one of them named: twelve that need a
           # real output line, as everywhere else in this matrix; four decode
           # cases that need frames on the device, since VideoToolbox opens here
@@ -149,7 +155,7 @@ jobs:
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
             hwaccel: "1"
-            maxSkipped: 23
+            maxSkipped: 24
           # The musl bundles are published like every other platform and were
           # the only ones no test here ever loaded. They run inside Alpine,
           # because the question is whether a musl JVM can load them, which a
@@ -161,13 +167,13 @@ jobs:
             tier: full
             libc: musl
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 32
+            maxSkipped: 33
           - os: ubuntu-24.04-arm
             platform: linux-musl-arm64
             tier: full
             libc: musl
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 32
+            maxSkipped: 33
           # The tier the consumer actually ships, run through the same suite.
           # Every other row here takes `full`, which nobody deploys: the
           # launcher takes `decode`, and until this row existed that tier saw
@@ -196,7 +202,7 @@ jobs:
             platform: linux-x64
             tier: decode
             caps: decode,subs,dvbsub,cea608,webp,encav1,encopus,formats
-            maxSkipped: 49
+            maxSkipped: 50
           # Seven platforms, every one of them tested here. macos-x64 used to be
           # the eighth and the only untested one, and it is no longer built.
     runs-on: ${{ matrix.os }}
