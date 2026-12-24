@@ -345,29 +345,36 @@ internal class AudioPipeline(
 
     /**
      * Ends the read this side has been stuck in for [stuckNanos], if it is in
-     * one. The input goes with it, so it is for a caller that has something
-     * else to play.
+     * one, and not if it reads [sparing]. The input goes with it, so it is for a
+     * caller that has something else to play.
      */
-    fun breakStuckRead(stuckNanos: Long) {
+    fun breakStuckRead(stuckNanos: Long, sparing: ResolvedInput? = null) {
         val since = readingSince
         if (since == 0L || System.nanoTime() - since < stuckNanos) return
-        readingFrom?.interrupt()
+        readingFrom?.takeIf { it !== sparing }?.interrupt()
+    }
+
+    /** Runs [read] on [from] where [breakStuckRead] can find it. */
+    private inline fun <T> marking(from: ResolvedInput, read: () -> T): T {
+        readingFrom = from
+        readingSince = System.nanoTime()
+        try {
+            return read()
+        } finally {
+            readingSince = 0L
+            readingFrom = null
+        }
     }
 
     /** Runs [read] on [from], remembering what broke it. Null then, as at the end of the file. */
     private inline fun <T> reading(from: ResolvedInput, read: () -> T?): T? {
         if (brokenRead != null) return null
-        readingFrom = from
-        readingSince = System.nanoTime()
         return try {
-            read()
+            marking(from, read)
         } catch (t: Throwable) {
             Debug.trace("reading the sound", t)
             brokenRead = t
             null
-        } finally {
-            readingSince = 0L
-            readingFrom = null
         }
     }
 
@@ -1579,7 +1586,7 @@ internal class AudioPipeline(
         // asks nothing of the line, so a track that will not open costs the
         // listener nothing at all.
         val next = try {
-            input.openSound(streamIndex, movable = true)
+            marking(input) { input.openSound(streamIndex, movable = true) }
         } catch (_: Throwable) {
             null
         } ?: return
@@ -1606,7 +1613,7 @@ internal class AudioPipeline(
         // Before the line lets go of anything, or a refusal here would have cost
         // the track that plays on what the line held of it.
         val probe = try {
-            cropAt(next, pos)
+            marking(input) { cropAt(next, pos) }
         } catch (t: Throwable) {
             Debug.trace("the new track would not be read at the playhead", t)
             null

@@ -636,10 +636,7 @@ actual class VideoPlayer actual constructor(
     actual fun pause() = post {
         // Nothing runs while the player waits for its next file, and the press
         // is about what comes: that one starts paused.
-        if (waitingForNext()) {
-            pausedInHold = true
-            return@post
-        }
+        if (waitingForNext()) pausedInHold = true
         userPaused = true
         if (clip != null) freezeClip() else player?.let(::stopNow)
         recomputeState()
@@ -661,10 +658,7 @@ actual class VideoPlayer actual constructor(
     }
 
     actual fun resume() = post {
-        if (waitingForNext()) {
-            pausedInHold = false
-            return@post
-        }
+        pausedInHold = false
         userPaused = false
         if (clip != null) {
             resumeClip()
@@ -678,7 +672,8 @@ actual class VideoPlayer actual constructor(
             setVideoDisabled(true)
             stopMode = StopMode.KEPT
         }
-        if (p.playbackState == Player.STATE_ENDED) {
+        // Waiting for its next file, that is what it goes on with.
+        if (p.playbackState == Player.STATE_ENDED && !waitingForNext()) {
             // A forward-only stream that ended is over: going back to its start
             // is a seek it cannot take.
             if (!seekable) return@post
@@ -706,6 +701,8 @@ actual class VideoPlayer actual constructor(
     }
 
     private fun seekTo(target: Long, exact: Boolean) {
+        // Back in this file, a pause pressed at its end is this file's.
+        pausedInHold = false
         if (clip != null) {
             // Every frame of an image can be reached, so exact or not lands
             // on the frame showing at the target.
@@ -1007,7 +1004,7 @@ actual class VideoPlayer actual constructor(
         // Held until the switch has resolved it, so a close in between closes
         // it rather than leaving it to nobody.
         pendingSwitches += input
-        post { switchWhenShaped(input, ++switchesAsked, ++filesAsked, System.nanoTime() + SHAPE_WAIT_LIMIT_NANOS) }
+        post { startSwitch(input) }
     }
 
     // Switches asked for, over, and the last one that took, counted in the
@@ -1053,41 +1050,69 @@ actual class VideoPlayer actual constructor(
         return true
     }
 
+    // What the last switch asked for and not over yet is to. On the player thread.
+    private var switchingTo: MediaInput? = null
+
+    private fun startSwitch(input: MediaInput) {
+        val order = ++switchesAsked
+        val asked = ++filesAsked
+        if (switchingTo == input) {
+            // Asked for again while it is on its way. Nothing opens it twice.
+            switchesOver++
+            return
+        }
+        switchingTo = input
+        switchWhenShaped(input, order, asked, System.nanoTime() + SHAPE_WAIT_LIMIT_NANOS, claimed = false)
+    }
+
+    /** The switch asked for as the [order]th has been answered, whichever way. */
+    private fun switchOver(input: MediaInput) {
+        switchesOver++
+        if (switchingTo == input) switchingTo = null
+    }
+
+    /** Closes a stream nothing is going to play, unless something is: it may have been asked for more than once. */
+    private fun discardUnused(input: MediaInput) {
+        if (input != source && input != nextSource && input != switchingTo) input.discard()
+    }
+
     /** Whether the player does not know yet if it has a picture: a forward-only stream says so only in its track report. */
     private fun shapeUnknown(): Boolean = resolved is ResolvedInput.Live && !shapeSettled && player != null
 
-    private fun switchWhenShaped(input: MediaInput, order: Int, asked: Int, deadline: Long): Unit = post {
+    private fun switchWhenShaped(input: MediaInput, order: Int, asked: Int, deadline: Long, claimed: Boolean): Unit = post {
         // A forward-only stream tells its shape only through the track report,
         // and the switch keeps that shape: it waits for the report, and not for
         // ever, since a feed that has not started may never send one.
         // The same for a file that is being checked as the next one: it is the
         // file to switch to once it is known to play, and nothing opens it twice.
         val handedOver = nextSource == input
-        if (shapeUnknown() || handedOver && upcoming == null) {
-            if (System.nanoTime() > deadline) {
-                switchesOver++
-                pendingSwitches -= input
-                if (!handedOver) input.discard()
-                reportRefusal(LibavException("the stream playing never said what it carries, so a switch could not keep its shape"), asked)
-                return@post
-            }
-            handler.postDelayed({ switchWhenShaped(input, order, asked, deadline) }, SHAPE_WAIT_MILLIS)
+        if (order < lastSwitchTaken || claimed && source == input) {
+            // One asked for later is playing, or this file is: its turn came by
+            // itself while the switch to it waited.
+            switchOver(input)
+            pendingSwitches -= input
+            discardUnused(input)
             return@post
         }
-        if (order < lastSwitchTaken) {
-            // One asked for later is playing.
-            switchesOver++
-            pendingSwitches -= input
-            input.discard()
+        if (shapeUnknown() || handedOver && upcoming == null) {
+            if (System.nanoTime() > deadline) {
+                switchOver(input)
+                pendingSwitches -= input
+                discardUnused(input)
+                val why = if (shapeUnknown()) "the stream playing never said what it carries, so a switch could not keep its shape" else "the file handed over took too long to check"
+                reportRefusal(LibavException(why), asked)
+                return@post
+            }
+            handler.postDelayed({ switchWhenShaped(input, order, asked, deadline, claimed || handedOver) }, SHAPE_WAIT_MILLIS)
             return@post
         }
         if (alreadyPlaying(input, asked)) {
-            switchesOver++
+            switchOver(input)
             return@post
         }
         pendingSwitches -= input
         upcoming?.takeIf { it.wanted == input }?.let { file ->
-            switchesOver++
+            switchOver(input)
             lastSwitchTaken = order
             unqueueNext()
             forgetNext()
@@ -1121,8 +1146,10 @@ actual class VideoPlayer actual constructor(
                     it.close()
                 }
                 post {
-                    switchesOver++
-                    reportRefusal(refusal, asked)
+                    switchOver(input)
+                    // Unless one asked for later plays by now: nobody is waiting
+                    // to hear about this one.
+                    if (order > lastSwitchTaken) reportRefusal(refusal, asked)
                 }
                 return@execute
             }
@@ -1130,7 +1157,13 @@ actual class VideoPlayer actual constructor(
             val image = picture && isImageFile(opened)
             val info = if (image) null else readContainer(opened)
             post {
-                switchesOver++
+                switchOver(input)
+                if (order < lastSwitchTaken) {
+                    // One asked for later was open already and did not wait.
+                    streams.values.remove(opened)
+                    opened.close()
+                    return@post
+                }
                 lastSwitchTaken = order
                 // What was to follow the file being left goes with it. One
                 // asked for since is waiting for this switch to be over.
@@ -1159,9 +1192,9 @@ actual class VideoPlayer actual constructor(
     }
 
     /** Plays [file] in place of whatever is playing. */
-    private fun play(file: Checked, asked: Int) {
+    private fun play(file: Checked, asked: Int, keepPause: Boolean = false) {
         // A player that had ended plays the next file, as on the desktop.
-        if (isOver()) userPaused = pausedInHold
+        if (isOver() && !keepPause && !pausedInHold) userPaused = false
         pausedInHold = false
         everReady = false
         seekPending = false
@@ -1290,7 +1323,7 @@ actual class VideoPlayer actual constructor(
             // file that was playing before it. Or a later hand-over has.
             if (input != null) {
                 pendingSwitches -= input
-                input.discard()
+                discardUnused(input)
             }
             return@post
         }
@@ -1299,8 +1332,11 @@ actual class VideoPlayer actual constructor(
             pendingSwitches -= input
             return@post
         }
-        if (input != null && alreadyPlaying(input, asked)) return@post
         dropNext()
+        if (input != null && alreadyPlaying(input, asked)) {
+            recomputeState()
+            return@post
+        }
         if (input == null) {
             pausedInHold = false
             noteChange()
@@ -1390,7 +1426,8 @@ actual class VideoPlayer actual constructor(
     /** Whether the player stands at its end for a next file that is still being checked. */
     private fun waitingForNext(): Boolean = nextSource != null && isOver()
 
-    // A pause pressed while it stood there.
+    // A pause pressed while it stood there, which is what tells it from one the
+    // file was under when a seek took it to its end: a switch lifts that one.
     private var pausedInHold = false
 
     /** Starts the next file from here, when the one playing is over and ExoPlayer has not gone on by itself. */
@@ -1400,8 +1437,7 @@ actual class VideoPlayer actual constructor(
         val asked = nextAsked
         leaveNext()
         // An end reached by a seek while paused is no reason to start playing.
-        pausedInHold = pausedInHold || userPaused
-        play(file, asked)
+        play(file, asked, keepPause = true)
         return true
     }
 
@@ -1840,7 +1876,7 @@ actual class VideoPlayer actual constructor(
             videoTrackDisabled = true
             stopMode = StopMode.KEPT
         }
-        if (clipEnded) landClip(0L)
+        if (clipEnded && !waitingForNext()) landClip(0L)
         if (clipRuns()) sampleClock(positionNanos(), System.nanoTime(), true)
         scheduleClip()
         recomputeState()

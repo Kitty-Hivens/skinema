@@ -33,8 +33,8 @@ internal class OpenedSource(
  */
 internal class NextSource(
     val wanted: MediaInput,
-    /** Which of the files asked for this is, counted from one. */
-    val order: Int,
+    /** Which of the files asked for this is, counted from one. Asked for again as something else it is a later one. */
+    var order: Int,
     private val picture: Boolean,
     private val sound: Boolean,
     private val openFrames: (ResolvedInput) -> FrameSource,

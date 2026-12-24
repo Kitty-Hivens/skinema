@@ -181,6 +181,104 @@ class FileChangeTest {
         }
     }
 
+    /** What is sent to the sound on a resume is a seek too, and a press right behind it counts from there. */
+    @Test
+    fun `seekBy straight after a resume counts from where it resumed`() {
+        Fixtures.assumeDecodeEnvironment()
+        val clip = Fixtures.generate(
+            dir.resolve("long.mkv"),
+            "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=20", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+            "-t", "8", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+        )
+        player(file(clip)).use { p ->
+            assertTrue(awaitTrue { p.acquireFrame(); p.positionNanos() > 1_500_000_000L })
+            p.pause()
+            assertTrue(awaitTrue { p.state is VideoPlayer.State.Paused })
+            p.resume()
+            p.seekBy(3_000_000_000L)
+            assertTrue(awaitTrue(2_000) { p.acquireFrame(); p.positionNanos() in 4_400_000_000L..5_600_000_000L }, "at ${p.positionNanos()}")
+        }
+    }
+
+    @Test
+    fun `a switch and the file to follow it play in that order, joined`() {
+        Fixtures.assumeDecodeEnvironment()
+        val one = tone("one.flac", "0.5")
+        val two = tone("two.flac", "0.6")
+        val three = tone("three.flac", "0.6")
+        for (fromEnd in listOf(false, true)) {
+            val sink = RecordingSink()
+            player(file(one), sink).use { p ->
+                if (fromEnd) assertTrue(awaitTrue { p.state is VideoPlayer.State.Ended })
+                else assertTrue(awaitTrue { p.positionNanos() > 350_000_000L })
+                // Slow enough to open that the file playing ends first.
+                val slow = Stream(two, free = 0)
+                p.setSource(MediaInput.Stream(slow))
+                p.setNextSource(file(three))
+                Thread.sleep(400)
+                assertEquals(file(one), p.source, "the one to follow does not come first")
+                val flushes = sink.flushes.get()
+                slow.gate.countDown()
+                assertTrue(awaitTrue { p.source is MediaInput.Stream }, "state=${p.state}")
+                assertTrue(awaitTrue { p.source == file(three) }, "state=${p.state}")
+                assertTrue(awaitTrue { p.state is VideoPlayer.State.Ended })
+                assertTrue(sink.flushes.get() - flushes <= 1, "the second follows the first with nothing in between, flushed ${sink.flushes.get() - flushes}")
+            }
+        }
+    }
+
+    @Test
+    fun `a file asked for after a refusal takes it back however it was asked for before`() {
+        Fixtures.assumeDecodeEnvironment()
+        val two = tone("two.flac", "2")
+        player(file(tone("one.flac", "5"))).use { p ->
+            p.setNextSource(file(two))
+            assertTrue(awaitTrue { p.nextSource != null })
+            p.setSource(file(dir.resolve("missing.flac")))
+            assertTrue(awaitTrue { p.sourceFailure != null })
+            p.setSource(file(two))
+            assertTrue(awaitTrue { p.source == file(two) && p.state is VideoPlayer.State.Playing })
+            assertNull(p.sourceFailure)
+        }
+    }
+
+    @Test
+    fun `a paused player seeked past its end ends, with a picture and without`() {
+        Fixtures.assumeDecodeEnvironment()
+        val one = tone("one.flac", "2")
+        for (clock in listOf(null, PlaybackClock())) {
+            VideoPlayer(file(one), loop = false, audio = true, sink = RecordingSink(), explicitClock = clock).use { p ->
+                assertTrue(awaitTrue { p.positionNanos() > 200_000_000L })
+                p.pause()
+                p.seek(9_000_000_000L)
+                assertTrue(awaitTrue(1_500) { p.state is VideoPlayer.State.Ended }, "state=${p.state}")
+                assertEquals(p.durationNanos, p.positionNanos())
+                p.seek(0)
+                assertTrue(awaitTrue(1_500) { p.state is VideoPlayer.State.Playing && p.positionNanos() in 200_000_000L..1_500_000_000L }, "state=${p.state} at ${p.positionNanos()}")
+            }
+        }
+    }
+
+    @Test
+    fun `quick pauses do not leave the position behind the sound`() {
+        Fixtures.assumeDecodeEnvironment()
+        val sink = RecordingSink()
+        player(file(tone("one.flac", "6")), sink).use { p ->
+            assertTrue(awaitTrue { p.positionNanos() > 300_000_000L })
+            repeat(12) {
+                p.pause()
+                if (it % 2 == 0) Thread.sleep(20)
+                p.resume()
+                Thread.sleep(60)
+            }
+            p.pause()
+            Thread.sleep(250)
+            val heard = sink.framePosition() * 1_000 / 44_100
+            val at = p.positionNanos() / 1_000_000
+            assertTrue(at - heard in -15..15, "the position reads ${at}ms with ${heard}ms heard")
+        }
+    }
+
     @Test
     fun `a stream that breaks fails the player with what broke it, once what was read is heard`() {
         Fixtures.assumeDecodeEnvironment()
