@@ -315,6 +315,16 @@ write path (bypassed at rate 1.0). Looping is drain-then-wrap: flush
 the stretcher, let the buffered tail play out, then seek to zero and
 re-anchor. Seeks crop the decoder output to the sample at the target.
 
+A source switch has two orders. Under a picture the line is stopped first
+and a file with no sound goes silent, since the picture is still something to
+play. With sound alone the file is opened and its first samples decoded
+before the line lets go of the old one, because only then can it be refused
+with the old one still playing. The decode thread waits for that answer
+without a limit, and breaks the new stream itself when a close arrives,
+since nothing else knows of it yet. A line that refuses the new file after
+the old one has left it is handed to device-loss recovery, which opens it
+again in the old file's shape.
+
 The **device-death watchdog** is a separate thread that judges a stall
 by how long one write has been outstanding; past a wall deadline it
 calls `detachToWallTime` and closes the line, so a silently dead device

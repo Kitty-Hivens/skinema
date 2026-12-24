@@ -16,6 +16,7 @@ import dev.hivens.skinema.libav.Chapter
 import dev.hivens.skinema.libav.FrameSource
 import dev.hivens.skinema.libav.FrameSources
 import dev.hivens.skinema.libav.HwAccel
+import dev.hivens.skinema.libav.LibavException
 import dev.hivens.skinema.libav.LostPictureException
 import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.libav.MediaSource
@@ -31,6 +32,7 @@ import dev.hivens.skinema.libav.settle
 import dev.hivens.skinema.subtitles.SubtitleOverlay
 import dev.hivens.skinema.subtitles.SubtitlePipeline
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -1431,7 +1433,11 @@ actual class VideoPlayer internal constructor(
         return next
     }
 
-    /** The frameless half of [switchSource]: no picture to open or to land. */
+    /**
+     * The frameless half of [switchSource]: no picture to open or to land, so
+     * the sound side is the one that says whether the file is taken. Until it
+     * has, nothing here changes, and a refusal leaves the player as it was.
+     */
     private fun switchFramelessSource(wanted: MediaInput) {
         val opened = try {
             wanted.resolve()
@@ -1440,11 +1446,15 @@ actual class VideoPlayer internal constructor(
             noteChange()
             return
         }
+        val refused = audioPipeline?.takeIf { it.alive }?.setSource(opened, alone = true)?.let { awaitSound(it, opened) }
+        if (refused != null) {
+            opened.release()
+            sourceFailure = refused
+            noteChange()
+            return
+        }
         val resumePlaying = state !is State.Paused
         publishState(State.Opening)
-        val sound = audioPipeline?.takeIf { it.alive }?.setSource(opened)
-        runCatching { sound?.get(SOURCE_SWITCH_BUDGET_MS, TimeUnit.MILLISECONDS) }
-            .onFailure { Debug.trace("waiting for the sound to change files", it) }
         opened.settle()
         resetForNewSource(wanted, opened)
         durationNanos = audioPipeline?.durationNanos
@@ -1452,6 +1462,27 @@ actual class VideoPlayer internal constructor(
         chapters = audioPipeline?.chapters ?: emptyList()
         coverArt = audioPipeline?.coverArt
         settleAfterSwitch(atNanos = 0L, resumePlaying = resumePlaying)
+    }
+
+    /**
+     * Waits for the sound side's answer to a switch with no picture in it.
+     *
+     * For as long as it takes, unlike the framed switch, which has a picture
+     * to go on with. Going on without the answer here would name a file as
+     * the one playing that is then refused. Only a close ends the wait, and it
+     * has to break the new stream itself, since the teardown does not know of
+     * an input that has not been taken yet.
+     */
+    private fun awaitSound(switched: CompletableFuture<Throwable?>, opened: ResolvedInput): Throwable? {
+        while (true) {
+            try {
+                return switched.get(100, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                if (!closing) continue
+                opened.interrupt()
+                return LibavException("the player was closed before it changed files")
+            }
+        }
     }
 
     /**

@@ -2,6 +2,7 @@ package dev.hivens.skinema.player
 
 import dev.hivens.skinema.audio.ChannelPreference
 import dev.hivens.skinema.audio.FakePcmSink
+import dev.hivens.skinema.audio.PacedPcmSink
 import dev.hivens.skinema.audio.PcmFormat
 import dev.hivens.skinema.audio.PcmSink
 import dev.hivens.skinema.core.AudioClock
@@ -11,11 +12,14 @@ import dev.hivens.skinema.libav.Fixtures
 import dev.hivens.skinema.libav.HwAccel
 import dev.hivens.skinema.libav.LibavException
 import dev.hivens.skinema.libav.MediaInput
+import dev.hivens.skinema.libav.MediaSource
 import dev.hivens.skinema.libav.ResolvedInput
 import dev.hivens.skinema.libav.VideoDecoder
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -459,6 +463,153 @@ class SourceSwitchAudioTest {
                 p.durationNanos!! / 100_000_000 * 100,
                 "the new file's duration must be published with the switch",
             )
+        }
+    }
+
+    private fun tone(name: String, seconds: String): Path = Fixtures.generate(
+        dir.resolve(name),
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", seconds, "-c:a", "libmp3lame",
+    )
+
+    /**
+     * The refusal a queue of music is built on. What each file is refused for
+     * differs, and what the player owes does not: the one playing plays on.
+     */
+    private fun refusedWhileSoundPlays(wanted: Path, describe: (Throwable) -> Unit = {}) {
+        val one = tone("playing.mp3", "4")
+        val next = tone("next.mp3", "1")
+        val sink = PacedPcmSink(bufferFrames = 4_410)
+        VideoPlayer(MediaInput.File(one), loop = false, audio = true, sink = sink).use { p ->
+            assertTrue(awaitTrue { p.positionNanos() > 200_000_000L }, "the first file must play")
+
+            p.setSource(MediaInput.File(wanted))
+            assertTrue(awaitTrue(3_000) { p.sourceFailure != null }, "the refusal must be reported, state=${p.state} source=${p.source}")
+            describe(p.sourceFailure!!)
+            assertEquals(MediaInput.File(one), p.source, "the file playing must not change")
+            assertIs<VideoPlayer.State.Playing>(p.state, "nor may the player stop")
+            assertEquals(4_000L, p.durationNanos!! / 100_000_000 * 100, "and it is still that file's duration")
+            val at = p.positionNanos()
+            assertTrue(at > 200_000_000L, "its position must not go back, at ${at / 1_000_000}ms")
+            assertTrue(awaitTrue(3_000) { p.positionNanos() > at + 500_000_000L }, "it must carry on, at ${p.positionNanos() / 1_000_000}ms")
+
+            p.setSource(MediaInput.File(next))
+            assertTrue(awaitTrue { p.source == MediaInput.File(next) }, "and the file after the refused one is taken")
+            assertNull(p.sourceFailure, "with nothing left of the refusal")
+        }
+    }
+
+    @Test
+    fun `a missing file leaves the sound that is playing alone`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        refusedWhileSoundPlays(dir.resolve("missing.mp3")) { assertTrue("missing.mp3" in it.message.orEmpty(), "names the file: $it") }
+    }
+
+    @Test
+    fun `a file that is no media leaves the sound that is playing alone`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        val text = dir.resolve("text.mp3").also { Files.writeString(it, "not a song\n".repeat(400)) }
+        refusedWhileSoundPlays(text)
+    }
+
+    @Test
+    fun `a file with a picture and no sound leaves the sound that is playing alone`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        val silent = Fixtures.generate(
+            dir.resolve("mute.mkv"),
+            "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10", "-t", "1",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast",
+        )
+        refusedWhileSoundPlays(silent)
+    }
+
+    @Test
+    fun `a refused file leaves a player with sound alone standing at its end`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        val one = tone("short.mp3", "1")
+        VideoPlayer(MediaInput.File(one), loop = false, audio = true, sink = FakePcmSink()).use { p ->
+            assertTrue(awaitTrue { p.state is VideoPlayer.State.Ended }, "the file must end first")
+            p.setSource(MediaInput.File(dir.resolve("missing.mp3")))
+            assertTrue(awaitTrue(3_000) { p.sourceFailure != null }, "the refusal must be reported, state=${p.state}")
+            assertIs<VideoPlayer.State.Ended>(p.state, "an end stays an end")
+            assertEquals(p.durationNanos, p.positionNanos(), "standing on the duration")
+        }
+    }
+
+    /**
+     * The file opens and the line will not take it. By then the old line is
+     * gone, so what the player owes is the old file back on a line of its own.
+     */
+    @Test
+    fun `a line that refuses the next file goes back to the sound that was playing`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        val one = tone("playing.mp3", "4")
+        val other = Fixtures.generate(
+            dir.resolve("other.mp3"),
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1", "-c:a", "libmp3lame",
+        )
+        val paced = PacedPcmSink(bufferFrames = 4_410)
+        val sink = object : PcmSink by paced {
+            override fun open(format: PcmFormat) {
+                require(format.sampleRate == 44_100) { "this line takes 44100 alone" }
+                paced.open(format)
+            }
+        }
+        VideoPlayer(MediaInput.File(one), loop = false, audio = true, sink = sink).use { p ->
+            assertTrue(awaitTrue { p.positionNanos() > 200_000_000L }, "the first file must play")
+            p.setSource(MediaInput.File(other))
+            assertTrue(awaitTrue(3_000) { p.sourceFailure != null }, "the refusal must be reported, state=${p.state}")
+            assertEquals(MediaInput.File(one), p.source, "the file playing must not change")
+            val at = p.positionNanos()
+            assertTrue(at in 200_000_000L..2_000_000_000L, "its position must hold, at ${at / 1_000_000}ms")
+            val written = paced.framePosition()
+            assertTrue(awaitTrue(3_000) { p.positionNanos() > at + 500_000_000L }, "it must carry on, at ${p.positionNanos() / 1_000_000}ms")
+            assertTrue(awaitTrue(3_000) { paced.framePosition() > written }, "with its sound reaching the line")
+        }
+    }
+
+    /**
+     * The switch waits for the sound side with no limit, so a stream that has
+     * stalled must not hold a close: nothing else knows of it yet to break it.
+     */
+    @Test
+    fun `a close breaks a stalled live stream the sound is still opening`() = closedWhileOpening(seekable = false)
+
+    /** Letting go of one that can seek waits for its readers, and the reader is what has stalled. */
+    @Test
+    fun `a close breaks a stalled seekable stream the sound is still opening`() = closedWhileOpening(seekable = true)
+
+    private fun closedWhileOpening(seekable: Boolean) {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeEncoder("libmp3lame")
+        val asked = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val stalled = object : MediaSource {
+            override fun seek(position: Long): Long = if (seekable) position else -1
+            override fun read(dst: ByteArray, offset: Int, length: Int): Int {
+                asked.countDown()
+                closed.await()
+                return -1
+            }
+            override fun close() = closed.countDown()
+        }
+        val p = VideoPlayer(MediaInput.File(tone("playing.mp3", "4")), loop = false, audio = true, sink = PacedPcmSink(bufferFrames = 4_410))
+        try {
+            assertTrue(awaitTrue { p.positionNanos() > 200_000_000L }, "the first file must play")
+            p.setSource(MediaInput.Stream(stalled))
+            assertTrue(asked.await(5, TimeUnit.SECONDS), "the sound must be reading the stream")
+            val began = System.nanoTime()
+            p.close()
+            assertTrue(closed.await(2, TimeUnit.SECONDS), "the stream must be closed")
+            assertTrue(awaitTrue(2_000) { p.state is VideoPlayer.State.Closed }, "and the player gone, state=${p.state}")
+            assertTrue(System.nanoTime() - began < 3_000_000_000L, "within the close's own budget")
+        } finally {
+            closed.countDown()
+            p.close()
         }
     }
 }

@@ -17,6 +17,13 @@ A sound-only player, and one seeked from its end into a stretch with sound and
 no picture, went back to `Ended` at once. A looping sound-only file could also
 turn the same lap twice.
 
+**A sound-only player refuses a file it cannot play.** `setSource` with a
+missing file, one that does not decode or one with no sound in it leaves the
+file that is playing alone and puts the cause in `sourceFailure`, as the guide
+says and as a player with a picture already did. It used to take the file, play
+nothing and end. A queue that skipped such a file by its `Ended` now has to look
+at `sourceFailure`: no `Ended` comes until the file before it is over.
+
 ## [0.10.1] - 2026-12-18
 
 **GraalVM native image support.** `skinema-core`'s jar now carries its own

@@ -5,6 +5,7 @@ import dev.hivens.skinema.core.AudioClock
 import dev.hivens.skinema.libav.AudioDecoder
 import dev.hivens.skinema.libav.AudioTrack
 import dev.hivens.skinema.libav.Chapter
+import dev.hivens.skinema.libav.LibavException
 import dev.hivens.skinema.libav.ResolvedInput
 import dev.hivens.skinema.libav.TempoFilter
 import dev.hivens.skinema.libav.openSound
@@ -100,7 +101,7 @@ internal class AudioPipeline(
         data object Resume : Command
         data class Seek(val ptsNanos: Long) : Command
         data class SwitchTrack(val streamIndex: Int) : Command
-        data class SetSource(val input: ResolvedInput, val done: CompletableFuture<Unit>) : Command
+        data class SetSource(val input: ResolvedInput, val alone: Boolean, val done: CompletableFuture<Throwable?>) : Command
         data class SetTempo(val tempo: Double) : Command
         data class VideoLanded(val atNanos: Long) : Command
         data object Close : Command
@@ -356,14 +357,22 @@ internal class AudioPipeline(
      * side afterwards, and a player that published them without waiting would
      * publish the previous file's. A pipeline that is no longer there completes
      * it at once, since nothing is going to happen either way.
+     *
+     * It completes with null, or with why the file was refused. Only a switch
+     * asked for [alone], with no picture beside the sound, can be refused: the
+     * file playing is then untouched. Under a picture a file this side cannot
+     * play goes silent instead, since there is still something to show.
      */
-    fun setSource(newInput: ResolvedInput): CompletableFuture<Unit> {
-        val done = CompletableFuture<Unit>()
+    fun setSource(newInput: ResolvedInput, alone: Boolean = false): CompletableFuture<Throwable?> {
+        val done = CompletableFuture<Throwable?>()
         if (!alive) {
-            done.complete(Unit)
+            done.complete(null)
             return done
         }
-        commands.put(Command.SetSource(newInput, done))
+        commands.put(Command.SetSource(newInput, alone, done))
+        // The thread can have gone between the check and the put, past the
+        // point where it answers what is queued.
+        if (!alive) releaseQueuedSwitches()
         return done
     }
 
@@ -498,7 +507,7 @@ internal class AudioPipeline(
     private fun releaseQueuedSwitches() {
         var queued = commands.poll()
         while (queued != null) {
-            (queued as? Command.SetSource)?.done?.complete(Unit)
+            (queued as? Command.SetSource)?.done?.complete(null)
             queued = commands.poll()
         }
     }
@@ -1048,8 +1057,13 @@ internal class AudioPipeline(
             true
         }
         is Command.SetSource -> {
-            switchSource(cmd.input)
-            cmd.done.complete(Unit)
+            try {
+                cmd.done.complete(switchSource(cmd.input, cmd.alone))
+            } finally {
+                // A throw ends this thread, and the caller is waiting. It is
+                // no refusal by then, so it is answered like a side that left.
+                cmd.done.complete(null)
+            }
             true
         }
         is Command.SetTempo -> {
@@ -1248,45 +1262,69 @@ internal class AudioPipeline(
      * The video side lands the first frame of the new file and reports it, and
      * only then does the line run, so the two start together instead of the
      * sound running out ahead of a picture that is still opening.
+     *
+     * Sound [alone] is where a file can be refused, so there the order is the
+     * other one: the new file is opened and its first samples decoded while
+     * the old one still stands, and only then does the line let go of it. The
+     * line plays out what it holds in the meantime.
+     *
+     * @return why the file was refused, or null when the switch went through.
      */
-    private fun switchSource(newInput: ResolvedInput) {
-        val theClock = clock ?: return
-        freezeSink()
-        flushLine()
-        pendingPcm = null
-        tempoFilter?.reset()
-        awaitingLanding = true
-        input = newInput
+    private fun switchSource(newInput: ResolvedInput, alone: Boolean): Throwable? {
+        val theClock = clock ?: return null
+        if (!alone) {
+            dropLine(theClock)
+            awaitingLanding = true
+            input = newInput
+        }
 
-        val next = try {
-            newInput.openSound(null)
-        } catch (_: Throwable) {
+        var next: AudioDecoder? = null
+        var refusal: Throwable? = null
+        val probe = try {
+            next = newInput.openSound(null)
+            next?.let { cropAt(it, 0L) }
+        } catch (t: Throwable) {
+            refusal = t
             null
         }
-        val probe = next?.let { cropAt(it, 0L) }
-        if (probe == null) {
+        if (next == null || probe == null) {
             runCatching { next?.close() }.onFailure { Debug.trace("closing a source with nothing at its start", it) }
+            if (alone) return refusal ?: LibavException("${newInput.label} carries no sound this build can play")
             goSilent(theClock)
-            return
+            return null
         }
+        val playedTo = if (alone) dropLine(theClock) else 0L
+        val shape = activeFormat
         // Open-new-before-close-old runs down to the device here as well. A
         // line that refuses everything the new file can be offered leaves this
         // side silent rather than dead: the thread and the sink stay, so a
         // later file this device can take still plays.
-        val opened = runCatching { openNegotiated(probe.format) }
-        if (opened.isFailure) {
-            Debug.trace("audio line open for source switch", opened.exceptionOrNull() ?: Throwable())
+        val crop = try {
+            val agreed = openNegotiated(probe.format)
+            if (agreed == probe.format) {
+                probe
+            } else {
+                next.convertLastAs(agreed)
+                cropAt(next, 0L) ?: error("the file cropped at its start and then would not crop again")
+            }
+        } catch (t: Throwable) {
+            Debug.trace("audio line open for source switch", t)
             runCatching { next.close() }.onFailure { Debug.trace("closing the source whose line would not open", it) }
-            goSilent(theClock)
-            return
+            if (!alone) {
+                goSilent(theClock)
+                return null
+            }
+            // The old file is still in hand and its line may not be, which is
+            // an outage like any other: recovery opens the line in the old
+            // file's shape and rejoins it where the clock carried it.
+            activeFormat = shape
+            theClock.seek(playedTo)
+            theClock.detachToWallTime(readDevice = false)
+            deviceLost = true
+            return t
         }
-        val agreed = opened.getOrThrow()
-        val crop = if (agreed == probe.format) {
-            probe
-        } else {
-            next.convertLastAs(agreed)
-            cropAt(next, 0L) ?: error("the file cropped at its start and then would not crop again")
-        }
+        awaitingLanding = true
+        input = newInput
         runCatching { decoder?.close() }.onFailure { Debug.trace("closing the source being switched away from", it) }
         decoder = next
         durationNanos = next.durationNanos
@@ -1309,6 +1347,21 @@ internal class AudioPipeline(
         if (DEBUG_SEEK) {
             System.err.println("[audio-source] ${newInput.label} rate=${crop.sampleRate} anchored=${crop.anchorNanos / 1_000_000}ms")
         }
+        return null
+    }
+
+    /**
+     * Stops the line and throws away what it holds, for a switch that is about
+     * to replace it. Answers how far the sound got, read between the two for
+     * the reason [switchTrack] gives.
+     */
+    private fun dropLine(theClock: AudioClock): Long {
+        freezeSink()
+        val playedTo = theClock.mediaNanos()
+        flushLine()
+        pendingPcm = null
+        tempoFilter?.reset()
+        return playedTo
     }
 
     /**
