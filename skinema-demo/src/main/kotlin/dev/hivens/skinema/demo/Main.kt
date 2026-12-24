@@ -241,16 +241,18 @@ private fun Deck(queue: Queue, options: Options, onKeys: ((KeyEvent) -> Boolean)
 @Composable
 private fun Stage(player: VideoPlayer, state: VideoPlayer.State, reading: Reading, file: Path, modifier: Modifier, onSkip: () -> Unit) {
     Box(modifier) {
-        // Behind the surface: a player with sound alone draws nothing over it,
-        // and a picture covers it.
-        Column(Modifier.align(Alignment.Center), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
-            reading.cover?.let { bytes ->
-                val bitmap = remember(bytes) { runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull() }
-                bitmap?.let { Image(it, contentDescription = null, modifier = Modifier.weight(1f, fill = false).padding(top = 24.dp)) }
+        // For a file with sound alone. A video is its own title, and one drawn
+        // under it would show past the edges of the picture.
+        if (!hasPicture(file)) {
+            Column(Modifier.align(Alignment.Center), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+                reading.cover?.let { bytes ->
+                    val bitmap = remember(bytes) { runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull() }
+                    bitmap?.let { Image(it, contentDescription = null, modifier = Modifier.weight(1f, fill = false).padding(top = 24.dp)) }
+                }
+                Text(reading.tag("title") ?: file.nameWithoutExtension, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                val by = listOfNotNull(reading.tag("artist"), reading.tag("album")).joinToString("  ·  ")
+                if (by.isNotEmpty()) Text(by, color = Faint, fontSize = 14.sp)
             }
-            Text(reading.tag("title") ?: file.nameWithoutExtension, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Medium)
-            val by = listOfNotNull(reading.tag("artist"), reading.tag("album")).joinToString("  ·  ")
-            if (by.isNotEmpty()) Text(by, color = Faint, fontSize = 14.sp)
         }
         VideoSurface(player, Modifier.fillMaxSize(), scale = VideoScale.Fit)
         when (state) {
@@ -276,21 +278,24 @@ private fun Reading.tag(name: String): String? = tags.entries.firstOrNull { it.k
 @Composable
 private fun Timeline(player: VideoPlayer, reading: Reading) {
     var drag by remember(player) { mutableStateOf<Long?>(null) }
+    var scrubbed by remember(player) { mutableStateOf(false) }
     val duration = reading.duration
     val at = drag ?: reading.position
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(clock(at), Modifier.width(76.dp), color = Ink, fontSize = 13.sp)
-        // Dragging scrubs on keyframes, which answer at once, and letting go
-        // settles on the exact frame.
+        // A press goes to the exact frame. Dragging on from it scrubs on
+        // keyframes, which answer at once, and letting go settles on the exact
+        // one again.
         Slider(
             value = if (duration > 0) (at.toFloat() / duration).coerceIn(0f, 1f) else 0f,
             onValueChange = {
                 val target = (it * duration).toLong()
+                scrubbed = drag != null
                 drag = target
-                player.seek(target, exact = false)
+                player.seek(target, exact = !scrubbed)
             },
             onValueChangeFinished = {
-                drag?.let { player.seek(it, exact = true) }
+                drag?.takeIf { scrubbed }?.let { player.seek(it, exact = true) }
                 drag = null
             },
             modifier = Modifier.weight(1f),
