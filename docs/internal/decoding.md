@@ -109,7 +109,8 @@ Two exceptions follow from the same facts:
   before Gen12, AMD before RDNA2, a Windows machine on the WARP adapter), or
   a profile or size the driver refuses. avcodec then asks for a format again
   without the hardware entry, and H.264 or VP9 carries on in software inside
-  the same decoder. The native AV1 decoder cannot, and its first packet
+  the same decoder, which is then opened again with its threads (below). The
+  native AV1 decoder cannot, and its first packet
   fails with ENOSYS. Measured for 4:4:4, for a width past the driver's limit
   and after a seek: exactly one packet consumed.
 
@@ -126,11 +127,8 @@ Two exceptions follow from the same facts:
   software decoder before letting the old one go, releases the device, and
   replays the packets the refused decoder was sent, which it has kept as
   references since the demuxer was last positioned (at most
-  `HELD_PACKET_LIMIT`). That is one packet for a decoder without frame
-  threads, and one for each thread for a decoder that has them, since its
-  first refusal comes out only once every thread has a packet. Nothing is
-  read twice, so a source that cannot seek loses nothing. `REQUIRE` fails
-  instead.
+  `HELD_PACKET_LIMIT`). Nothing is read twice, so a source that cannot seek
+  loses nothing. `REQUIRE` fails instead.
 
 The fallback is covered on every CI row by `SoftwareFallbackTest`, with no
 device behind either case. The native AV1 decoder is opened as a device
@@ -145,6 +143,25 @@ on a machine whose device makes it.
 The codec context is opened with `threads = auto` via one `av_opt_set`
 downcall -- the default is single-threaded, which put a 5.5s AV1 keyframe
 gap at ~1.5s of seek landing; threading cuts that roughly threefold.
+
+A context opened for a device is the exception: `thread_type = slice`, so no
+frame threads. Those run ahead of the frames handed out, and when a stream
+changes size or profile the thread that meets the change destroys the
+device's decoding context while frames decoded in it are still to be brought
+down. Bringing one down then asks the driver about a context that is gone.
+Over VAAPI on an Intel GPU that is a segfault inside `vaSyncSurface`: with a
+reader that holds each frame 4 ms, 18 of 36 runs of an H.264 file that changes
+size ended that way, HEVC and VP9 files did too, and none of 120 runs without
+frame threads did.
+A device loses nothing by it, because the threads of a hwaccel take turns at
+it (a 4K file decodes in the same time).
+
+Software decode loses two to three and a half times its speed by it, and a
+decoder opened for a device can turn out to decode in software. So when its
+first frame shows that, `leftTheDevice` opens the same decoder again with no
+device and all its threads, and replays the packets it had taken. A stream the
+device lets go of later on, with frames already shown, stays in the context it
+is in, slower and whole.
 
 ### Hardware decode
 

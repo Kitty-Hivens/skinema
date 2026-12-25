@@ -140,6 +140,10 @@ actual class VideoDecoder private constructor(
         Libav.avcodecFindDecoderByName(a.allocateFrom(name)).address() == decoder.address()
     }
 
+    /** Whether the decoder in use hands packets to frame threads. See [decoderContext]. */
+    internal fun usesFrameThreads(): Boolean = codecCtx.reinterpret(LibavAbi.CodecContext.SIZEOF)
+        .get(JAVA_INT, LibavAbi.CodecContext.ACTIVE_THREAD_TYPE) and LibavAbi.FF_THREAD_FRAME != 0
+
     // Whether any frame has come out since the open. A decoder that has
     // produced one has proven it can decode this stream, and a failure after
     // that is a decode error rather than a refusal.
@@ -217,9 +221,7 @@ actual class VideoDecoder private constructor(
      * sent. Nothing is read again, so a source that cannot seek loses nothing.
      * Measured on AV1 refused for 4:4:4, for a width past the driver's limit
      * and after a seek, and on the JPEG: one packet sent, one replayed, every
-     * frame decoded from the first. A decoder on frame threads has taken a
-     * packet for each of them by the time its first refusal comes out, and
-     * every one is replayed. REQUIRE promises the opposite and fails.
+     * frame decoded from the first. REQUIRE promises the opposite and fails.
      *
      * The replacement is built and opened before the old context goes, so a
      * failure here leaves the decoder as it was rather than holding no context.
@@ -232,9 +234,37 @@ actual class VideoDecoder private constructor(
                 "the device opened but could not decode this stream (HwAccel.REQUIRE): ${Libav.errorText(ret)} ($ret)",
             )
         }
+        startOverInSoftware(software)
+        return true
+    }
+
+    /**
+     * Opens the decoder in use again with no device, when its first frame
+     * shows that it decodes in software: avcodec asked for a format again
+     * without the hardware entry and carried on by itself. True when it did,
+     * and that frame comes again from the new context. It stays the same
+     * decoder, since this one has shown it can decode the stream.
+     *
+     * The frame is a good one and so would the rest be. What is wrong with
+     * them is their cost, because a context opened for a device has no frame
+     * threads (see [decoderContext]). Measured on 1080p H.264 in 4:4:4 over
+     * eight cores, staying in it takes two to three and a half times as long.
+     * Only before the first frame is out, while every packet is still held. A
+     * stream the device lets go of later on stays where it is, slower and
+     * whole, because a new decoder would have nothing to refer back to.
+     */
+    private fun leftTheDevice(): Boolean {
+        if (softwareFallback == null || frame.get(JAVA_INT, LibavAbi.Frame.FORMAT) == hwPixFmt) return false
+        // REQUIRE has an answer of its own to such a frame. See [noteHwEngagement].
+        if (hardware == HwAccel.REQUIRE || heldOverflowed) return false
+        startOverInSoftware(decoder)
+        return true
+    }
+
+    /** Moves to [software] and owes it every packet the decoder before it was sent. */
+    private fun startOverInSoftware(software: MemorySegment) {
         moveDecodingToSoftware(software)
         while (heldPackets.isNotEmpty()) replayPackets.addLast(heldPackets.removeFirst())
-        return true
     }
 
     /**
@@ -245,8 +275,8 @@ actual class VideoDecoder private constructor(
      * failure here leaves the decoder as it was rather than holding no context.
      *
      * Shared by the two ways decoding can end up on the CPU after a device had
-     * it. Before the first frame the caller replays the packets the refused
-     * decoder was sent, so nothing is read twice. Mid-stream there is nothing
+     * it. Before the first frame the caller replays the packets the decoder
+     * before it was sent, so nothing is read twice. Mid-stream there is nothing
      * to replay: the frames already shown stay shown, and decoding carries on
      * from wherever the demuxer stands, which costs the pictures still inside
      * the old context and no more.
@@ -254,7 +284,7 @@ actual class VideoDecoder private constructor(
     private fun moveDecodingToSoftware(software: MemorySegment) {
         val codecpar = lane?.codecpar ?: streamAt(fmtCtx, streamIndex).get(ADDRESS, LibavAbi.Stream.CODECPAR)
             .reinterpret(LibavAbi.CodecParameters.SIZEOF)
-        val replacement = decoderContext(arena, software, codecpar)
+        val replacement = decoderContext(arena, software, codecpar, forDevice = false)
         val opened = Libav.avcodecOpen2(replacement, software)
         if (opened < 0) {
             packetScratch.set(ADDRESS, 0, replacement)
@@ -359,6 +389,7 @@ actual class VideoDecoder private constructor(
             when (val ret = Libav.avcodecReceiveFrame(codecCtx, frame)) {
                 0 -> {
                     if (!frameSeen) {
+                        if (leftTheDevice()) continue
                         frameSeen = true
                         while (heldPackets.isNotEmpty()) freePacket(heldPackets.removeFirst())
                     }
@@ -1040,15 +1071,12 @@ actual class VideoDecoder private constructor(
          * How many packets a decoder opened for a device may take without a
          * frame before the fallback stops keeping them. A decoder with no
          * frame threads refuses on the first packet (measured on native AV1
-         * and on JPEG, whatever refused it). A frame-threaded decoder has
-         * taken a packet per thread before its first answer comes out, frame
-         * or refusal, and avcodec gives it sixteen threads at most when asked
-         * for "auto" (MAX_AUTO_THREADS), so a refusal falls inside the bound
-         * on any machine. Past it is a decoder that took its first packets
-         * and holds frames back to reorder them, which is decoding, and an
-         * error from there on is a decode error and not a refusal. The bound
-         * is there so a decoder that swallows packets for good cannot grow
-         * the list for good.
+         * and on JPEG, whatever refused it), and a decoder opened for a
+         * device has none ([decoderContext]). What can put more packets ahead
+         * of the first frame is reordering, sixteen pictures at most in H.264
+         * and HEVC, so the first answer falls inside the bound, frame or
+         * refusal. The bound is there so a decoder that swallows packets for
+         * good cannot grow the list for good.
          */
         private const val HELD_PACKET_LIMIT = 32
 
@@ -1264,8 +1292,30 @@ actual class VideoDecoder private constructor(
             ctx.set(ADDRESS, LibavAbi.CodecContext.HW_DEVICE_CTX, setup.deviceRef)
         }
 
-        /** A codec context for [decoder] over [codecpar], not yet opened. */
-        private fun decoderContext(arena: Arena, decoder: MemorySegment, codecpar: MemorySegment): MemorySegment {
+        /**
+         * A codec context for [decoder] over [codecpar], not yet opened.
+         *
+         * One opened [forDevice] decodes without frame threads. Those run
+         * ahead of the frames handed out, and when the stream changes size or
+         * profile the thread that meets the change destroys the device's
+         * decoding context there and then. The frames still to be handed out
+         * were decoded in it, and bringing one down asks the driver about a
+         * context that is gone. On an Intel GPU over VAAPI that reads freed
+         * memory and takes the process with it: 18 of 36 runs of an H.264 file
+         * that changes size, with each frame held for four milliseconds, and
+         * HEVC and VP9 files as well. Without frame threads the context goes
+         * on the caller's own thread, between two frames, and none of 120 runs
+         * ended early.
+         *
+         * It costs a device nothing, since the threads of a hwaccel take turns
+         * at it anyway: a 4K file decoded in the same time either way.
+         */
+        private fun decoderContext(
+            arena: Arena,
+            decoder: MemorySegment,
+            codecpar: MemorySegment,
+            forDevice: Boolean,
+        ): MemorySegment {
             val ctx = Libav.avcodecAllocContext3(decoder)
             if (ctx == MemorySegment.NULL) throw LibavException("avcodec_alloc_context3 returned NULL")
             try {
@@ -1277,6 +1327,12 @@ actual class VideoDecoder private constructor(
                     Libav.avOptSet(ctx, arena.allocateFrom("threads"), arena.allocateFrom("auto")),
                     "av_opt_set(threads)",
                 )
+                if (forDevice) {
+                    Libav.checkAv(
+                        Libav.avOptSet(ctx, arena.allocateFrom("thread_type"), arena.allocateFrom("slice")),
+                        "av_opt_set(thread_type)",
+                    )
+                }
             } catch (t: Throwable) {
                 val ptrPtr = arena.allocate(ADDRESS)
                 ptrPtr.set(ADDRESS, 0, ctx)
@@ -1325,9 +1381,10 @@ actual class VideoDecoder private constructor(
          * without a hwaccel, so this reaches the software fallback on any
          * machine, and no other way does without a GPU. Test seam only.
          *
-         * A decoder with a software path of its own decodes on with no device
-         * behind it, so for one of those [getFormat] stands in for the device
-         * that refuses: a get_format callback of the caller's, installed where
+         * A decoder with a software path of its own decodes with no device
+         * behind it, which is what a device that declines the stream looks
+         * like. For one that takes it and then refuses the pictures [getFormat]
+         * stands in: a get_format callback of the caller's, installed where
          * a device open installs its own. One that takes none of the formats
          * it is offered fails every packet the way a hwaccel that initialised
          * and then cannot decode the stream does.
@@ -1397,7 +1454,7 @@ actual class VideoDecoder private constructor(
                 }
                 hwDevice = hw.deviceCtx
                 deviceRef = hw.deviceRef
-                codecCtx = decoderContext(arena, hw.decoder, codecpar)
+                codecCtx = decoderContext(arena, hw.decoder, codecpar, forDevice = hw.softwareFallback != null)
                 if (hw.pixFmt != LibavAbi.AV_PIX_FMT_NONE) {
                     wireHwDevice(arena, codecCtx, hw)
                     deviceRef = MemorySegment.NULL
@@ -1529,7 +1586,7 @@ actual class VideoDecoder private constructor(
                 }
                 hwDevice = hw.deviceCtx
                 deviceRef = hw.deviceRef
-                codecCtx = decoderContext(arena, hw.decoder, codecpar)
+                codecCtx = decoderContext(arena, hw.decoder, codecpar, forDevice = hw.softwareFallback != null)
                 if (hw.pixFmt != LibavAbi.AV_PIX_FMT_NONE) {
                     wireHwDevice(arena, codecCtx, hw)
                     // The context owns that reference from the store on, and

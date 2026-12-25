@@ -211,6 +211,9 @@ object LibavAbi {
         /** AVPixelFormat (*get_format)(...): the hwaccel format-negotiation upcall. */
         const val GET_FORMAT = 192L
 
+        /** Which kind of threading the opened decoder runs on, [FF_THREAD_FRAME] among them. */
+        const val ACTIVE_THREAD_TYPE = 664L
+
         /**
          * void* reserved for the caller, untouched by libav and carried into
          * every worker context frame threading clones -- which is what makes
@@ -452,6 +455,7 @@ object LibavAbi {
     const val AVFMT_NOFILE = 1
     const val AVFMT_GLOBALHEADER = 64
     const val AV_CODEC_FLAG_GLOBAL_HEADER = 0x400000
+    const val FF_THREAD_FRAME = 1
     const val AVIO_FLAG_WRITE = 2
 
     /** av_opt_set flag: also search a context's private child (codec) options -- crf, preset, ... */

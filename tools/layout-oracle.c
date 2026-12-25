@@ -218,6 +218,8 @@ int main(void) {
     P(offsetof(AVCodecContext, opaque));
     P(offsetof(AVCodecContext, hw_frames_ctx));
     P(offsetof(AVCodecContext, get_format));
+    P(offsetof(AVCodecContext, active_thread_type));
+    P(FF_THREAD_FRAME);
     P(offsetof(AVCodecContext, coded_width));
     P(offsetof(AVCodecContext, coded_height));
 

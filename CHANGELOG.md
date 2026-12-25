@@ -78,6 +78,15 @@ way: 36 ms for a 4K picture and 9 for a 1080p one, more than the decode it
 saved. It is now repacked into planar 4:2:0 first, which brings that to 9.5 ms
 and 2. Ten-bit pictures and ARM are unchanged.
 
+**A file that changes size on the way no longer ends the process on an Intel
+GPU.** With hardware decode on, FFmpeg's frame threads ran ahead of the pictures
+handed out, and at a change of size or profile they destroyed the driver's
+decoding context while pictures made in it were still to be read. The driver then
+read freed memory. A broadcast recording across a programme boundary is such a
+file, in H.264, HEVC or VP9. A decoder opened for a GPU no longer uses frame
+threads, which costs it no speed. A file the GPU declines still decodes in
+software on every thread.
+
 **`HwAccel.AUTO` plays a file the GPU takes and then cannot decode.** A device
 can accept a stream, set its decoder up and refuse every picture after that,
 which is what an Intel GPU does over VAAPI with a JPEG in 4:4:4. FFmpeg falls
