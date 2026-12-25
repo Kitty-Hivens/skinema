@@ -503,27 +503,30 @@ class VideoPlanesImageTest {
             val expected = colours.map { (r, g, b) -> drawn(holder.updateSolid(r, g, b, width = 16, height = 16)!!).at(0, 0) }.toSet()
             assertEquals(colours.size, expected.size, "the colours must draw apart for this to mean anything")
 
-            val stop = AtomicBoolean(false)
+            val done = AtomicBoolean(false)
             val failure = AtomicReference<String?>(null)
+            // The publisher's work is what is counted, so that a thread slow to
+            // start cannot leave the draws with nothing published behind them.
             val publisher = thread(name = "publisher") {
-                var next = 0
-                while (!stop.get()) {
-                    val (r, g, b) = colours[next++ % colours.size]
-                    holder.updateSolid(r, g, b, width = 16, height = 16)
-                }
-            }
-            try {
-                repeat(2_000) { round ->
-                    val picture = drawn(assertNotNull(holder.frame))
-                    if (!picture.uniform) failure.compareAndSet(null, "draw $round shows more than one picture")
-                    if (picture.at(0, 0) !in expected) {
-                        failure.compareAndSet(null, "draw $round shows ${picture.at(0, 0).toUInt().toString(16)}, which nobody published")
+                try {
+                    repeat(20_000) {
+                        val (r, g, b) = colours[it % colours.size]
+                        holder.updateSolid(r, g, b, width = 16, height = 16)
                     }
+                } finally {
+                    done.set(true)
                 }
-            } finally {
-                stop.set(true)
-                publisher.join(10_000)
             }
+            var round = 0
+            while (!done.get()) {
+                val picture = drawn(assertNotNull(holder.frame))
+                if (!picture.uniform) failure.compareAndSet(null, "draw $round shows more than one picture")
+                if (picture.at(0, 0) !in expected) {
+                    failure.compareAndSet(null, "draw $round shows ${picture.at(0, 0).toUInt().toString(16)}, which nobody published")
+                }
+                round++
+            }
+            publisher.join()
             assertNull(failure.get())
             assertTrue(holder.bufferSets <= 3, "the ring grew to ${holder.bufferSets}")
         }

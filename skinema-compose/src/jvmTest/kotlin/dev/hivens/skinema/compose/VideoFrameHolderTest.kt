@@ -24,6 +24,10 @@ import kotlin.test.assertTrue
  */
 class VideoFrameHolderTest {
 
+    private companion object {
+        const val CHANGES_OF_KIND = 40_000
+    }
+
     private val dir: Path = Files.createTempDirectory("skinema-holder-test")
 
     @AfterTest
@@ -148,7 +152,9 @@ class VideoFrameHolderTest {
      * old side lets go and the draw reads the two as one step, or a draw
      * landing in between would find both empty and paint nothing for a
      * refresh. Here the kind changes on every update, as fast as one thread
-     * can make it, under a thread that does nothing but look.
+     * can make it, under a thread that does nothing but look. The changes are
+     * what is counted and not the looks: a machine can take its time starting
+     * the second thread, and looks alone would be over before it had.
      */
     @Test
     fun `a draw always finds a frame while the kind of frame changes under it`() {
@@ -156,26 +162,24 @@ class VideoFrameHolderTest {
         val samples = ByteArray(16 * 16 + 2 * 8 * 8) { if (it < 16 * 16) 81.toByte() else 128.toByte() }
         VideoFrameHolder().use { holder ->
             assertTrue(holder.showRgba(16, 16, rgba))
-            val stop = AtomicBoolean(false)
-            var changes = 0
+            val done = AtomicBoolean(false)
             val updater = thread(name = "updater") {
-                while (!stop.get()) {
-                    if (changes++ % 2 == 0) {
-                        holder.showPlanes(16, 16, samples, 0.2126f, 0.0722f, false, 0.25f, 0f)
-                    } else {
-                        holder.showRgba(16, 16, rgba)
+                try {
+                    repeat(CHANGES_OF_KIND) {
+                        if (it % 2 == 0) {
+                            holder.showPlanes(16, 16, samples, 0.2126f, 0.0722f, false, 0.25f, 0f)
+                        } else {
+                            holder.showRgba(16, 16, rgba)
+                        }
                     }
+                } finally {
+                    done.set(true)
                 }
             }
             var empty = 0
-            try {
-                repeat(300_000) { if (holder.frameForDraw() == null) empty++ }
-            } finally {
-                stop.set(true)
-                updater.join(10_000)
-            }
-            assertEquals(0, empty, "draws that found nothing to draw, over $changes changes of kind")
-            assertTrue(changes > 100, "the kind must have changed often for this to mean anything, changed $changes times")
+            while (!done.get()) if (holder.frameForDraw() == null) empty++
+            updater.join()
+            assertEquals(0, empty, "draws that found nothing to draw, over $CHANGES_OF_KIND changes of kind")
         }
     }
 
