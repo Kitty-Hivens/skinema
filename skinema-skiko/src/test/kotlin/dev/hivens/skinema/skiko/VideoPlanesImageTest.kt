@@ -1,5 +1,11 @@
 package dev.hivens.skinema.skiko
 
+import org.jetbrains.skia.Canvas
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorSpace
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
 import java.util.concurrent.atomic.AtomicBoolean
@@ -10,6 +16,7 @@ import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
@@ -204,6 +211,82 @@ class VideoPlanesImageTest {
         assertWeights(listOf(0.0, 0.25, 0.75, 1.0), chromaWeights(across = false, shiftX = 0.25f, shiftY = 0f), "centred, down")
         assertWeights(listOf(0.0, 0.5, 1.0, 1.0), chromaWeights(across = false, shiftX = 0f, shiftY = 0.25f), "top sited, down")
         assertWeights(listOf(0.0, 0.0, 0.5, 1.0), chromaWeights(across = false, shiftX = 0f, shiftY = -0.25f), "bottom sited, down")
+    }
+
+    /** What [draw] leaves at the middle of a 2x2 surface in [space], or in none. */
+    private fun drawnIn(space: ColorSpace?, draw: (Canvas) -> Unit): Triple<Int, Int, Int> {
+        val surface = if (space == null) Surface.makeRasterN32Premul(2, 2) else Surface.makeRaster(ImageInfo.makeN32Premul(2, 2, space))
+        return surface.use {
+            draw(it.canvas)
+            it.makeImageSnapshot().use { image ->
+                val argb = assertNotNull(image.peekPixels()).getColor(1, 1)
+                Triple((argb shr 16) and 0xFF, (argb shr 8) and 0xFF, argb and 0xFF)
+            }
+        }
+    }
+
+    /**
+     * The picture is sRGB, as an RGBA frame is taken to be, and Skia brings an
+     * RGBA image into whatever space the destination names. A shader's output
+     * is taken to be in that space already, so the shader has to do the same
+     * work itself or a Display P3 surface shows every colour oversaturated.
+     * Held against the RGBA image drawn on the same surface, colour by colour.
+     */
+    @Test
+    fun `a picture is brought into the destination's colour space as an RGBA image is`() {
+        val colours = listOf(
+            Triple(255, 0, 0), Triple(0, 255, 0), Triple(0, 0, 255), Triple(40, 180, 40), Triple(200, 60, 90), Triple(128, 128, 128),
+        )
+        VideoPlanesImage().use { holder ->
+            for (space in listOf(null, ColorSpace.sRGB, ColorSpace.displayP3)) {
+                for (colour in colours) {
+                    val (r, g, b) = colour
+                    val frame = holder.updateSolid(r, g, b)!!
+                    val fromPlanes = drawnIn(space) { frame.draw(it, Rect.makeWH(2f, 2f)) }
+                    val pixels = ByteArray(2 * 2 * 4) { listOf(r, g, b, 255)[it % 4].toByte() }
+                    val fromRgba = Image.makeRaster(ImageInfo(2, 2, ColorType.RGBA_8888, ColorAlphaType.UNPREMUL), pixels, 8).use { image ->
+                        drawnIn(space) { it.drawImage(image, 0f, 0f) }
+                    }
+                    assertNear(fromRgba, fromPlanes, "$colour on a surface in ${space ?: "no space"}")
+                }
+            }
+            // And the wide surface is a real conversion, or the comparison above proves nothing there.
+            val red = holder.updateSolid(255, 0, 0)!!
+            val inP3 = drawnIn(ColorSpace.displayP3) { red.draw(it, Rect.makeWH(2f, 2f)) }
+            assertTrue(inP3.first < 245 && inP3.second > 30, "sRGB red inside Display P3 is not the corner of the cube, drew $inP3")
+        }
+    }
+
+    /**
+     * A copy made for a snapshot has to be the picture a screen showed. The
+     * shader interpolates chroma and a plain conversion repeats it, so along
+     * an edge of colour the two differ by the whole step.
+     */
+    @Test
+    fun `the copy is the picture as it is drawn`() {
+        VideoPlanesImage().use { holder ->
+            assertNull(holder.copyRgba(), "there is nothing to copy before the first frame")
+            val planes = solid(8, 4, 128, 128, 128)
+            // Cb in stripes two samples wide, so every row has edges of colour.
+            for (i in 0 until 8) planes[8 * 4 + i] = (if (i % 4 < 2) 60 else 200).toByte()
+            val frame = holder.update(8, 4, planes, 0.299f, 0.114f, true, 0.25f, 0f)!!
+            val picture = drawn(frame)
+            assertFalse(picture.uniform, "the picture must have edges for this to mean anything")
+
+            val copy = assertNotNull(holder.copyRgba())
+
+            assertEquals(8 * 4 * 4, copy.size)
+            for (y in 0 until 4) {
+                for (x in 0 until 8) {
+                    val at = (y * 8 + x) * 4
+                    val copied = Triple(copy[at].toInt() and 0xFF, copy[at + 1].toInt() and 0xFF, copy[at + 2].toInt() and 0xFF)
+                    assertEquals(picture.rgb(x, y), copied, "pixel ($x, $y)")
+                    assertEquals(255, copy[at + 3].toInt() and 0xFF, "the copy is opaque at ($x, $y)")
+                }
+            }
+            holder.clear()
+            assertNull(holder.copyRgba(), "and nothing once the frame is gone")
+        }
     }
 
     @Test

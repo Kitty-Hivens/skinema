@@ -88,6 +88,10 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
     @Volatile
     private var last: VideoPlayer.FrameSlot? = null
 
+    // Whether that slot's picture went up as planes. With [last].
+    @Volatile
+    private var lastShownFromPlanes = false
+
     actual fun update(player: VideoPlayer): Boolean {
         val slot = (if (TAKES_PLANES && drawsFromPlanes) player.acquireFramePlanes() else player.acquireFrame()) ?: return false
         last = slot
@@ -95,7 +99,9 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
         // pictures are of one size, and the first of another size is taken
         // the way the last one was.
         drawsFromPlanes = fitsOneTexture(slot.width, slot.height)
-        val layout = slot.planes ?: return showRgba(slot.width, slot.height, slot.rgba)
+        val layout = slot.planes
+        lastShownFromPlanes = layout != null && drawsFromPlanes
+        if (layout == null) return showRgba(slot.width, slot.height, slot.rgba)
         if (!drawsFromPlanes) {
             val rgba = ByteArray(slot.width * slot.height * 4)
             layout.toRgba(slot.width, slot.height, slot.rgba, rgba)
@@ -155,6 +161,11 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
     actual fun copyPixels(): RgbaPixels? {
         val slot = last ?: return null
         val layout = slot.planes ?: return RgbaPixels(slot.width, slot.height, slot.rgba.copyOf(slot.width * slot.height * 4))
+        // What was drawn, where it was drawn through the shader: that
+        // interpolates the chroma, and a copy converted the plain way would
+        // differ from the picture on screen along every edge of colour.
+        val drawn = if (lastShownFromPlanes) planes.copyRgba() else null
+        if (drawn != null) return RgbaPixels(slot.width, slot.height, drawn)
         val rgba = ByteArray(slot.width * slot.height * 4)
         layout.toRgba(slot.width, slot.height, slot.rgba, rgba)
         return RgbaPixels(slot.width, slot.height, rgba)
@@ -162,6 +173,7 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
 
     actual override fun close() {
         last = null
+        lastShownFromPlanes = false
         frames.close()
         planes.close()
     }

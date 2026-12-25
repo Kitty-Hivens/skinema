@@ -1,5 +1,6 @@
 package dev.hivens.skinema.skiko
 
+import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -13,6 +14,7 @@ import org.jetbrains.skia.RuntimeEffect
 import org.jetbrains.skia.RuntimeShaderBuilder
 import org.jetbrains.skia.SamplingMode
 import org.jetbrains.skia.Shader
+import org.jetbrains.skia.Surface
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.JAVA_BYTE
 
@@ -50,9 +52,11 @@ import java.lang.foreign.ValueLayout.JAVA_BYTE
  * to let each recording be drawn before it takes the frame after it, which
  * Skiko's window does and `VideoSurface` waits for.
  *
- * The shader's colour is handed to the destination as it is, where an RGBA
- * image is converted from sRGB. The two agree on an sRGB destination, which
- * every Compose window is, and differ on a surface of another gamut.
+ * The picture is taken for sRGB, as an untagged RGBA image is, and the shader
+ * brings it into the colour space the destination names, so the two draw
+ * alike on a Display P3 surface as on an sRGB one. One destination it cannot
+ * tell: a surface in linear sRGB reads to a shader as one that names no space
+ * at all, and is handed the colour as it is, which is too bright there.
  *
  * A picture has to fit one texture of whatever draws it, since a shader does
  * not tile the way an image drawn on its own does.
@@ -122,6 +126,29 @@ class VideoPlanesImage : AutoCloseable {
         current.also {
             lastDrawn = it
             disposeUnreachable()
+        }
+    }
+
+    /**
+     * The current picture as RGBA8888, opaque and tightly packed, or null
+     * where there is no current frame. It is made the way [Frame.draw] draws
+     * the picture at its own size, chroma interpolated and all, so it is what
+     * a screen showed and not what a conversion on the CPU would give.
+     *
+     * From the thread that calls [update], which is what keeps the picture
+     * from being replaced under it. The shader runs on the CPU here, over the
+     * whole picture, so this is for a snapshot and not for every frame.
+     */
+    fun copyRgba(): ByteArray? {
+        val frame = synchronized(lock) { current } ?: return null
+        val info = ImageInfo(frame.width, frame.height, ColorType.RGBA_8888, ColorAlphaType.PREMUL)
+        Surface.makeRaster(info).use { surface ->
+            frame.draw(surface.canvas, Rect.makeWH(frame.width.toFloat(), frame.height.toFloat()))
+            Bitmap().use { bitmap ->
+                check(bitmap.allocPixels(info)) { "no memory for a ${frame.width}x${frame.height} copy" }
+                check(surface.readPixels(bitmap, 0, 0)) { "the drawn picture could not be read back" }
+                return bitmap.readPixels(info, frame.width * 4, 0, 0)
+            }
         }
     }
 
@@ -316,7 +343,13 @@ class VideoPlanesImage : AutoCloseable {
 
         // The planes are alpha-only images so that nothing colour-manages the
         // samples on their way in: they are not colours until the matrix has
-        // been through them.
+        // been through them. Once they are, the colour is sRGB and has to
+        // reach the destination's space. A shader is not told what that is,
+        // so it asks what linear sRGB red and grey come out as there. Red
+        // unchanged is the sRGB gamut, and grey at a half or at sRGB's
+        // encoding of a half is a destination that names no space or names
+        // sRGB itself: the colour goes out as it is, which is every Compose
+        // window and costs nothing. Anything else is converted in full.
         val effect: RuntimeEffect by lazy {
             RuntimeEffect.makeForShader(
                 """
@@ -329,7 +362,14 @@ class VideoPlanesImage : AutoCloseable {
                 half4 main(float2 p) {
                     float2 c = p * 0.5 + chromaShift;
                     float3 yuv = float3(luma.eval(p).a, cb.eval(c).a, cr.eval(c).a);
-                    return half4(half3(saturate(toRgb * (yuv - black))), 1);
+                    half3 rgb = half3(saturate(toRgb * (yuv - black)));
+                    half3 red = fromLinearSrgb(half3(1, 0, 0));
+                    half grey = fromLinearSrgb(half3(0.5)).r;
+                    if (distance(red, half3(1, 0, 0)) < 0.002 && (abs(grey - 0.5) < 0.002 || abs(grey - 0.7354) < 0.003)) {
+                        return half4(rgb, 1);
+                    }
+                    half3 light = mix(rgb / 12.92, pow((rgb + 0.055) / 1.055, half3(2.4)), step(half3(0.04045), rgb));
+                    return half4(fromLinearSrgb(light), 1);
                 }
                 """.trimIndent(),
             )

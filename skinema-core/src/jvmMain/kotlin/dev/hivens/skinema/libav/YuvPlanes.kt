@@ -34,8 +34,10 @@ class YuvPlanes internal constructor(
      *
      * Each chroma sample colours the luma samples it was subsampled from, with
      * nothing interpolated between two of them. The decoder's own RGBA is made
-     * the same way, so a picture taken as planes and converted here matches
-     * one taken as RGBA to within rounding.
+     * the same way for a picture of even height, and a picture taken as planes
+     * and converted here then matches one taken as RGBA to within rounding.
+     * For an odd height swscale takes another route that does interpolate, and
+     * the two differ along edges of colour.
      */
     fun toRgba(width: Int, height: Int, planes: ByteArray, rgba: ByteArray) {
         require(width > 0 && height > 0) { "a frame must have positive dimensions, got ${width}x$height" }

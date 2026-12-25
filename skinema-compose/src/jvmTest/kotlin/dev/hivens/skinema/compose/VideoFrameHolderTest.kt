@@ -96,6 +96,53 @@ class VideoFrameHolderTest {
     }
 
     /**
+     * A copy is for a snapshot of what the screen shows. A frame in planes is
+     * drawn with its chroma interpolated, so where red meets blue the screen
+     * has a column of something between the two, and the copy has to have it
+     * as well. A conversion made the plain way repeats each chroma sample and
+     * has only the two colours.
+     */
+    @Test
+    fun `the pixels copied from a frame in planes are the ones drawn`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = dir.resolve("halves.mkv")
+        val p = ProcessBuilder(
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-filter_complex", "color=c=red:s=32x48:r=10[l];color=c=blue:s=32x48:r=10[r];[l][r]hstack",
+            "-t", "10", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
+            video.toString(),
+        ).redirectErrorStream(true).start()
+        val log = p.inputStream.readAllBytes().decodeToString()
+        check(p.waitFor() == 0) { "ffmpeg failed: $log" }
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        VideoPlayer(MediaInput.File(video), loop = false).use { player ->
+            VideoFrameHolder().use { holder ->
+                // Past the frames decoded before the holder had asked for
+                // planes, which are RGBA and have no such column.
+                var taken = 0
+                val deadline = System.currentTimeMillis() + 20_000
+                while (taken < 8 && System.currentTimeMillis() < deadline) {
+                    if (holder.update(player)) taken++ else Thread.sleep(10)
+                }
+                assertTrue(taken >= 8, "only $taken frames arrived, state ${player.state}")
+
+                val pixels = assertNotNull(holder.copyPixels())
+                assertEquals(64 to 48, pixels.width to pixels.height)
+                fun at(x: Int): Pair<Int, Int> {
+                    val i = (24 * 64 + x) * 4
+                    return (pixels.rgba[i].toInt() and 0xFF) to (pixels.rgba[i + 2].toInt() and 0xFF)
+                }
+                val (leftRed, leftBlue) = at(8)
+                val (rightRed, rightBlue) = at(56)
+                assertTrue(leftRed > 230 && leftBlue < 25 && rightRed < 25 && rightBlue > 230, "the halves must be red and blue, got ${at(8)} and ${at(56)}")
+                val (seamRed, seamBlue) = at(31)
+                assertTrue(seamRed in 60..200 && seamBlue in 60..200, "the last red column is drawn half way to blue, copied as ${at(31)}")
+            }
+        }
+    }
+
+    /**
      * The two kinds of frame live in two holders of their own, and the draw
      * looks at both. When the kind changes, the new frame goes up before the
      * old side lets go and the draw reads the two as one step, or a draw
