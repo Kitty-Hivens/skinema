@@ -176,3 +176,14 @@ tasks.register<JavaExec>("soak") {
         listOfNotNull(demoVideo.orNull, soakMinutes.orNull)
     }
 }
+
+// Research probes: ./gradlew :skinema-demo:probe -Pmain=YuvCheckMainKt -Pargs="a b c"
+val probeMain = providers.gradleProperty("main")
+val probeArgs = providers.gradleProperty("args")
+tasks.register<JavaExec>("probe") {
+    group = "skinema"
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set(probeMain.map { "dev.hivens.skinema.demo.$it" })
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "-Xmx3g")
+    argumentProviders.add { probeArgs.orNull?.split(" ")?.filter { it.isNotEmpty() } ?: emptyList() }
+}
