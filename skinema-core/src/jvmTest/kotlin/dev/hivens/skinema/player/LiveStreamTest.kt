@@ -173,7 +173,10 @@ class LiveStreamTest {
             p.selectAudioTrack(second)
             assertTrue(awaitTrue { p.activeAudioTrack == second }, "the switch must take")
             assertEquals(44_100, p.activeAudioFormat?.sampleRate, "the second track's own rate")
-            assertEquals(VideoPlayer.State.Playing, p.state)
+            // Waited for, since nothing above waits on the picture: the sound
+            // lists its tracks and takes a switch while the decode thread may
+            // still be opening, and the state says Opening until it has.
+            assertTrue(awaitTrue { p.state == VideoPlayer.State.Playing }, "the switch must leave the player playing, state=${p.state}")
         }
     }
 
