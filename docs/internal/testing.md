@@ -135,7 +135,7 @@ spike):
 | `:skinema-demo:run`       | play a file or a folder as a queue, `-Pseam` to listen for gaps between files |
 | `:skinema-demo:spike`     | headless decode spike -- dump frames, measure decode cost                     |
 | `:skinema-demo:seekbench` | scripted seeks, seek-to-frame latency percentiles                             |
-| `:skinema-demo:soak`      | long looped run, RSS/heap FLOOR per minute (memory proof)                     |
+| `:skinema-demo:soak`      | long looped run, memory/heap FLOOR per minute (memory proof)                  |
 | `:skinema-demo:harness`   | multi-player grid with optional mount/unmount churn                           |
 
 Useful flags and env:
@@ -165,7 +165,10 @@ Useful flags and env:
   through the real image holders on the two threads a consumer uses them
   from. Without it the run stops at the mailbox and never builds a Skia
   image, which is how a two-hour run once proved nothing about the one
-  component whose job is holding native memory.
+  component whose job is holding native memory. The memory counted is resident
+  and swapped together, and the closing verdict takes off the largest heap so
+  far: a desktop in use swaps a long run out and back, and a heap keeps every
+  page it has once grown onto, and both move a floor with nothing leaking.
 - `-Pplanes=false`: every frame as RGBA, in the soak and in the windowed
   tasks alike (it sets `skinema.planes`). Without it the soak takes frames as
   the Compose surface does, in planes where the stream has them, through

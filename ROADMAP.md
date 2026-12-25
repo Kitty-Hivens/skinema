@@ -2408,6 +2408,30 @@ decides a question of this magnitude, and the profiler evidence is what closes
 it instead. The machine's own instability is the reason, and it is recorded
 outside this file.
 
+### The same two runs for planes
+
+M27 put another holder of native memory on the screen, `VideoPlanesImage`, which
+writes three sets of buffers in turn where `VideoFrameImage` makes an image per
+frame, so what the runs above say of the one does not carry over. Both were run
+again on 2026-12-25, two hours each and side by side, 1080p30 decoded on the CPU,
+the heap capped at 256 MB, every frame in planes (214084 and 213367 of them),
+`pending` never above one.
+
+The verdict line said +33 MB with the sound off and +40 with it on, and both were
+wrong. After an hour the system had swapped 120 to 170 MB of each process out, so
+the resident set fell and climbed back, and the middle third's floor was the
+bottom of that fall. Resident and swapped together make a staircase: 384 MB from
+minute 25, 427 from minute 54, 431 at the end with the sound off, and 439, 476
+and 483 with it on.
+
+The steps are the Java heap. It is collected about once in half an hour here, each
+stretch without a collection ran a little longer than the one before, and a page
+the heap has grown onto stays. Taking off the largest heap reached so far, what is
+left keeps between 258 and 272 MB from minute 30 to the end with the sound off, and
+between 308 and 324 with it on, and a line fitted through either does not rise
+(-0.5 and -3.3 MB an hour). So nothing accumulates, and `SoakMain` counts this way
+now: swap included, the largest heap taken off.
+
 ## 12. Version pins (2026-12)
 
 | Component | Version         | Note                                   |

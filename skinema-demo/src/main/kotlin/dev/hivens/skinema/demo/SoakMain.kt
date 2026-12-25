@@ -45,6 +45,17 @@ import java.util.concurrent.atomic.AtomicReference
  * `-Pheap` exists for the same reason: capping the heap makes collections
  * frequent, so the floor is sampled many times rather than once or twice.
  *
+ * ## What the verdict leaves out
+ *
+ * Two things move a floor without anything having accumulated, and a two-hour
+ * run on a desktop in use met both. The system swaps pages out, the resident
+ * set drops by a hundred megabytes and climbs as they come back, so what is
+ * counted is resident and swapped together. And the heap takes a page from the
+ * system the first time it grows onto it and keeps it, so each stretch without
+ * a collection longer than the ones before it is a step up. The verdict is
+ * read from what is left once the largest heap so far is taken off, which is
+ * where native memory shows.
+ *
  * ## Why -PsoakImages exists
  *
  * Without it this measures the pipeline and stops at the mailbox: the only
@@ -124,8 +135,9 @@ fun main(args: Array<String>) {
         var nextSample = started
         var nextReport = started
         val reportNanos = reportSeconds * 1_000_000_000L
+        var largestHeap = 0L
         // Floors: one per report window, plus the three the verdict uses.
-        var windowRss = Long.MAX_VALUE
+        var windowMemory = Long.MAX_VALUE
         var windowHeap = Long.MAX_VALUE
         // Thirds, not halves, and the reason is measured: on this machine the
         // floor climbs for the first ten minutes of a thirty-minute run --
@@ -173,23 +185,28 @@ fun main(args: Array<String>) {
 
             val now = System.nanoTime()
             if (now >= nextSample) {
-                rssMb()?.let { rss ->
-                    if (rss < windowRss) windowRss = rss
+                val heap = heapMb()
+                if (heap < windowHeap) windowHeap = heap
+                if (heap > largestHeap) largestHeap = heap
+                memoryMb()?.let { memory ->
+                    if (memory < windowMemory) windowMemory = memory
                     val third = if (now < firstThird) 0 else if (now < secondThird) 1 else 2
-                    if (rss < thirds[third]) thirds[third] = rss
+                    val outsideHeap = memory - largestHeap
+                    if (outsideHeap < thirds[third]) thirds[third] = outsideHeap
                 }
-                heapMb().let { if (it < windowHeap) windowHeap = it }
                 nextSample = now + SAMPLE_NANOS
             }
 
             if (now >= nextReport) {
                 println(
-                    "frames=%d rssMb=%s rssFloorMb=%s heapMb=%d heapFloorMb=%s%s".format(
+                    "frames=%d memoryMb=%s swappedMb=%s floorMb=%s heapMb=%d heapFloorMb=%s heapLargestMb=%d%s".format(
                         frames,
-                        rssMb() ?: "n/a",
-                        if (windowRss == Long.MAX_VALUE) "n/a" else windowRss,
+                        memoryMb() ?: "n/a",
+                        statusMb("VmSwap:") ?: "n/a",
+                        if (windowMemory == Long.MAX_VALUE) "n/a" else windowMemory,
                         heapMb(),
                         if (windowHeap == Long.MAX_VALUE) "n/a" else windowHeap,
+                        largestHeap,
                         // Retired images not yet freed, per line rather than only
                         // at teardown. It is the one number here that names a
                         // cause instead of a symptom: RSS says memory is held,
@@ -197,7 +214,7 @@ fun main(args: Array<String>) {
                         shown?.let { " pending=${it.pending}" } ?: "",
                     ),
                 )
-                windowRss = Long.MAX_VALUE
+                windowMemory = Long.MAX_VALUE
                 windowHeap = Long.MAX_VALUE
                 nextReport = now + reportNanos
             }
@@ -213,7 +230,7 @@ fun main(args: Array<String>) {
 
         println(
             "soak done: $frames frames over $minutes min, $framesInPlanes in planes, audio=$audio hardware=$hardware" +
-                " images=$images hardwareActive=${player.hardwareActive} final rssMb=${rssMb() ?: "n/a"}",
+                " images=$images hardwareActive=${player.hardwareActive} final memoryMb=${memoryMb() ?: "n/a"}",
         )
         // The verdict, stated rather than left to whoever reads the series. A
         // rising floor is the leak; peaks are the collector's business.
@@ -222,7 +239,7 @@ fun main(args: Array<String>) {
             // is warm-up and is printed rather than judged.
             val drift = thirds[2] - thirds[1]
             println(
-                "soak floor by third: ${thirds[0]}MB (warm-up), ${thirds[1]}MB, ${thirds[2]}MB" +
+                "soak floor outside the heap by third: ${thirds[0]}MB (warm-up), ${thirds[1]}MB, ${thirds[2]}MB" +
                     " -- settled drift ${if (drift >= 0) "+" else ""}${drift}MB",
             )
         } else {
@@ -283,12 +300,15 @@ private const val DRAW_HEIGHT = 180
 /** Often enough that a collection cannot hide between two samples. */
 private const val SAMPLE_NANOS = 2_000_000_000L
 
-/** Resident set size from /proc on Linux; null elsewhere. */
-private fun rssMb(): Long? {
+/** What the process holds, in memory and in swap together. Null where the system does not say. */
+private fun memoryMb(): Long? = statusMb("VmRSS:")?.let { it + (statusMb("VmSwap:") ?: 0) }
+
+/** One line of /proc on Linux; null elsewhere. */
+private fun statusMb(name: String): Long? {
     val status = Path.of("/proc/self/status")
     if (!Files.isReadable(status)) return null
-    val line = Files.readAllLines(status).firstOrNull { it.startsWith("VmRSS:") } ?: return null
-    return line.removePrefix("VmRSS:").trim().split(Regex("\\s+")).first().toLong() / 1024
+    val line = Files.readAllLines(status).firstOrNull { it.startsWith(name) } ?: return null
+    return line.removePrefix(name).trim().split(Regex("\\s+")).first().toLong() / 1024
 }
 
 private fun heapMb(): Long {
