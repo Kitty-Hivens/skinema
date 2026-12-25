@@ -282,6 +282,7 @@ int main(void) {
     P(offsetof(AVCodecContext, width));
     P(offsetof(AVCodecContext, height));
     P(offsetof(AVCodecContext, time_base));
+    P(offsetof(AVCodecContext, pkt_timebase));
     P(offsetof(AVCodecContext, framerate));
     P(offsetof(AVCodecContext, gop_size));
     P(offsetof(AVCodecContext, max_b_frames));

@@ -742,7 +742,9 @@ internal class AudioPipeline(
 
     private fun pump() {
         // Non-null by construction: run() only reaches here having opened one.
-        val first = reading(input) { checkNotNull(decoder).nextChunk() }
+        // From zero, since what an encoder puts in front of the first sample
+        // carries times below it, and the picture starts at zero.
+        val first = reading(input) { cropFrom(checkNotNull(decoder), 0L) }
         if (first == null) {
             failure = brokenRead
             nothingToHear = brokenRead ?: LibavException("the sound of ${input.label} gives no samples")
@@ -756,7 +758,7 @@ internal class AudioPipeline(
         var opening = first
         val theClock = try {
             val agreed = openNegotiated(first.format)
-            if (agreed != first.format) opening = checkNotNull(decoder).convertLastAs(agreed)
+            if (agreed != first.format) opening = first.narrowedTo(agreed, checkNotNull(decoder))
             AudioClock(agreed.sampleRate) { sink.framePosition() }
         } catch (_: Throwable) {
             // No audio device: silent playback on the player's wall clock.
@@ -773,7 +775,7 @@ internal class AudioPipeline(
             return
         }
         clock = theClock
-        theClock.start(opening.ptsNanos)
+        theClock.start(opening.anchorNanos)
         clockFuture.complete(theClock)
         startWatchdog()
         if (startPaused || awaitPicture) {
@@ -786,9 +788,9 @@ internal class AudioPipeline(
             paused = startPaused
             awaitingLanding = awaitPicture
             freezeSink()
-            pendingPcm = opening.pcm.copyOf(opening.byteCount)
+            pendingPcm = opening.remainder
         } else {
-            guardedWrite(opening.pcm, opening.byteCount)
+            guardedWrite(opening.remainder, opening.remainder.size)
         }
 
         while (true) {
@@ -1366,12 +1368,12 @@ internal class AudioPipeline(
             // Resync to where video advanced on the wall clock: the outage
             // audio is dropped, sound rejoins in step rather than lagging.
             var resumeAt = theClock.mediaNanos()
+            // Cropped there, since a seek lands ahead of where it is asked to.
             // A forward-only stream cannot seek, and its lane kept filling
             // through the outage: what it holds up to the clock is decoded and
-            // dropped instead, or the sound would play the outage back behind
-            // the picture for good.
-            val skipped = if (input is ResolvedInput.Live) decoder?.let { cropAt(it, resumeAt) } else null
-            if (input !is ResolvedInput.Live) decoder?.seekTo(resumeAt)
+            // dropped the same way, or the sound would play the outage back
+            // behind the picture for good.
+            val skipped = decoder?.let { cropAt(it, resumeAt) }
             pendingPcm = skipped?.remainder
             skipped?.let { resumeAt = it.anchorNanos }
             // The same shutter [guardedWrite] keeps, one step earlier. Opening

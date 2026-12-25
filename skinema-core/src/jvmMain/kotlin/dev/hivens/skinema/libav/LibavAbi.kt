@@ -138,6 +138,7 @@ object LibavAbi {
 
         /** size_t; av_display_rotation_get reads 9 int32 and checks nothing. */
         const val SIZE = 8L
+        const val TYPE = 16L
         const val SIZEOF = 24L
     }
 
@@ -184,6 +185,13 @@ object LibavAbi {
 
         /** AVRational time_base (num at +0, den at +4): the unit of encoded pts. */
         const val TIME_BASE = 84L
+
+        /**
+         * AVRational pkt_timebase: the unit of the packets a decoder is given.
+         * Without it a decoder that leaves samples out at the start of a file
+         * leaves the time of the rest where it was.
+         */
+        const val PKT_TIMEBASE = 92L
 
         /** AVRational framerate: the encoder's rate-control hint. */
         const val FRAMERATE = 100L

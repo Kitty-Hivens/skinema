@@ -6,6 +6,7 @@ import java.lang.foreign.Linker
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.ADDRESS
 import java.lang.foreign.ValueLayout.JAVA_INT
+import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
 import java.nio.file.Files
@@ -156,6 +157,58 @@ class ShapeChangeTest {
             d.seekTo(0L)
             assertEquals(128, d.nextFrame(convert = false)!!.width)
             assertEquals(2, d.contextChanges)
+        }
+    }
+
+    /**
+     * The change is met while the pictures before it are still on their way
+     * out, and a seek then leaves the old context in place. Wherever it goes,
+     * what that context decodes is still the old shape.
+     */
+    @Test
+    fun `a seek in the middle of a change does not take it for done`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeFormats()
+        val video = joined("mid-change", listOf(h264("mid-small", "128x96"), h264("mid-large", "192x144")))
+        for (read in 8..12) {
+            VideoDecoder.openWithoutDevice(video, HwAccel.AUTO, "h264").use { d ->
+                repeat(read) { assertEquals(128, d.nextFrame(convert = false)!!.width) }
+                assertEquals(0, d.contextChanges)
+                d.seekTo(2_000_000_000L)
+                assertEquals(192, d.nextFrame(convert = false)!!.width)
+                assertEquals(1, d.contextChanges, "after $read pictures")
+            }
+        }
+    }
+
+    /**
+     * The way an mp4 moves to its next sample description, which the ffmpeg
+     * command line does not write: it puts such headers into the packets. So it
+     * is the question that is tested, on packets laid out here.
+     */
+    @Test
+    fun `new headers beside a packet are told from anything else beside it`() {
+        Fixtures.assumeDecodeEnvironment()
+        Arena.ofConfined().use { arena ->
+            fun packet(vararg beside: Pair<Int, Long>): MemorySegment {
+                val packet = arena.allocate(LibavAbi.Packet.SIZEOF)
+                if (beside.isEmpty()) return packet
+                val entries = arena.allocate(LibavAbi.PacketSideData.SIZEOF * beside.size)
+                beside.forEachIndexed { i, (type, size) ->
+                    val at = i * LibavAbi.PacketSideData.SIZEOF
+                    entries.set(ADDRESS, at + LibavAbi.PacketSideData.DATA, arena.allocate(16))
+                    entries.set(JAVA_LONG, at + LibavAbi.PacketSideData.SIZE, size)
+                    entries.set(JAVA_INT, at + LibavAbi.PacketSideData.TYPE, type)
+                }
+                packet.set(ADDRESS, LibavAbi.Packet.SIDE_DATA, entries)
+                packet.set(JAVA_INT, LibavAbi.Packet.SIDE_DATA_ELEMS, beside.size)
+                return packet
+            }
+            assertFalse(bringsNewHeaders(packet()))
+            assertFalse(bringsNewHeaders(packet(LibavAbi.AV_PKT_DATA_DISPLAYMATRIX to 16L)))
+            assertFalse(bringsNewHeaders(packet(LibavAbi.AV_PKT_DATA_NEW_EXTRADATA to 0L)))
+            assertTrue(bringsNewHeaders(packet(LibavAbi.AV_PKT_DATA_NEW_EXTRADATA to 16L)))
+            assertTrue(bringsNewHeaders(packet(LibavAbi.AV_PKT_DATA_DISPLAYMATRIX to 16L, LibavAbi.AV_PKT_DATA_NEW_EXTRADATA to 16L)))
         }
     }
 

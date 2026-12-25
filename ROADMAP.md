@@ -2268,8 +2268,9 @@ README once the library is usable.
   now, a draw as much as a copy. And the frame was drawn by scaling the canvas,
   which rounded the rectangle's edges on the way down and up again and lost a
   row of pixels where one lay on a half. The shader is scaled instead. The
-  colours held: every matrix, range and siting against arithmetic of the
-  tester's own came out within half a level.
+  colours held: every matrix and range against arithmetic of the tester's own
+  came out within a level, on the CPU and on the GPU, and so did every siting
+  at the picture's own size.
 
 Adoption bar (the primary consumer): the launcher takes skinema as a
 normal published dependency once 0.x is on Maven Central with bundled

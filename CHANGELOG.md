@@ -126,6 +126,25 @@ to give it: a fifth of a second on the CPU and a second and more on a GPU. The
 picture began that far behind, and on a file the machine can only just keep up
 with it stayed there. `state` now reads `Opening` until the picture is up.
 
+**The sound after a seek is right from its first sample.** Most codecs build a
+sample from more than one packet, and a seek started on the very packet it was
+asked for. AAC was near silent for ten milliseconds each time, on every lap of a
+loop and at the start of every m4a that followed another without a gap, which is
+what a gapless album is. mp3, AC-3, DTS and MP2 had the same. Checked in
+twenty-nine files of different formats against a decode that never seeked.
+
+**A seek in a transport stream lands before its target.** It used to land on the
+next keyframe: exact seeks were wrong almost everywhere in a `.ts`, a looping one
+lost its first pictures on every lap after the first, one with a single keyframe
+did not loop at all, and a seek past the last keyframe ended the player. An mp4
+with pictures shown before their keyframe missed the same way just ahead of each.
+
+**A FLAC takes a seek close to its end.** FFmpeg refuses a stretch of some tens of
+milliseconds there, and the refusal ended the player.
+
+**The last pictures of an MPEG program stream and of some AVI files are shown.**
+They carry no time of their own and were taken for the first of the file.
+
 **A short exact seek no longer jumps back first.** The keyframe shown while the
 seek decodes was shown even when the picture on screen was nearer to the target,
 so pressing one spot of a paused timeline again and again blinked between two

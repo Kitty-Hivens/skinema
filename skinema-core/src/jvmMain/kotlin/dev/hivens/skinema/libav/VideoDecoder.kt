@@ -199,6 +199,10 @@ actual class VideoDecoder private constructor(
     // What the context in use decodes, once it has been sent a keyframe.
     private var shape: PictureShape? = null
 
+    // What the one after it will, while [changingContext]. Apart, because a
+    // seek in the middle of the change leaves the old context in place.
+    private var nextShape: PictureShape? = null
+
     // Set while a context is giving out its last pictures because the next
     // packet, which waits in [replayPackets], starts another shape.
     private var changingContext = false
@@ -210,14 +214,6 @@ actual class VideoDecoder private constructor(
     // Where decoding stands, in the stream's own units: the last picture
     // received, or what a seek asked for. Null where the picture had no time.
     private var standsAt: Long? = nanosToPts(startTimeNanos, timeBaseNum, timeBaseDen)
-
-    // The keyframes sent to the device since the demuxer was positioned, from
-    // the one the last picture received was decoded from. A takeover goes back
-    // to that one by its own time. Asked for the time of a picture between two
-    // keyframes, MPEG-TS answers with the packet there, which starts nothing.
-    private val sentKeys = ArrayDeque<SentKey>()
-
-    private class SentKey(val pts: Long, val dts: Long)
 
     // The time of the last picture received since the demuxer was positioned.
     private var lastReceivedNanos: Long? = null
@@ -260,6 +256,7 @@ actual class VideoDecoder private constructor(
         forgetHeldPackets()
         forgetKeyJustSent()
         while (replayPackets.isNotEmpty()) freePacket(replayPackets.removeFirst())
+        forgetLanding()
         heldOverflowed = false
         changingContext = false
     }
@@ -268,7 +265,6 @@ actual class VideoDecoder private constructor(
     private fun holdForFallback(sent: MemorySegment) {
         if (!forDevice) return
         forgetKeyJustSent()
-        noteKey(sent)
         if (!frameSeen && !heldOverflowed) {
             // A clone that cannot be allocated is a fallback that cannot be
             // made faithfully, which is the same state as too many packets.
@@ -281,14 +277,6 @@ actual class VideoDecoder private constructor(
             heldOverflowed = true
         }
         if (isKeyPacket(sent)) keyJustSent = reference(sent)
-    }
-
-    private fun noteKey(sent: MemorySegment) {
-        val pts = sent.get(JAVA_LONG, LibavAbi.Packet.PTS)
-        if (!isKeyPacket(sent) || pts == LibavAbi.AV_NOPTS_VALUE) return
-        val dts = sent.get(JAVA_LONG, LibavAbi.Packet.DTS)
-        if (sentKeys.size == HELD_PACKET_LIMIT) sentKeys.removeFirst()
-        sentKeys.addLast(SentKey(pts, if (dts == LibavAbi.AV_NOPTS_VALUE) pts else dts))
     }
 
     /** The stream's parameters, from whichever demuxer feeds this decoder. */
@@ -376,19 +364,22 @@ actual class VideoDecoder private constructor(
         settling = true
         skipThroughNanos = lastReceivedNanos
         lastSkippedNanos = Long.MIN_VALUE
-        val stands = standsAt
-        val from = sentKeys.firstOrNull()?.takeIf { stands != null && it.pts <= stands }?.let { minOf(it.pts, it.dts) } ?: stands
-        sentKeys.clear()
+        val from = standsAt
         if (from != null && canSeek()) {
-            avioSource?.throwIfFailed()
-            if (Libav.avSeekFrame(fmtCtx, streamIndex, from, LibavAbi.AVSEEK_FLAG_BACKWARD) >= 0) {
-                dropPacketsInFlight()
-                restartStage = 0
+            val pending = ArrayList(replayPackets)
+            replayPackets.clear()
+            if (land(from) >= 0) {
+                pending.forEach(::freePacket)
+                forgetHeldPackets()
+                forgetKeyJustSent()
+                heldOverflowed = false
+                changingContext = false
                 return
             }
-            avioSource?.throwIfFailed()
+            replayPackets.addAll(pending)
         }
         forgetHeldPackets()
+        if (changingContext) shape = nextShape
         changingContext = false
         if (keyJustSent != MemorySegment.NULL) replayPackets.addFirst(keyJustSent)
         keyJustSent = MemorySegment.NULL
@@ -407,7 +398,7 @@ actual class VideoDecoder private constructor(
     private fun handedOutBefore(): Boolean {
         settling = false
         val through = skipThroughNanos ?: return false
-        val at = currentPtsNanos(frame)
+        val at = framePtsNanos
         // Times that run backwards are another stretch of the stream, whatever
         // they say about this one, and a picture without a time says nothing.
         if (timestampOf(frame) != null && at in lastSkippedNanos..through) {
@@ -471,8 +462,12 @@ actual class VideoDecoder private constructor(
         if (device == null) return false
         val started = shapes?.startedBy(packet) ?: return false
         val before = shape
-        shape = started
-        return before != null && (started != before || bringsNewHeaders(packet))
+        if (before == null || (started == before && !bringsNewHeaders(packet))) {
+            shape = started
+            return false
+        }
+        nextShape = started
+        return true
     }
 
     /**
@@ -494,6 +489,7 @@ actual class VideoDecoder private constructor(
     /** The other half: the context has given out its last picture, and the next takes its place. */
     private fun startContextAfter() {
         changingContext = false
+        shape = nextShape
         forgetHeldPackets()
         forgetKeyJustSent()
         heldOverflowed = false
@@ -594,6 +590,7 @@ actual class VideoDecoder private constructor(
                         frameSeen = true
                         forgetHeldPackets()
                     }
+                    placePicture()
                     if (handedOutBefore()) continue
                     noteWhereDecodingStands()
                     noteFrameEnd()
@@ -699,10 +696,38 @@ actual class VideoDecoder private constructor(
         return data.reinterpret(size).toArray(JAVA_BYTE)
     }
 
+    // When the picture before this one was shown and for how long, since the
+    // demuxer was positioned. What a picture without a time is placed by.
+    private var previousPtsNanos: Long? = null
+    private var previousStepNanos = 0L
+
+    // When the picture just received is shown. See [placePicture].
+    private var framePtsNanos = 0L
+
+    /**
+     * Settles when the picture just received is shown. Mostly it says so. Some
+     * carry no time, the last ones of an MPEG program stream and of an AVI with
+     * reordered pictures among them, and those come right behind the one before.
+     * Taken for zero, they were late by the whole file and never shown.
+     */
+    private fun placePicture() {
+        val stated = timestampOf(frame)?.let(::normalised)
+        val before = previousPtsNanos
+        val at = stated ?: before?.plus(previousStepNanos) ?: 0L
+        val duration = frame.get(JAVA_LONG, LibavAbi.Frame.DURATION)
+        if (duration > 0) {
+            previousStepNanos = ptsToNanos(duration, timeBaseNum, timeBaseDen)
+        } else if (before != null && at > before) {
+            previousStepNanos = at - before
+        }
+        previousPtsNanos = at
+        framePtsNanos = at
+    }
+
     /** Kept for a software decoder that may have to take over from here. */
     private fun noteWhereDecodingStands() {
-        standsAt = timestampOf(frame)?.also { at -> while (sentKeys.size > 1 && sentKeys[1].pts <= at) sentKeys.removeFirst() }
-        lastReceivedNanos = if (standsAt == null) null else currentPtsNanos(frame)
+        standsAt = timestampOf(frame)
+        lastReceivedNanos = if (standsAt == null) null else framePtsNanos
     }
 
     /**
@@ -713,7 +738,7 @@ actual class VideoDecoder private constructor(
      */
     private fun noteFrameEnd() {
         val d = frame.get(JAVA_LONG, LibavAbi.Frame.DURATION)
-        val end = currentPtsNanos(frame) + if (d > 0) ptsToNanos(d, timeBaseNum, timeBaseDen) else 0L
+        val end = framePtsNanos + if (d > 0) ptsToNanos(d, timeBaseNum, timeBaseDen) else 0L
         if (end > lastFrameEndNanos) lastFrameEndNanos = end
     }
 
@@ -726,7 +751,7 @@ actual class VideoDecoder private constructor(
     private fun metadataOnlyFrame(): RgbaFrame = RgbaFrame(
         width = frame.get(JAVA_INT, LibavAbi.Frame.WIDTH),
         height = frame.get(JAVA_INT, LibavAbi.Frame.HEIGHT),
-        ptsNanos = currentPtsNanos(frame),
+        ptsNanos = framePtsNanos,
         rgba = NO_PIXELS,
     )
 
@@ -758,8 +783,8 @@ actual class VideoDecoder private constructor(
     private fun seekToUnit(ts: Long) {
         dropPacketsInFlight()
         standsAt = ts
-        sentKeys.clear()
         lastReceivedNanos = null
+        previousPtsNanos = null
         skipThroughNanos = null
         val shared = lane
         if (shared != null) {
@@ -773,13 +798,100 @@ actual class VideoDecoder private constructor(
             draining = false
             return
         }
-        val seeked = Libav.avSeekFrame(fmtCtx, streamIndex, ts, LibavAbi.AVSEEK_FLAG_BACKWARD)
-        avioSource?.throwIfFailed() // a source error inside the seek upcall, as itself
-        Libav.checkAv(seeked, "av_seek_frame")
+        Libav.checkAv(land(ts), "av_seek_frame")
         Libav.avcodecFlushBuffers(codecCtx)
         settling = false
         draining = false
-        restartStage = 0
+    }
+
+    // The keyframe a seek landed on, read to see that it was one, and next in
+    // line ahead of the demuxer. NULL when there is none.
+    private var landedOn = MemorySegment.NULL
+
+    private fun forgetLanding() {
+        if (landedOn != MemorySegment.NULL) freePacket(landedOn)
+        landedOn = MemorySegment.NULL
+    }
+
+    /**
+     * Positions the demuxer at a keyframe at or before [ts]: what
+     * av_seek_frame is asked for with AVSEEK_FLAG_BACKWARD and does not always
+     * do. Negative where the demuxer refuses the seek itself.
+     *
+     * MPEG-TS lands on whatever packet is there, and decoding then starts at
+     * the next keyframe, after the target: a lap of a looping file lost its
+     * beginning, and a seek past the last keyframe found nothing. An mp4 is
+     * searched by the time a picture is decoded at, which for a keyframe with
+     * pictures shown before it comes ahead of its own, so a target between the
+     * two got that keyframe as well. So the packet landed on is read and
+     * looked at, and a landing that is not one is followed by an earlier one.
+     */
+    private fun land(ts: Long): Int {
+        var at = ts
+        var back = nanosToPts(LANDING_STEP_NANOS, timeBaseNum, timeBaseDen).coerceAtLeast(1)
+        val start = nanosToPts(startTimeNanos, timeBaseNum, timeBaseDen)
+        // The first picture is decoded some pictures ahead of being shown, and
+        // it is by that time that a container may be searched.
+        val ahead = nanosToPts(BEFORE_THE_START_NANOS, timeBaseNum, timeBaseDen)
+        while (true) {
+            forgetLanding()
+            restartStage = 0
+            val seeked = Libav.avSeekFrame(fmtCtx, streamIndex, at, LibavAbi.AVSEEK_FLAG_BACKWARD)
+            avioSource?.throwIfFailed() // a source error inside the seek upcall, as itself
+            // An earlier place refused leaves the first one, which was not.
+            if (seeked < 0) return if (at == ts) seeked else Libav.avSeekFrame(fmtCtx, streamIndex, ts, LibavAbi.AVSEEK_FLAG_BACKWARD)
+            // Nothing comes before the start, so what is there is it.
+            if (at < start) return seeked
+            val missed = missedBy(ts) ?: return seeked
+            at = if (missed < at) missed else (at - back).also { back *= 2 }
+            if (at < start) at = minOf(at, start - ahead)
+        }
+    }
+
+    /**
+     * Reads up to the keyframe the demuxer stands before. Null where that is at
+     * or before [ts], and it is then in [landedOn]. Otherwise a place to look
+     * from next: right before the keyframe the demuxer went straight to, or
+     * [ts] itself where there was none to go by.
+     */
+    private fun missedBy(ts: Long): Long? {
+        var first = true
+        while (true) {
+            if (Libav.avReadFrame(fmtCtx, packet) < 0) {
+                avioSource?.throwIfFailed()
+                return ts
+            }
+            if (!decodablePacket(packet, streamIndex)) {
+                Libav.avPacketUnref(packet)
+                continue
+            }
+            val pts = packet.get(JAVA_LONG, LibavAbi.Packet.PTS)
+            val dts = packet.get(JAVA_LONG, LibavAbi.Packet.DTS)
+            val shown = if (pts != LibavAbi.AV_NOPTS_VALUE) pts else dts
+            val decoded = if (dts != LibavAbi.AV_NOPTS_VALUE) dts else pts
+            // A container without times has nothing to be held against.
+            if (shown == LibavAbi.AV_NOPTS_VALUE || (isKeyPacket(packet) && shown <= ts)) {
+                landedOn = reference(packet)
+                Libav.avPacketUnref(packet)
+                if (landedOn == MemorySegment.NULL) throw LibavException("av_packet_clone returned NULL")
+                return null
+            }
+            val key = isKeyPacket(packet)
+            Libav.avPacketUnref(packet)
+            if (key || decoded > ts) return if (key && first) minOf(shown, decoded) - 1 else ts
+            first = false
+        }
+    }
+
+    /** The next packet of the stream's demuxer, or of the lane: 0, or what av_read_frame answers. */
+    private fun readPacket(): Int {
+        val landed = landedOn
+        if (landed != MemorySegment.NULL) {
+            Libav.avPacketMoveRef(packet, landed)
+            forgetLanding()
+            return 0
+        }
+        return lane?.take(packet) ?: Libav.avReadFrame(fmtCtx, packet)
     }
 
     /**
@@ -897,7 +1009,7 @@ actual class VideoDecoder private constructor(
             return
         }
         while (true) {
-            val ret = lane?.take(packet) ?: Libav.avReadFrame(fmtCtx, packet)
+            val ret = readPacket()
             // A seek to the start that found nothing to read gets two
             // escapes, cheapest first: rewind the byte stream, then replace
             // the demuxer. Each is tried once, so a demuxer that seeks
@@ -989,7 +1101,7 @@ actual class VideoDecoder private constructor(
             return null
         }
         planesConverted = describePlanes(src, width, height, format)
-        return RgbaFrame(width, height, currentPtsNanos(src), target)
+        return RgbaFrame(width, height, framePtsNanos, target)
     }
 
     /**
@@ -1010,7 +1122,7 @@ actual class VideoDecoder private constructor(
         if (!hdrFallback && isHdrTransfer(trc) && ensureHdr(src, width, height, format, trc)) {
             return toneMappedFrame(src, width, height, target)
         }
-        return RgbaFrame(width, height, currentPtsNanos(src), rgba.convert(src, width, height, format, target))
+        return RgbaFrame(width, height, framePtsNanos, rgba.convert(src, width, height, format, target))
     }
 
     /**
@@ -1129,12 +1241,9 @@ actual class VideoDecoder private constructor(
         src.get(JAVA_LONG, LibavAbi.Frame.PTS).takeIf { it != LibavAbi.AV_NOPTS_VALUE }
             ?: src.get(JAVA_LONG, LibavAbi.Frame.BEST_EFFORT_TIMESTAMP).takeIf { it != LibavAbi.AV_NOPTS_VALUE }
 
-    private fun currentPtsNanos(src: MemorySegment): Long {
-        val pts = timestampOf(src) ?: return 0L
-        // Normalize to a zero origin: a nonzero container start_time (TS,
-        // IPTV) offsets every pts, while duration is the unoffset span.
-        return (ptsToNanos(pts, timeBaseNum, timeBaseDen) - startTimeNanos).coerceAtLeast(0L)
-    }
+    // Normalize to a zero origin: a nonzero container start_time (TS,
+    // IPTV) offsets every pts, while duration is the unoffset span.
+    private fun normalised(pts: Long): Long = (ptsToNanos(pts, timeBaseNum, timeBaseDen) - startTimeNanos).coerceAtLeast(0L)
 
     /** PQ and HLG are the only transfers the tone-mapper handles. */
     private fun isHdrTransfer(trc: Int): Boolean =
@@ -1238,7 +1347,7 @@ actual class VideoDecoder private constructor(
         MemorySegment.copy(hdrNative, JAVA_SHORT, 0, hdrShorts, 0, hdrShorts.size)
         val out = target?.takeIf { it.size == hdrOutHeap.size } ?: hdrOutHeap
         checkNotNull(toneMapper).toneMap(hdrShorts, out, width * height)
-        return RgbaFrame(width, height, currentPtsNanos(src), out)
+        return RgbaFrame(width, height, framePtsNanos, out)
     }
 
     /**
@@ -1292,6 +1401,10 @@ actual class VideoDecoder private constructor(
     actual companion object {
 
         private val NO_PIXELS = ByteArray(0)
+
+        /** How much earlier a second landing is looked for, doubled for each one after it. See [land]. */
+        private const val LANDING_STEP_NANOS = 500_000_000L
+        private const val BEFORE_THE_START_NANOS = 10_000_000_000L
 
         /**
          * How many packets a decoder opened for a device may take without a

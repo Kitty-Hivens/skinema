@@ -66,6 +66,11 @@ actual class AudioDecoder private constructor(
          * narrows nothing on its own.
          */
         actual val format: PcmFormat,
+        /**
+         * [ptsNanos] as the stream has it, which is below zero for what an
+         * encoder puts in front of the first sample.
+         */
+        internal val streamNanos: Long = ptsNanos,
     ) {
         /** Shorthand: the rate is the one number every caller needs. */
         actual val sampleRate: Int get() = format.sampleRate
@@ -137,7 +142,18 @@ actual class AudioDecoder private constructor(
         }
     }
 
-    /** Same contract as [VideoDecoder.seekTo]; also reopens a drained stream. */
+    /**
+     * Same contract as [VideoDecoder.seekTo]; also reopens a drained stream.
+     *
+     * It lands ahead of [ptsNanos] by more than a packet, and the caller drops
+     * what comes before. Most codecs build a sample from the packet it is in
+     * and the one before, some from several, so a decoder that starts on the
+     * very packet asked for gets the first of it wrong: AAC gave ten
+     * milliseconds of near silence at the start of every file but the first.
+     * A demuxer that refuses the position is asked for earlier ones, up to the
+     * start. FLAC's does for some tens of milliseconds close to the end, where
+     * it looks for a frame after the one it wants and finds none.
+     */
     actual fun seekTo(ptsNanos: Long) {
         if (lane != null) {
             // A forward-only stream cannot go back: the decoder is flushed and
@@ -149,12 +165,21 @@ actual class AudioDecoder private constructor(
         }
         // Re-apply the container start_time the timeline was normalized
         // against (see formatStartTimeNanos) before seeking the demuxer.
-        val ts = nanosToPts(ptsNanos + startTimeNanos, timeBaseNum, timeBaseDen)
-        val seeked = Libav.avSeekFrame(fmtCtx, streamIndex, ts, LibavAbi.AVSEEK_FLAG_BACKWARD)
-        avioSource?.throwIfFailed() // a source error inside the seek upcall, as itself
-        Libav.checkAv(seeked, "av_seek_frame(audio)")
-        Libav.avcodecFlushBuffers(codecCtx)
-        draining = false
+        var refused = 0
+        for (earlier in RUN_UPS_NANOS) {
+            val at = if (earlier == FROM_THE_START) startTimeNanos else ptsNanos - earlier + startTimeNanos
+            // Below zero is where an encoder's own lead-in lies.
+            val unit = if (at < 0) -nanosToPts(-at, timeBaseNum, timeBaseDen) else nanosToPts(at, timeBaseNum, timeBaseDen)
+            val seeked = Libav.avSeekFrame(fmtCtx, streamIndex, unit, LibavAbi.AVSEEK_FLAG_BACKWARD)
+            avioSource?.throwIfFailed() // a source error inside the seek upcall, as itself
+            if (seeked >= 0) {
+                Libav.avcodecFlushBuffers(codecCtx)
+                draining = false
+                return
+            }
+            refused = seeked
+        }
+        Libav.checkAv(refused, "av_seek_frame(audio)")
     }
 
     private fun feedOnePacket() {
@@ -267,12 +292,8 @@ actual class AudioDecoder private constructor(
             ?: frame.get(JAVA_LONG, LibavAbi.Frame.BEST_EFFORT_TIMESTAMP)
         // Same zero-origin as the video side: subtract the same container
         // start_time so audio and video stay aligned (see formatStartTimeNanos).
-        val ptsNanos = if (pts == LibavAbi.AV_NOPTS_VALUE) {
-            0L
-        } else {
-            (ptsToNanos(pts, timeBaseNum, timeBaseDen) - startTimeNanos).coerceAtLeast(0L)
-        }
-        return PcmChunk(pcmHeap, bytes, ptsNanos, shape)
+        val streamNanos = if (pts == LibavAbi.AV_NOPTS_VALUE) 0L else ptsToNanos(pts, timeBaseNum, timeBaseDen) - startTimeNanos
+        return PcmChunk(pcmHeap, bytes, streamNanos.coerceAtLeast(0L), shape, streamNanos)
     }
 
     private fun ensureSwr(format: Int, rate: Int, target: PcmFormat) {
@@ -380,6 +401,15 @@ actual class AudioDecoder private constructor(
 
     actual companion object {
 
+        private const val FROM_THE_START = Long.MAX_VALUE
+
+        /**
+         * How far ahead of its target a seek lands, and where it goes when that
+         * is refused. The first covers the longest a codec here reaches back,
+         * which is vorbis: two of its longest blocks are 370 ms at 44.1 kHz.
+         */
+        private val RUN_UPS_NANOS = longArrayOf(400_000_000L, 2_000_000_000L, 10_000_000_000L, FROM_THE_START)
+
         /**
          * The interleaved encoding a sample format maps to. Planar and packed
          * both land on the same member, because the seam is interleaved and
@@ -467,6 +497,7 @@ actual class AudioDecoder private constructor(
                 codecCtx = Libav.avcodecAllocContext3(decoder)
                 if (codecCtx == MemorySegment.NULL) throw LibavException("avcodec_alloc_context3(audio) returned NULL")
                 Libav.checkAv(Libav.avcodecParametersToContext(codecCtx, lane.codecpar), "avcodec_parameters_to_context(audio)")
+                setPacketUnit(codecCtx, info.timeBaseNum, info.timeBaseDen)
                 Libav.checkAv(Libav.avcodecOpen2(codecCtx, decoder), "avcodec_open2(audio)")
                 packet = Libav.avPacketAlloc().reinterpret(LibavAbi.Packet.SIZEOF)
                 frame = Libav.avFrameAlloc().reinterpret(LibavAbi.Frame.SIZEOF)
@@ -561,6 +592,7 @@ actual class AudioDecoder private constructor(
                 codecCtx = Libav.avcodecAllocContext3(decoder)
                 if (codecCtx == MemorySegment.NULL) throw LibavException("avcodec_alloc_context3(audio) returned NULL")
                 Libav.checkAv(Libav.avcodecParametersToContext(codecCtx, codecpar), "avcodec_parameters_to_context(audio)")
+                setPacketUnit(codecCtx, timeBaseNum, timeBaseDen)
                 Libav.checkAv(Libav.avcodecOpen2(codecCtx, decoder), "avcodec_open2(audio)")
 
                 packet = Libav.avPacketAlloc().reinterpret(LibavAbi.Packet.SIZEOF)
@@ -602,6 +634,13 @@ actual class AudioDecoder private constructor(
                 arena.close()
                 throw t
             }
+        }
+
+        /** Tells [codecCtx] what unit its packets count time in, before the open. See [LibavAbi.CodecContext.PKT_TIMEBASE]. */
+        private fun setPacketUnit(codecCtx: MemorySegment, num: Int, den: Int) {
+            val sized = codecCtx.reinterpret(LibavAbi.CodecContext.SIZEOF)
+            sized.set(JAVA_INT, LibavAbi.CodecContext.PKT_TIMEBASE, num)
+            sized.set(JAVA_INT, LibavAbi.CodecContext.PKT_TIMEBASE + Int.SIZE_BYTES, den)
         }
 
         internal fun enumerateTracks(fmtCtx: MemorySegment, arena: Arena): List<AudioTrack> {

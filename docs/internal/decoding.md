@@ -318,6 +318,21 @@ read (the second exception under Decoder selection above), and
 The device reference the decoder owns is unref'd at close, after the codec
 has released its own.
 
+### Where a seek lands
+
+`AVSEEK_FLAG_BACKWARD` asks for a keyframe at or before the target and does not
+always get one. MPEG-TS lands on whatever packet is there, so decoding starts at
+the keyframe after the target, or nowhere past the last one. An mp4 is searched
+by decode time, which for a keyframe with pictures shown before it is ahead of
+its own, so a target between the two gets that keyframe too. `VideoDecoder.land`
+therefore reads what it landed on. A keyframe at or before the target is kept and
+is the next packet out. Anything else is followed by an earlier seek, right
+before the keyframe the demuxer went straight to, or half a second back and
+doubling, down to the start of the file.
+
+A picture without a time (the last ones of an MPEG program stream, and of an AVI
+with reordered pictures) comes right behind the one before it (`placePicture`).
+
 ### Closed captions come off the frame
 
 CEA-608/708 is the one subtitle kind with no stream behind it. It rides as
@@ -460,6 +475,20 @@ silent file is not a failure. `enumerateTracks` walks every audio
 stream for the `AudioTrack` list (language and title from the metadata
 dict, channels, rate, default disposition), and `openOrNull(path,
 streamIndex)` opens a specific track for live switching.
+
+A seek lands 400 ms ahead of what it was asked for, and `cropAt` drops the
+difference. AAC, mp3, vorbis and the like build a sample from more than one
+packet, so a decoder that starts on the packet asked for gets its first samples
+wrong: AAC was near silent for ten milliseconds. Where the demuxer refuses the
+place, earlier ones are tried, down to the start, since FLAC's refuses a stretch
+close to the end. The context is told the unit of its packets (`pkt_timebase`),
+without which a decoder that leaves out an encoder's lead-in leaves the time of
+the rest where it was. A file that follows another is not seeked at all but read
+from where its open left it.
+
+One thing is left: FFmpeg's Ogg demuxer gives the last page wrong times when it is
+seeked to after the file has been read to its end, so the sound there can be off
+by up to the length of a page.
 
 ## TempoFilter: playback rate
 

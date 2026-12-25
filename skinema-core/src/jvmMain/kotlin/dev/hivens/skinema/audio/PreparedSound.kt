@@ -37,23 +37,30 @@ internal class SoundCrop(
  * samples; null when the stream ends before the target.
  */
 internal fun cropAt(d: AudioDecoder, targetNanos: Long): SoundCrop? {
-    // targetNanos and the chunk pts below are both on the zero-origin
+    // targetNanos and the chunk times below are both on the zero-origin
     // timeline (AudioDecoder normalizes both directions), so no
-    // start_time handling belongs here.
+    // start_time handling belongs here. The times are the stream's own, which
+    // may start below zero: taken as zero, what lies before the first sample
+    // would pass for it.
     d.seekTo(targetNanos)
+    return cropFrom(d, targetNanos)
+}
+
+/** [cropAt] for a decoder that stands at or before the target already. */
+internal fun cropFrom(d: AudioDecoder, targetNanos: Long): SoundCrop? {
     while (true) {
         val chunk = d.nextChunk() ?: return null
         // The frame size is the chunk's own: a decoder that has not been
         // narrowed yet hands over the file's shape, and this runs on both.
         val chunkFrame = chunk.format.bytesPerFrame
         val samples = chunk.byteCount / chunkFrame
-        val chunkEnd = chunk.ptsNanos + samples * 1_000_000_000L / chunk.sampleRate
+        val chunkEnd = chunk.streamNanos + samples * 1_000_000_000L / chunk.sampleRate
         if (chunkEnd <= targetNanos) continue
 
-        val skipSamples = ((targetNanos - chunk.ptsNanos).coerceAtLeast(0) * chunk.sampleRate / 1_000_000_000L)
+        val skipSamples = ((targetNanos - chunk.streamNanos).coerceAtLeast(0) * chunk.sampleRate / 1_000_000_000L)
             .toInt()
             .coerceAtMost(samples)
-        val anchorNanos = chunk.ptsNanos + skipSamples * 1_000_000_000L / chunk.sampleRate
+        val anchorNanos = chunk.streamNanos + skipSamples * 1_000_000_000L / chunk.sampleRate
         // Copied out because the decoder reuses chunk.pcm.
         return SoundCrop(
             anchorNanos = anchorNanos,
@@ -76,7 +83,10 @@ internal class PreparedSound(val input: ResolvedInput, val decoder: AudioDecoder
 internal fun prepareSound(input: ResolvedInput): PreparedSound? {
     val decoder = input.openSound(null, movable = true) ?: return null
     val crop = try {
-        cropAt(decoder, 0L)
+        // From where the open left it. A seek to the start is not that: what
+        // the container says of the encoder's lead-in may be a rounded time,
+        // where the open counts it out in samples.
+        cropFrom(decoder, 0L)
     } catch (t: Throwable) {
         decoder.close()
         throw t
