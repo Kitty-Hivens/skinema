@@ -67,9 +67,9 @@ class VideoFrameImage : AutoCloseable {
     private var closed = false
 
     /**
-     * The current frame's image, null before the first [update] and after
-     * [close]. Reading it is the drawing thread's borrow: that image stays
-     * alive until this is read again.
+     * The current frame's image, null before the first [update], after a
+     * [clear] and after [close]. Reading it is the drawing thread's borrow:
+     * that image stays alive until this is read again.
      */
     val image: Image? get() = synchronized(lock) {
         current.also {
@@ -119,6 +119,20 @@ class VideoFrameImage : AutoCloseable {
             current = next
             disposeUnreachable()
             return next
+        }
+    }
+
+    /**
+     * Drops the current image without a new one, keeping the drawing thread's
+     * borrow: [image] is null from here until the next [update]. For a holder
+     * whose next frames arrive some other way, which would otherwise keep the
+     * last one of this kind for as long as it lives.
+     */
+    fun clear() {
+        synchronized(lock) {
+            current?.let { retired.addLast(it) }
+            current = null
+            disposeUnreachable()
         }
     }
 

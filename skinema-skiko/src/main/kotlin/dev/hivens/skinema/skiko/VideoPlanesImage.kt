@@ -1,0 +1,339 @@
+package dev.hivens.skinema.skiko
+
+import org.jetbrains.skia.Canvas
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Data
+import org.jetbrains.skia.FilterTileMode
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.Paint
+import org.jetbrains.skia.Rect
+import org.jetbrains.skia.RuntimeEffect
+import org.jetbrains.skia.RuntimeShaderBuilder
+import org.jetbrains.skia.SamplingMode
+import org.jetbrains.skia.Shader
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout.JAVA_BYTE
+
+/**
+ * Holds the current video frame as the three planes it was decoded into and
+ * draws it through a shader that turns them into colour. What [VideoFrameImage]
+ * is for a frame that arrives as RGBA, for one that arrives as eight-bit 4:2:0.
+ *
+ * The planes are less than half of what the same picture weighs as RGBA, and
+ * nothing converts them on the CPU: each goes to Skia as a one-channel image,
+ * and the matrix, the range and the chroma upsampling happen per screen pixel
+ * on whatever Skia draws with.
+ *
+ * ## Which thread does what
+ *
+ * As in [VideoFrameImage]: [update] runs on whatever thread rasters, [frame]
+ * is how the drawing thread takes the current picture, [reclaim] hands that
+ * borrow back a frame early, and [close] may come from either.
+ *
+ * ## The memory is reused
+ *
+ * This is where the two differ. An RGBA image owns a copy made for it. The
+ * planes of a frame live in one of three sets of buffers that [update] writes
+ * in turn, because memory taken fresh for every frame costs more than the
+ * copy into it. A set is written again once neither side can name the frame
+ * that was drawn from it: it is not the current one, and it is not the one
+ * the drawing thread took last.
+ *
+ * So a [Frame] is good for the draw that took it and no longer. Drawn after
+ * the drawing thread has taken a newer one, it shows whatever the buffers
+ * hold by then. Read [frame] once per draw and do not keep the result, which
+ * is the rule [VideoFrameImage] asks for as well.
+ *
+ * The buffers are written through `java.lang.foreign`, so the module this
+ * class is loaded in needs `--enable-native-access`, as skinema-core does.
+ */
+class VideoPlanesImage : AutoCloseable {
+
+    /** One frame ready to draw, [width] x [height] before any scaling. */
+    class Frame internal constructor(
+        val width: Int,
+        val height: Int,
+        internal val buffers: PlaneBuffers,
+        private val images: List<Image>,
+        private val samplers: List<Shader>,
+        private val shader: Shader,
+        private val paint: Paint,
+    ) {
+
+        /** Draws the whole picture into [dst], under whatever transform [canvas] carries. */
+        fun draw(canvas: Canvas, dst: Rect) {
+            canvas.save()
+            canvas.translate(dst.left, dst.top)
+            canvas.scale(dst.width / width, dst.height / height)
+            canvas.drawRect(Rect.makeWH(width.toFloat(), height.toFloat()), paint)
+            canvas.restore()
+        }
+
+        internal fun close() {
+            paint.close()
+            shader.close()
+            samplers.forEach { it.close() }
+            images.forEach { it.close() }
+        }
+    }
+
+    private val lock = Any()
+
+    // The current frame and the drawing thread's borrow against an older one,
+    // as in VideoFrameImage. Both guarded by [lock].
+    private var current: Frame? = null
+    private var lastDrawn: Frame? = null
+
+    // Superseded frames still spoken for: the drawing thread's borrow, so it
+    // is empty or holds one.
+    private val retired = ArrayDeque<Frame>()
+
+    // The buffer sets of the current geometry, three at most, and the one an
+    // [update] is writing outside the lock.
+    private val ring = ArrayList<PlaneBuffers>(RING)
+    private var filling: PlaneBuffers? = null
+
+    private var closed = false
+
+    /**
+     * The current frame, null before the first [update], after a [clear] and
+     * after [close]. Reading it is the drawing thread's borrow: that frame
+     * stays drawable until this is read again.
+     */
+    val frame: Frame? get() = synchronized(lock) {
+        current.also {
+            lastDrawn = it
+            disposeUnreachable()
+        }
+    }
+
+    /** Superseded frames still spoken for, one at most. */
+    val pending: Int get() = synchronized(lock) { retired.size }
+
+    /** How many sets of buffers are held for the current geometry, three at most. */
+    internal val bufferSets: Int get() = synchronized(lock) { ring.size }
+
+    /**
+     * Replaces [frame] with the picture in [planes] and returns it, or null
+     * once [close] has run. The bytes are copied, so the caller's buffer is
+     * free for reuse immediately.
+     *
+     * [planes] holds a [width] x [height] picture as three planes back to
+     * back: luma, then Cb, then Cr, eight bits a sample, row-major and tightly
+     * packed, each chroma plane half the luma plane each way, rounded up.
+     *
+     * [kr] and [kb] are the weights of red and blue in luma, which pick the
+     * matrix (0.2126 and 0.0722 for BT.709). [fullRange] says whether the
+     * samples use all of 0..255 or the studio range. The shifts place the
+     * chroma: the chroma coordinate of luma position `p` is `p / 2 + shift`,
+     * so a quarter texel across is chroma sited beside the left luma sample.
+     */
+    fun update(
+        width: Int,
+        height: Int,
+        planes: ByteArray,
+        kr: Float,
+        kb: Float,
+        fullRange: Boolean,
+        chromaShiftX: Float,
+        chromaShiftY: Float,
+    ): Frame? {
+        require(width > 0 && height > 0) { "a frame must have positive dimensions, got ${width}x$height" }
+        val needed = width.toLong() * height + 2L * ((width + 1) / 2) * ((height + 1) / 2)
+        // The copy below reads this many bytes whatever the array holds.
+        require(planes.size >= needed) { "a ${width}x$height picture in planes needs $needed bytes, got ${planes.size}" }
+        require(kr > 0f && kb > 0f && kr + kb < 1f) { "kr and kb are luma weights that leave one for green, got $kr and $kb" }
+
+        val target = synchronized(lock) {
+            if (closed) return null
+            freeBuffers(width, height).also { filling = it }
+        }
+        // Filled and wrapped OUTSIDE the lock, which the drawing thread takes
+        // on every read. Nothing else can reach these buffers meanwhile: they
+        // back neither the current frame nor the one being drawn, and a close
+        // leaves the set being filled to this call.
+        val next = try {
+            target.fill(planes)
+            frameOf(target, kr, kb, fullRange, chromaShiftX, chromaShiftY)
+        } catch (t: Throwable) {
+            synchronized(lock) {
+                filling = null
+                if (closed) target.close()
+            }
+            throw t
+        }
+        synchronized(lock) {
+            filling = null
+            if (closed) {
+                next.close()
+                target.close()
+                return null
+            }
+            current?.let { retired.addLast(it) }
+            current = next
+            disposeUnreachable()
+            return next
+        }
+    }
+
+    /**
+     * Drops the current frame without a new one, keeping the drawing thread's
+     * borrow. For a holder whose next frames arrive some other way.
+     */
+    fun clear() {
+        synchronized(lock) {
+            current?.let { retired.addLast(it) }
+            current = null
+            disposeUnreachable()
+        }
+    }
+
+    /**
+     * Gives up the drawing thread's borrow, from the drawing thread at the
+     * start of a draw. Optional, as [VideoFrameImage.reclaim] is.
+     */
+    fun reclaim() {
+        synchronized(lock) {
+            lastDrawn = null
+            disposeUnreachable()
+        }
+    }
+
+    override fun close() {
+        synchronized(lock) {
+            closed = true
+            lastDrawn = null
+            disposeUnreachable()
+            current?.close()
+            current = null
+            for (buffers in ring) if (buffers !== filling) buffers.close()
+            ring.clear()
+        }
+    }
+
+    /** A buffer set neither side can name a frame of. Under [lock]. */
+    private fun freeBuffers(width: Int, height: Int): PlaneBuffers {
+        if (ring.isNotEmpty() && !ring[0].fits(width, height)) {
+            // Another geometry. The frames still in hand hold their own
+            // references to the memory they draw from, so letting go of ours
+            // frees it when they go.
+            ring.forEach { it.close() }
+            ring.clear()
+        }
+        val shown = current?.buffers
+        val drawn = lastDrawn?.buffers
+        ring.firstOrNull { it !== shown && it !== drawn }?.let { return it }
+        // Two are spoken for at most, so the ring never grows past three.
+        return PlaneBuffers(width, height).also { ring += it }
+    }
+
+    /** Closes every retired frame the drawing thread can no longer name. Under [lock]. */
+    private fun disposeUnreachable() {
+        val iterator = retired.iterator()
+        while (iterator.hasNext()) {
+            val frame = iterator.next()
+            if (frame === lastDrawn) continue
+            iterator.remove()
+            frame.close()
+        }
+    }
+
+    private fun frameOf(
+        buffers: PlaneBuffers,
+        kr: Float,
+        kb: Float,
+        fullRange: Boolean,
+        chromaShiftX: Float,
+        chromaShiftY: Float,
+    ): Frame {
+        val images = buffers.planes.map { Image.makeRaster(it.info, it.data, it.width) }
+        val samplers = images.map { it.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, SamplingMode.LINEAR) }
+        val shader = RuntimeShaderBuilder(effect).use { builder ->
+            builder.child("luma", samplers[0])
+            builder.child("cb", samplers[1])
+            builder.child("cr", samplers[2])
+            builder.uniform("toRgb", yuvToRgb(kr, kb, fullRange))
+            builder.uniform("black", if (fullRange) 0f else 16f / 255f, 128f / 255f, 128f / 255f)
+            builder.uniform("chromaShift", chromaShiftX, chromaShiftY)
+            builder.makeShader()
+        }
+        val paint = Paint().apply {
+            // An image drawn into a rect has hard edges. So does this.
+            isAntiAlias = false
+            this.shader = shader
+        }
+        return Frame(buffers.width, buffers.height, buffers, images, samplers, shader, paint)
+    }
+
+    private companion object {
+        const val RING = 3
+
+        // The planes are alpha-only images so that nothing colour-manages the
+        // samples on their way in: they are not colours until the matrix has
+        // been through them.
+        val effect: RuntimeEffect by lazy {
+            RuntimeEffect.makeForShader(
+                """
+                uniform shader luma;
+                uniform shader cb;
+                uniform shader cr;
+                uniform float3x3 toRgb;
+                uniform float3 black;
+                uniform float2 chromaShift;
+                half4 main(float2 p) {
+                    float2 c = p * 0.5 + chromaShift;
+                    float3 yuv = float3(luma.eval(p).a, cb.eval(c).a, cr.eval(c).a);
+                    return half4(half3(saturate(toRgb * (yuv - black))), 1);
+                }
+                """.trimIndent(),
+            )
+        }
+    }
+}
+
+/** The memory of one frame's planes, owned by Skia and written from here. */
+internal class PlaneBuffers(val width: Int, val height: Int) {
+
+    class Plane(val width: Int, val height: Int) {
+        val bytes: Int = Math.multiplyExact(width, height)
+        val data: Data = Data.makeUninitialized(bytes)
+        val memory: MemorySegment = MemorySegment.ofAddress(data.writableData()).reinterpret(bytes.toLong())
+        val info: ImageInfo get() = ImageInfo(width, height, ColorType.ALPHA_8, ColorAlphaType.PREMUL)
+    }
+
+    val planes: List<Plane> = listOf(
+        Plane(width, height),
+        Plane((width + 1) / 2, (height + 1) / 2),
+        Plane((width + 1) / 2, (height + 1) / 2),
+    )
+
+    fun fits(width: Int, height: Int): Boolean = width == this.width && height == this.height
+
+    fun fill(source: ByteArray) {
+        var at = 0
+        for (plane in planes) {
+            MemorySegment.copy(source, at, plane.memory, JAVA_BYTE, 0, plane.bytes)
+            at += plane.bytes
+        }
+    }
+
+    fun close() = planes.forEach { it.data.close() }
+}
+
+/**
+ * The matrix that takes YUV to RGB once the black level and the chroma zero
+ * have been subtracted: column by column, as SkSL reads a float3x3. Studio
+ * range is stretched to full on the way, luma by 255/219 and chroma by 255/224.
+ */
+internal fun yuvToRgb(kr: Float, kb: Float, fullRange: Boolean): FloatArray {
+    val kg = 1f - kr - kb
+    val lumaScale = if (fullRange) 1f else 255f / 219f
+    val chromaScale = if (fullRange) 1f else 255f / 224f
+    return floatArrayOf(
+        lumaScale, lumaScale, lumaScale,
+        0f, -2f * kb * (1f - kb) / kg * chromaScale, 2f * (1f - kb) * chromaScale,
+        2f * (1f - kr) * chromaScale, -2f * kr * (1f - kr) / kg * chromaScale, 0f,
+    )
+}

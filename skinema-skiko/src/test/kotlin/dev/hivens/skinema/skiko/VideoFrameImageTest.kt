@@ -174,6 +174,42 @@ class VideoFrameImageTest {
         }
     }
 
+    /**
+     * For a holder whose frames started arriving some other way. Without this
+     * the last image of this kind would stay for as long as the other kind
+     * plays, which is a whole picture held for nothing.
+     */
+    @Test
+    fun `clear frees the current image when nobody is drawing it`() {
+        VideoFrameImage().use { holder ->
+            val image = holder.update(2, 2, red())!!
+
+            holder.clear()
+
+            assertTrue(image.isClosed, "nothing names the image any more")
+            assertNull(holder.image)
+            assertEquals(0, holder.pending)
+        }
+    }
+
+    @Test
+    fun `clear keeps the image the drawing side took, and update works after it`() {
+        VideoFrameImage().use { holder ->
+            holder.update(2, 2, blue())
+            val held = holder.image!!
+
+            holder.clear()
+
+            assertFalse(held.isClosed, "the drawing thread may be drawing it")
+            assertEquals(1, holder.pending)
+            assertNull(holder.image, "there is no current image until the next update")
+            assertTrue(held.isClosed, "and reading that ended the borrow")
+
+            val next = holder.update(2, 2, green())!!
+            assertSame(next, holder.image, "a cleared holder takes frames again")
+        }
+    }
+
     @Test
     fun `close disposes the current image and the borrow, and clears the reference`() {
         val holder = VideoFrameImage()
