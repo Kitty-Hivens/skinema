@@ -5,9 +5,12 @@ import dev.hivens.skinema.player.VideoPlayer
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -90,6 +93,57 @@ class VideoFrameHolderTest {
         val video = redClip("yuv420p")
         assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
         takeFrames(video, 8)
+    }
+
+    /**
+     * The two kinds of frame live in two holders of their own, and the draw
+     * looks at both. When the kind changes, the new frame goes up before the
+     * old side lets go and the draw reads the two as one step, or a draw
+     * landing in between would find both empty and paint nothing for a
+     * refresh. Here the kind changes on every update, as fast as one thread
+     * can make it, under a thread that does nothing but look.
+     */
+    @Test
+    fun `a draw always finds a frame while the kind of frame changes under it`() {
+        val rgba = ByteArray(16 * 16 * 4) { if (it % 4 == 0 || it % 4 == 3) -1 else 0 }
+        val samples = ByteArray(16 * 16 + 2 * 8 * 8) { if (it < 16 * 16) 81.toByte() else 128.toByte() }
+        VideoFrameHolder().use { holder ->
+            assertTrue(holder.showRgba(16, 16, rgba))
+            val stop = AtomicBoolean(false)
+            var changes = 0
+            val updater = thread(name = "updater") {
+                while (!stop.get()) {
+                    if (changes++ % 2 == 0) {
+                        holder.showPlanes(16, 16, samples, 0.2126f, 0.0722f, false, 0.25f, 0f)
+                    } else {
+                        holder.showRgba(16, 16, rgba)
+                    }
+                }
+            }
+            var empty = 0
+            try {
+                repeat(300_000) { if (holder.frameForDraw() == null) empty++ }
+            } finally {
+                stop.set(true)
+                updater.join(10_000)
+            }
+            assertEquals(0, empty, "draws that found nothing to draw, over $changes changes of kind")
+            assertTrue(changes > 100, "the kind must have changed often for this to mean anything, changed $changes times")
+        }
+    }
+
+    /**
+     * A plane is one texture and a shader does not tile, so a picture past
+     * what a GPU takes in one piece is an RGBA image, which Skia does tile.
+     * Held as the decision: no runner has a GPU to refuse the texture.
+     */
+    @Test
+    fun `a picture too large for one texture is not drawn from planes`() {
+        assertTrue(fitsOneTexture(3840, 2160))
+        assertTrue(fitsOneTexture(7680, 4320), "an 8K picture fits")
+        assertTrue(fitsOneTexture(LARGEST_TEXTURE_SIDE, LARGEST_TEXTURE_SIDE))
+        assertFalse(fitsOneTexture(LARGEST_TEXTURE_SIDE + 1, 16), "too wide")
+        assertFalse(fitsOneTexture(16, LARGEST_TEXTURE_SIDE + 1), "too tall")
     }
 
     /** 4:4:4 has no planes this path draws from, and has to come through as it always did. */

@@ -320,8 +320,11 @@ fun VideoSurface(
                     permittedAt = Long.MIN_VALUE
                 }
                 // One picture in flight at a time: a second permit would only
-                // let the raster thread run ahead of the draw it feeds.
-                if (!rasterInFlight.get() && changes != permittedAt) {
+                // let the raster thread run ahead of the draw it feeds. And none
+                // while a picture it made has yet to be handed to the draw: a
+                // raster can finish during the wait above, when that wait was
+                // for an overlay's frame, and the window has not drawn it.
+                if (!rasterInFlight.get() && changes != permittedAt && rasterStamp.get() == presentedRaster) {
                     permittedAt = changes
                     rasterInFlight.set(true)
                     ticks.release()

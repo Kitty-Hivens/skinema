@@ -280,6 +280,25 @@ class VideoPlanesImageTest {
         }
     }
 
+    /**
+     * A frame given up is closed, and Skia takes a closed object for a null
+     * pointer: drawing with one ends the process. A caller that kept a frame
+     * past its draw is told so instead.
+     */
+    @Test
+    fun `a frame kept past the next one refuses to draw`() {
+        VideoPlanesImage().use { holder ->
+            holder.updateRed()
+            val kept = holder.frame!!
+            holder.updateGreen()
+            assertTrue(drawn(kept).isRed(), "still the drawer's, until it takes another")
+
+            assertNotNull(holder.frame)
+
+            assertFailsWith<IllegalStateException> { drawn(kept) }
+        }
+    }
+
     @Test
     fun `reclaim frees the borrow without waiting for a publish`() {
         VideoPlanesImage().use { holder ->
@@ -345,7 +364,8 @@ class VideoPlanesImageTest {
             holder.clear()
 
             assertEquals(1, holder.pending, "the drawing thread may be drawing it")
-            assertTrue(drawn(held).isRed())
+            assertEquals(0, holder.bufferSets, "the buffers go with the frame, or a holder fed some other way keeps them for good")
+            assertTrue(drawn(held).isRed(), "and the borrowed frame holds the memory it draws from by itself")
             assertNull(holder.frame, "there is no current frame until the next update")
             assertEquals(0, holder.pending, "and reading that ended the borrow")
 
@@ -376,6 +396,11 @@ class VideoPlanesImageTest {
             assertFailsWith<IllegalArgumentException> { holder.update(4, 4, planes.copyOf(planes.size - 1), KR_709, KB_709, false, 0f, 0f) }
             assertFailsWith<IllegalArgumentException> { holder.update(0, 4, planes, KR_709, KB_709, false, 0f, 0f) }
             assertFailsWith<IllegalArgumentException> { holder.update(4, 4, planes, 0.7f, 0.4f, false, 0f, 0f) }
+            // Sizes whose half, rounded up the short way, wraps around: the
+            // check then passed and the native allocation was asked for a
+            // negative size.
+            assertFailsWith<IllegalArgumentException> { holder.update(Int.MAX_VALUE, 1, planes, KR_709, KB_709, false, 0f, 0f) }
+            assertFailsWith<IllegalArgumentException> { holder.update(1, Int.MAX_VALUE, planes, KR_709, KB_709, false, 0f, 0f) }
             assertNull(holder.frame, "a refused update leaves nothing behind")
             assertEquals(0, holder.bufferSets)
         }

@@ -43,6 +43,20 @@ private class PlanesFrame(private val frame: VideoPlanesImage.Frame) : DrawableF
 }
 
 /**
+ * The largest side a picture may have and still be drawn from planes.
+ *
+ * A plane is one texture, and a shader does not tile a texture the way Skia
+ * tiles an image drawn on its own: past what the GPU takes in one piece the
+ * picture would not be drawn at all. What a GPU takes cannot be asked from
+ * here, so this is the smallest limit a desktop GPU of the last decade has,
+ * which still covers an 8K picture.
+ */
+internal const val LARGEST_TEXTURE_SIDE = 8192
+
+/** Whether a [width] x [height] picture is drawn from planes, or has to be an RGBA image. */
+internal fun fitsOneTexture(width: Int, height: Int): Boolean = maxOf(width, height) <= LARGEST_TEXTURE_SIDE
+
+/**
  * The desktop's holder. A frame that can stay in the planes it was decoded
  * into is drawn from them through [VideoPlanesImage], with the conversion to
  * colour left to the GPU. Every other frame is an RGBA image in
@@ -57,10 +71,17 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
     private val frames = VideoFrameImage()
     private val planes = VideoPlanesImage()
 
-    // Which of the two holds the newest frame. Written by the thread that
-    // updates, read by the one that draws.
-    @Volatile
+    // Held while the side that is no longer fed lets its frame go, and while
+    // the draw looks at both sides. A draw that read one side before the
+    // change and the other after it would find both empty.
+    private val handover = Any()
+
+    // Which of the two holds the newest frame. Under [handover].
     private var newestInPlanes = false
+
+    // Whether the pictures arriving fit a texture. Read and written by the
+    // thread that updates.
+    private var drawsFromPlanes = true
 
     // The slot the last update copied from. Its array is the player's until
     // the next acquire, which only this same thread makes.
@@ -68,27 +89,56 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
     private var last: VideoPlayer.FrameSlot? = null
 
     actual fun update(player: VideoPlayer): Boolean {
-        val slot = (if (TAKES_PLANES) player.acquireFramePlanes() else player.acquireFrame()) ?: return false
+        val slot = (if (TAKES_PLANES && drawsFromPlanes) player.acquireFramePlanes() else player.acquireFrame()) ?: return false
         last = slot
-        val layout = slot.planes
-        if (layout == null) {
-            if (frames.update(slot.width, slot.height, slot.rgba) == null) return false
-            // The side that is no longer fed lets its last frame go, or it
-            // would keep one whole picture for as long as the other plays.
+        // Decided by the picture in hand, for the ones after it: a stream's
+        // pictures are of one size, and the first of another size is taken
+        // the way the last one was.
+        drawsFromPlanes = fitsOneTexture(slot.width, slot.height)
+        val layout = slot.planes ?: return showRgba(slot.width, slot.height, slot.rgba)
+        if (!drawsFromPlanes) {
+            val rgba = ByteArray(slot.width * slot.height * 4)
+            layout.toRgba(slot.width, slot.height, slot.rgba, rgba)
+            return showRgba(slot.width, slot.height, rgba)
+        }
+        return showPlanes(
+            slot.width, slot.height, slot.rgba,
+            layout.kr, layout.kb, layout.fullRange, layout.chromaShiftX, layout.chromaShiftY,
+        )
+    }
+
+    /** Makes [rgba] the frame to draw. False once the holder is closed. */
+    internal fun showRgba(width: Int, height: Int, rgba: ByteArray): Boolean {
+        if (frames.update(width, height, rgba) == null) return false
+        // The side that is no longer fed lets its last frame go, or it would
+        // keep whole pictures for as long as the other plays. After the new
+        // frame is up, never before: the draw must always find one.
+        synchronized(handover) {
             if (newestInPlanes) {
                 newestInPlanes = false
                 planes.clear()
             }
-            return true
         }
-        val updated = planes.update(
-            slot.width, slot.height, slot.rgba,
-            layout.kr, layout.kb, layout.fullRange, layout.chromaShiftX, layout.chromaShiftY,
-        )
-        if (updated == null) return false
-        if (!newestInPlanes) {
-            newestInPlanes = true
-            frames.clear()
+        return true
+    }
+
+    /** Makes the picture in [samples] the frame to draw, as [VideoPlanesImage.update] takes it. False once the holder is closed. */
+    internal fun showPlanes(
+        width: Int,
+        height: Int,
+        samples: ByteArray,
+        kr: Float,
+        kb: Float,
+        fullRange: Boolean,
+        chromaShiftX: Float,
+        chromaShiftY: Float,
+    ): Boolean {
+        if (planes.update(width, height, samples, kr, kb, fullRange, chromaShiftX, chromaShiftY) == null) return false
+        synchronized(handover) {
+            if (!newestInPlanes) {
+                newestInPlanes = true
+                frames.clear()
+            }
         }
         return true
     }
@@ -97,9 +147,9 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
         frames.reclaim()
         planes.reclaim()
         // One of the two is empty but for the moment between a frame of the
-        // other kind arriving and the flag above turning, and then the full
-        // one still holds the frame to draw.
-        return planes.frame?.let(::PlanesFrame) ?: frames.image?.let(::SkiaFrame)
+        // other kind arriving and the old side letting go, and then the old
+        // side still holds a frame to draw.
+        return synchronized(handover) { planes.frame?.let(::PlanesFrame) ?: frames.image?.let(::SkiaFrame) }
     }
 
     actual fun copyPixels(): RgbaPixels? {

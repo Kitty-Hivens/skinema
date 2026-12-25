@@ -41,10 +41,21 @@ import java.lang.foreign.ValueLayout.JAVA_BYTE
  * that was drawn from it: it is not the current one, and it is not the one
  * the drawing thread took last.
  *
- * So a [Frame] is good for the draw that took it and no longer. Drawn after
- * the drawing thread has taken a newer one, it shows whatever the buffers
- * hold by then. Read [frame] once per draw and do not keep the result, which
- * is the rule [VideoFrameImage] asks for as well.
+ * So a [Frame] is good for the draw that took it and no longer, which is the
+ * rule [VideoFrameImage] asks for as well: read [frame] once per draw and do
+ * not keep the result. A frame kept past the next read is closed, and drawing
+ * it is refused. What a renderer recorded from a frame and rasterises later is
+ * another matter, since Skia keeps what a recorded picture draws from alive:
+ * that shows whatever the buffers hold by then. A renderer that records has
+ * to let each recording be drawn before it takes the frame after it, which
+ * Skiko's window does and `VideoSurface` waits for.
+ *
+ * The shader's colour is handed to the destination as it is, where an RGBA
+ * image is converted from sRGB. The two agree on an sRGB destination, which
+ * every Compose window is, and differ on a surface of another gamut.
+ *
+ * A picture has to fit one texture of whatever draws it, since a shader does
+ * not tile the way an image drawn on its own does.
  *
  * The buffers are written through `java.lang.foreign`, so the module this
  * class is loaded in needs `--enable-native-access`, as skinema-core does.
@@ -62,8 +73,13 @@ class VideoPlanesImage : AutoCloseable {
         private val paint: Paint,
     ) {
 
-        /** Draws the whole picture into [dst], under whatever transform [canvas] carries. */
+        /**
+         * Draws the whole picture into [dst], under whatever transform [canvas]
+         * carries. Refused for a frame that has been superseded and given up,
+         * whose Skia objects are closed: drawing with those is a native crash.
+         */
         fun draw(canvas: Canvas, dst: Rect) {
+            check(!paint.isClosed) { "this frame was given up when a newer one was taken, read frame once per draw" }
             canvas.save()
             canvas.translate(dst.left, dst.top)
             canvas.scale(dst.width / width, dst.height / height)
@@ -141,7 +157,7 @@ class VideoPlanesImage : AutoCloseable {
         chromaShiftY: Float,
     ): Frame? {
         require(width > 0 && height > 0) { "a frame must have positive dimensions, got ${width}x$height" }
-        val needed = width.toLong() * height + 2L * ((width + 1) / 2) * ((height + 1) / 2)
+        val needed = width.toLong() * height + 2L * halfRoundedUp(width) * halfRoundedUp(height)
         // The copy below reads this many bytes whatever the array holds.
         require(planes.size >= needed) { "a ${width}x$height picture in planes needs $needed bytes, got ${planes.size}" }
         require(kr > 0f && kb > 0f && kr + kb < 1f) { "kr and kb are luma weights that leave one for green, got $kr and $kb" }
@@ -179,14 +195,26 @@ class VideoPlanesImage : AutoCloseable {
     }
 
     /**
-     * Drops the current frame without a new one, keeping the drawing thread's
-     * borrow. For a holder whose next frames arrive some other way.
+     * Drops the current frame without a new one, and the buffers with it,
+     * keeping the drawing thread's borrow: that frame holds the memory it
+     * draws from by itself. For a holder whose next frames arrive some other
+     * way, which would otherwise keep two or three pictures' worth of memory
+     * for as long as it lives.
      */
     fun clear() {
         synchronized(lock) {
             current?.let { retired.addLast(it) }
             current = null
             disposeUnreachable()
+            // The set an update is writing right now stays: that update is
+            // about to publish from it.
+            val sets = ring.iterator()
+            while (sets.hasNext()) {
+                val buffers = sets.next()
+                if (buffers === filling) continue
+                sets.remove()
+                buffers.close()
+            }
         }
     }
 
@@ -248,23 +276,39 @@ class VideoPlanesImage : AutoCloseable {
         chromaShiftX: Float,
         chromaShiftY: Float,
     ): Frame {
-        val images = buffers.planes.map { Image.makeRaster(it.info, it.data, it.width) }
-        val samplers = images.map { it.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, SamplingMode.LINEAR) }
-        val shader = RuntimeShaderBuilder(effect).use { builder ->
-            builder.child("luma", samplers[0])
-            builder.child("cb", samplers[1])
-            builder.child("cr", samplers[2])
-            builder.uniform("toRgb", yuvToRgb(kr, kb, fullRange))
-            builder.uniform("black", if (fullRange) 0f else 16f / 255f, 128f / 255f, 128f / 255f)
-            builder.uniform("chromaShift", chromaShiftX, chromaShiftY)
-            builder.makeShader()
+        // What is made here is native, so a throw part way closes what there
+        // is rather than leaving it to a cleaner that runs whenever it runs.
+        val made = ArrayList<AutoCloseable>()
+        try {
+            val images = buffers.planes.map { Image.makeRaster(it.info, it.data, it.width).also(made::add) }
+            val samplers = images.map {
+                it.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, SamplingMode.LINEAR).also(made::add)
+            }
+            val shader = RuntimeShaderBuilder(effect).use { builder ->
+                builder.child("luma", samplers[0])
+                builder.child("cb", samplers[1])
+                builder.child("cr", samplers[2])
+                builder.uniform("toRgb", yuvToRgb(kr, kb, fullRange))
+                builder.uniform("black", if (fullRange) 0f else 16f / 255f, 128f / 255f, 128f / 255f)
+                builder.uniform("chromaShift", chromaShiftX, chromaShiftY)
+                builder.makeShader()
+            }.also(made::add)
+            val paint = Paint().also(made::add).apply {
+                // An image drawn into a rect has hard edges. So does this.
+                isAntiAlias = false
+                this.shader = shader
+            }
+            return Frame(buffers.width, buffers.height, buffers, images, samplers, shader, paint)
+        } catch (t: Throwable) {
+            for (thing in made.asReversed()) {
+                try {
+                    thing.close()
+                } catch (_: Throwable) {
+                    // The throw on its way out is the one worth hearing.
+                }
+            }
+            throw t
         }
-        val paint = Paint().apply {
-            // An image drawn into a rect has hard edges. So does this.
-            isAntiAlias = false
-            this.shader = shader
-        }
-        return Frame(buffers.width, buffers.height, buffers, images, samplers, shader, paint)
     }
 
     private companion object {
@@ -305,8 +349,8 @@ internal class PlaneBuffers(val width: Int, val height: Int) {
 
     val planes: List<Plane> = listOf(
         Plane(width, height),
-        Plane((width + 1) / 2, (height + 1) / 2),
-        Plane((width + 1) / 2, (height + 1) / 2),
+        Plane(halfRoundedUp(width), halfRoundedUp(height)),
+        Plane(halfRoundedUp(width), halfRoundedUp(height)),
     )
 
     fun fits(width: Int, height: Int): Boolean = width == this.width && height == this.height
@@ -321,6 +365,9 @@ internal class PlaneBuffers(val width: Int, val height: Int) {
 
     fun close() = planes.forEach { it.data.close() }
 }
+
+/** Half of [size], rounded up, which is what a chroma plane measures. Written so that no size overflows on the way. */
+internal fun halfRoundedUp(size: Int): Int = size / 2 + size % 2
 
 /**
  * The matrix that takes YUV to RGB once the black level and the chroma zero
