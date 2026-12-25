@@ -24,6 +24,34 @@ over, so one that will not play is refused then, through `sourceFailure`.
 the picture over. A stream that reads forward only starts there when the file
 before it ends.
 
+**4K60 on the desktop draws at about its own rate.** Most of what a large frame
+cost was turning it into RGBA on the CPU and moving the result: 33 MB a picture
+at 4K. An eight-bit 4:2:0 picture, which is nearly every video file, now goes to
+the screen in the three planes it was decoded into, 12 MB, and a shader makes
+the colour as it draws. In a window on an Intel Iris Xe, with other work running
+beside it, a 4K60 file decoded on the CPU drew 26 to 30 frames a second before
+and 53 to 54 now, and one decoded on the GPU 36 to 43 before and 56 to 59 now.
+`VideoSurface` does this on its own.
+
+The picture is not the same to the pixel. Chroma is interpolated where it used to
+be repeated, a little over one level of 255 on average at 1080p, and more on the
+pixel beside a hard edge of colour. `-Dskinema.planes=false` brings the old path
+back, for telling the two apart. Everything that is not eight-bit 4:2:0 is drawn
+as before: ten bits, 4:2:2 and 4:4:4, alpha, HDR, GIF, and pictures more than
+8192 on a side.
+
+**`acquireFramePlanes`: frames in planes for a renderer of your own.**
+`FrameSlot.planes` says what a slot holds and carries what a shader needs: the
+weights of the matrix, the range and where the chroma sits. `acquireFrame` hands
+out RGBA as it always did. In `skinema-skiko`, `VideoPlanesImage` draws such a
+frame through Skia. That module makes foreign calls of its own now, so a launch
+that grants native access by module name has to name it as well, which
+`--enable-native-access=ALL-UNNAMED` already covers. Desktop only.
+
+**A full range picture keeps its levels when only its format says so.** Raw 4:2:0
+in an AVI can be marked full range by its pixel format with the range field left
+empty. It was converted as studio range, which crushed its dark and light ends.
+
 **The volume works on every file on the desktop.** `setVolume` and the `volume`
 parameter did nothing for sound the device took at 32 bits or in more than two
 channels: JavaSound has no gain control for such a line, and that is where mp3,
