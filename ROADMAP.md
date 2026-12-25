@@ -2464,6 +2464,42 @@ and a release that moves it says so in its notes, as 0.10.0 did.
   frame contract is RGBA bytes, so it is a second output beside that one. Next
   in line as a prototype. The interop issue stays open for the download.
 
+  Built as a prototype on 2026-12-25, with its API names not settled, and one
+  line above turned out wrong. The pinned jar carries `R8G8_UNORM` by name and
+  refuses it: Skiko's colour type names past `RGBA_F16` do not mean what the
+  native side takes them for (the demo's `PlaneTypesMain` prints what each
+  becomes inside a shader), so the name that does behave as two bytes a pixel
+  is another one, and a path resting on that would break the day the names are
+  put right. So it is three planes, not two. An eight-bit 4:2:0 picture leaves
+  the decoder as it lies, NV12 repacked to planar by swscale on the way. Each
+  plane goes to Skia as an `ALPHA_8` image, and the shader does the matrix,
+  the range and the chroma upsampling at the stream's own siting.
+  `VideoPlayer.acquireFramePlanes` is the second output beside `acquireFrame`,
+  `VideoPlanesImage` draws it, and the desktop surface takes it unless told
+  otherwise. Everything that is not eight-bit 4:2:0 still arrives as RGBA.
+
+  Measured on the same machine and file as above, in a window on a 2560x1440
+  output, by Skiko's own frame counter. The runs were taken in pairs back to
+  back, planes against `-Dskinema.planes=false`, because another build loaded
+  the machine throughout (load 9 to 13 on 8 cores), so each pair is a ratio
+  and none of the figures is a benchmark. Software decode drew 26 and 30
+  frames a second from RGBA and 54 and 53 from planes. VAAPI drew 36 and 43
+  from RGBA and 56 and 59 from planes. With no window, a reader was handed 31
+  to 55 RGBA frames a second over three runs and 59 to 60 in planes. Under a
+  heavier load (11 to 20) software read 7 from RGBA against 16 and 25 from
+  planes, and the two VAAPI pairs read 30 against 30 and 45 against 56. So on
+  that machine
+  planes bring a 4K60 file to about its own rate in a window, on either
+  decoder, where RGBA does not.
+
+  What it costs. A picture drawn from planes is not the RGBA one to the pixel:
+  the shader interpolates chroma where swscale repeats each sample over the
+  four pixels it serves, a level or two along edges of colour. And a frame
+  drawn from planes is good for the draw that took it and no longer, since
+  its buffers are written again, where an RGBA image is a copy of its own.
+  The interop issue stays open for the download, which is what is left of
+  what a VAAPI frame costs.
+
 - TTML / SMPTE-TT / DFXP: **reachable, and deferred past 1.0 by scope rather
   than by cost.** FFmpeg has a TTML encoder and muxer and no decoder, which
   reads as "not possible without a subsystem" and is wrong. What is already
