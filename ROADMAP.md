@@ -2203,8 +2203,7 @@ README once the library is usable.
   a queue inside the player. One file ahead is all a seam needs, and the order,
   the shuffle and what "next" means stay the consumer's.
 
-- **M27 (a frame can stay in its planes, 2026-12-25; the names of the API are
-  not settled).** A 4K frame cost most of its time after the decode: swscale to
+- **M27 (a frame can stay in its planes, 2026-12-25).** A 4K frame cost most of its time after the decode: swscale to
   RGBA, 33 MB copied into a Skia raster, 33 MB uploaded. An eight-bit 4:2:0
   picture is 12 MB as decoded, and a shader makes the colour while drawing.
   `VideoPlayer.acquireFramePlanes` hands it out that way, `VideoPlanesImage`
@@ -2217,6 +2216,9 @@ README once the library is usable.
   made decides what the decode thread makes next, so nothing is made twice, and
   each slot carries a tag that says what its bytes are. The tag travels with
   the array through the queue and the mailbox, since sizes alone can coincide.
+  The desktop surface takes planes by default. `-Dskinema.planes=false` is the
+  way back, for comparing the two and for a Skia backend that will not run the
+  shader.
 
   **The buffers are reused, and that changes what a borrow means.** Memory
   taken fresh for each frame cost more than the copy into it. So a frame's
@@ -2525,8 +2527,7 @@ and a release that moves it says so in its notes, as 0.10.0 did.
   frame contract is RGBA bytes, so it is a second output beside that one. Next
   in line as a prototype. The interop issue stays open for the download.
 
-  Built as a prototype on 2026-12-25, with its API names not settled, and one
-  line above turned out wrong. The pinned jar carries `R8G8_UNORM` by name and
+  Built on 2026-12-25 (M27), and one line above turned out wrong. The pinned jar carries `R8G8_UNORM` by name and
   refuses it: Skiko's colour type names past `RGBA_F16` do not mean what the
   native side takes them for (the demo's `PlaneTypesMain` prints what each
   becomes inside a shader), so the name that does behave as two bytes a pixel
