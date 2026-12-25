@@ -488,7 +488,8 @@ from where its open left it.
 
 One thing is left: FFmpeg's Ogg demuxer gives the last page wrong times when it is
 seeked to after the file has been read to its end, so the sound there can be off
-by up to the length of a page.
+by up to the length of a page. FLAC in Ogg was 38 ms off at one place of eight
+even in a file just opened.
 
 ## TempoFilter: playback rate
 
