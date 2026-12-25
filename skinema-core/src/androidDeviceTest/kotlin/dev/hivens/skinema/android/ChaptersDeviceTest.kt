@@ -53,13 +53,15 @@ class ChaptersDeviceTest {
                 Thread.sleep(10)
             }
             assertEquals(written, p.chapters.plain())
-            // A switch takes the new file's chapters, none here.
-            p.setSource(MediaInput.File(DeviceFixtures.path("red-h264.mp4")))
-            while (p.chapters.isNotEmpty()) {
-                if (System.nanoTime() > deadline + 5_000_000_000L) fail("the old file's chapters stayed: source ${p.source}, refusal ${p.sourceFailure}, state ${p.state}")
+            // A switch takes the new file's chapters, none here, and has them
+            // in place by the time the source names the file.
+            val next = MediaInput.File(DeviceFixtures.path("red-h264.mp4"))
+            p.setSource(next)
+            while (p.source != next) {
+                if (System.nanoTime() > deadline + 5_000_000_000L) fail("no switch: source ${p.source}, refusal ${p.sourceFailure}, state ${p.state}")
                 Thread.sleep(10)
             }
-            assertEquals("red-h264.mp4", (p.source as MediaInput.File).path.fileName.toString())
+            assertTrue(p.chapters.isEmpty(), "the old file's chapters stayed: ${p.chapters.plain()}")
         }
     }
 

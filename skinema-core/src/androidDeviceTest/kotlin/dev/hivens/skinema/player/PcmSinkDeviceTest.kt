@@ -18,6 +18,7 @@ import dev.hivens.skinema.libav.DeviceFixtures
 import dev.hivens.skinema.libav.MediaInput
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -59,6 +60,9 @@ class PcmSinkDeviceTest {
             val live = if (running) (System.nanoTime() - startedAt) * f.sampleRate / 1_000_000_000L else 0L
             minOf(written, playedBefore + live)
         }
+
+        /** What the line open now has played, as time. */
+        fun playedNanos(): Long = format?.let { played() * 1_000_000_000L / it.sampleRate } ?: 0L
 
         // Frames written and not yet played when the sink was opened again.
         @Volatile var droppedByOpen = 0L
@@ -111,6 +115,9 @@ class PcmSinkDeviceTest {
         override fun flush() {
             synchronized(lock) {
                 playedBefore = played()
+                // Counted from here on, or a line flushed while it runs would
+                // count what it has played so far a second time.
+                startedAt = System.nanoTime()
                 written = playedBefore
             }
         }
@@ -154,6 +161,24 @@ class PcmSinkDeviceTest {
         }
     }
 
+    /** How far the player's clock and the device went over the same time. */
+    private class Stretch(val clock: Long, val device: Long) {
+        override fun toString() = "the clock moved ${clock / 1_000_000} ms while the device played ${device / 1_000_000} ms"
+    }
+
+    /**
+     * Both of them over about [millis], from before [begin]. The clock is held
+     * to what the device played and not to the length of the sleep, which a
+     * busy emulator can stretch by a third.
+     */
+    private fun stretch(p: VideoPlayer, sink: PacedSink, millis: Long, begin: () -> Unit = {}): Stretch {
+        val clock = p.positionNanos()
+        val device = sink.playedNanos()
+        begin()
+        Thread.sleep(millis)
+        return Stretch(p.positionNanos() - clock, sink.playedNanos() - device)
+    }
+
     @Test
     fun soundGoesToTheSinkAndTheSinkIsTheClock() {
         val sink = PacedSink()
@@ -164,10 +189,9 @@ class PcmSinkDeviceTest {
         assertEquals(accepted, p.activeAudioFormat)
         assertEquals(48_000, accepted.sampleRate)
         awaitTrue(what = "the volume") { sink.lastVolume == 0.4f }
-        val before = p.positionNanos()
-        Thread.sleep(1_000)
-        val advanced = p.positionNanos() - before
-        assertTrue(advanced in 700_000_000L..1_300_000_000L, "a second of sink time moved the clock $advanced")
+        val second = stretch(p, sink, 1_000)
+        assertTrue(second.device > 500_000_000L, "the device plays: $second")
+        assertTrue(abs(second.clock - second.device) < 300_000_000L, "the device is the clock: $second")
         assertTrue(sink.bytes > 0)
         assertEquals(0, sink.outOfOrder, "starts or stops with no line open")
     }
@@ -187,10 +211,9 @@ class PcmSinkDeviceTest {
         assertEquals(44_100, sink.format?.sampleRate)
         awaitTrue(what = "the volume on the new line") { sink.lastVolume == 0.4f }
         Thread.sleep(300)
-        val before = p.positionNanos()
-        Thread.sleep(800)
-        val advanced = p.positionNanos() - before
-        assertTrue(advanced in 500_000_000L..1_100_000_000L, "800 ms after the switch moved the clock $advanced")
+        val after = stretch(p, sink, 800)
+        assertTrue(after.device > 400_000_000L, "the new line plays: $after")
+        assertTrue(abs(after.clock - after.device) < 300_000_000L, "and is the clock: $after")
     }
 
     @Test
@@ -201,19 +224,13 @@ class PcmSinkDeviceTest {
         Thread.sleep(1_500)
         // A second and a half played at 1x, counted again at 2x, would put the
         // clock that far ahead at once.
-        val before = p.positionNanos()
-        p.setRate(2f)
-        Thread.sleep(150)
-        val faster = p.positionNanos() - before
-        assertTrue(faster in 0L..700_000_000L, "150 ms around a change to 2x moved the clock $faster")
+        val faster = stretch(p, sink, 150) { p.setRate(2f) }
+        assertTrue(faster.clock in 0L..2 * faster.device + 400_000_000L, "around a change to 2x $faster")
         // And counted at half speed, behind where it stood: the clock would
         // hold still until the device caught up.
         Thread.sleep(300)
-        val slowFrom = p.positionNanos()
-        p.setRate(0.5f)
-        Thread.sleep(400)
-        val slower = p.positionNanos() - slowFrom
-        assertTrue(slower in 50_000_000L..600_000_000L, "400 ms around a change to 0.5x moved the clock $slower")
+        val slower = stretch(p, sink, 400) { p.setRate(0.5f) }
+        assertTrue(slower.clock in 50_000_000L..slower.device / 2 + 400_000_000L, "around a change to 0.5x $slower")
     }
 
     @Test
@@ -422,9 +439,8 @@ class PcmSinkDeviceTest {
         awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
         p.setRate(2f)
         Thread.sleep(400)
-        val start = p.positionNanos()
-        Thread.sleep(800)
-        val advanced = p.positionNanos() - start
-        assertTrue(advanced in 1_200_000_000L..2_000_000_000L, "800 ms at 2x moved the clock $advanced")
+        val double = stretch(p, sink, 800)
+        assertTrue(double.device > 400_000_000L, "the device plays: $double")
+        assertTrue(abs(double.clock - 2 * double.device) < 400_000_000L, "at 2x $double")
     }
 }

@@ -161,10 +161,13 @@ class VideoPlayerDeviceTest {
         p.setRate(2f)
         Thread.sleep(200)
         val start = p.positionNanos()
+        val since = System.nanoTime()
         Thread.sleep(1_000)
         val advanced = p.positionNanos() - start
+        // Timed rather than taken for a second: a busy emulator wakes late.
+        val passed = System.nanoTime() - since
         assertEquals(2f, p.rate)
-        assertTrue(advanced in 1_500_000_000L..2_500_000_000L, "advanced $advanced in a second at 2x")
+        assertTrue(abs(advanced - 2 * passed) < 500_000_000L, "advanced $advanced over $passed at 2x")
     }
 
     @Test
