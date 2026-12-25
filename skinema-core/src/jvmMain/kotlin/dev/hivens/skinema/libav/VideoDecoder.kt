@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 actual class VideoDecoder private constructor(
     private val arena: Arena,
     private var fmtCtx: MemorySegment,
-    // Replaced once at most, when a decoder chosen for the device refuses the
+    // Replaced once at most, when a decoder opened for a device refuses the
     // stream and decoding moves to [softwareFallback].
     private var codecCtx: MemorySegment,
     private val packet: MemorySegment,
@@ -53,8 +53,11 @@ actual class VideoDecoder private constructor(
     private var hwDeviceCtx: MemorySegment,
     // The AVCodec decoding right now.
     private var decoder: MemorySegment,
-    // The decoder software decode would have used, when the one above was
-    // picked only because the device can drive it. Null otherwise.
+    // The decoder software decode uses, kept for as long as a device stands
+    // behind the one above: it is where decoding moves when the device refuses
+    // the stream. The two are the same decoder unless the device was offered
+    // FFmpeg's own in place of a library. Null for plain software decode, and
+    // once decoding has moved.
     private var softwareFallback: MemorySegment?,
     // The custom byte source backing this decoder (freed at close, after the
     // format context); null for a file-Path decoder.
@@ -143,7 +146,7 @@ actual class VideoDecoder private constructor(
     private var frameSeen = false
 
     // References to the packets sent since the demuxer was last positioned,
-    // kept only while a device-picked decoder has yet to produce a frame:
+    // kept only while a decoder opened for a device has yet to produce a frame:
     // they are what a fallback hands the software decoder, so that nothing
     // has to be read twice. NULL-free, oldest first.
     private val heldPackets = ArrayDeque<MemorySegment>()
@@ -191,22 +194,32 @@ actual class VideoDecoder private constructor(
     }
 
     /**
-     * Moves decoding to [softwareFallback] when the decoder picked for the
+     * Moves decoding to [softwareFallback] when the decoder opened for the
      * device refused the stream before producing a single frame. True when
      * it did, so the caller asks again, and false when this is not that case.
      *
-     * The decoder picked for the device can be one with no software path of
-     * its own. FFmpeg's native AV1 decoder decodes only through a hwaccel, so
-     * when the hwaccel cannot initialise for a stream the device accepted (a
-     * GPU with no AV1 decode, a profile or a size the driver does not do),
-     * avcodec's usual answer of decoding on in software is not available and
-     * the first packet fails instead. AUTO promises the file plays either way,
-     * so it moves to the decoder software decode would have used and replays
-     * the packets the refused decoder was sent. Nothing is read again, so a
-     * source that cannot seek loses nothing. Measured on AV1 refused for
-     * 4:4:4, for a width past the driver's limit and after a seek: one packet
-     * sent, one replayed, every frame decoded from the first. REQUIRE promises
-     * the opposite and fails.
+     * A device refuses a stream it accepted in one of two places. Where the
+     * hwaccel cannot initialise (a GPU with no AV1 decode, a profile or a size
+     * the driver does not do), avcodec asks for a format again and decodes on
+     * in software inside the same decoder. That needs a decoder with a
+     * software path, and FFmpeg's native AV1 decoder has none: it decodes only
+     * through a hwaccel, and its first packet fails instead. Where the hwaccel
+     * does initialise and the device then refuses the pictures, avcodec has no
+     * answer for any decoder, since as far as it can tell the hwaccel works,
+     * and every packet comes back as an error. Measured on an Intel Iris Xe
+     * over VAAPI with a 4:4:4 JPEG: the driver takes the stream and answers
+     * each picture with an invalid parameter, which arrives here as an I/O
+     * error on the packet.
+     *
+     * AUTO promises the file plays either way, so it moves to the decoder
+     * software decode uses, which in the second case is the same decoder with
+     * no device behind it, and replays the packets the refused decoder was
+     * sent. Nothing is read again, so a source that cannot seek loses nothing.
+     * Measured on AV1 refused for 4:4:4, for a width past the driver's limit
+     * and after a seek, and on the JPEG: one packet sent, one replayed, every
+     * frame decoded from the first. A decoder on frame threads has taken a
+     * packet for each of them by the time its first refusal comes out, and
+     * every one is replayed. REQUIRE promises the opposite and fails.
      *
      * The replacement is built and opened before the old context goes, so a
      * failure here leaves the decoder as it was rather than holding no context.
@@ -1024,15 +1037,18 @@ actual class VideoDecoder private constructor(
         private val NO_PIXELS = ByteArray(0)
 
         /**
-         * How many packets a device-picked decoder may take without a frame
-         * before the fallback stops keeping them. The one decoder that needs
-         * the fallback, native AV1, has no frame threads and refuses on the
-         * first packet (measured, whatever refused it). A frame-threaded
-         * decoder can take a packet per thread before its first frame, and
-         * on a machine with more threads than this the list is dropped, which
-         * costs nothing: those decoders carry on in software themselves. The
-         * bound is there so a decoder that swallows packets for good cannot
-         * grow the list for good.
+         * How many packets a decoder opened for a device may take without a
+         * frame before the fallback stops keeping them. A decoder with no
+         * frame threads refuses on the first packet (measured on native AV1
+         * and on JPEG, whatever refused it). A frame-threaded decoder has
+         * taken a packet per thread before its first answer comes out, frame
+         * or refusal, and avcodec gives it sixteen threads at most when asked
+         * for "auto" (MAX_AUTO_THREADS), so a refusal falls inside the bound
+         * on any machine. Past it is a decoder that took its first packets
+         * and holds frames back to reorder them, which is decoding, and an
+         * error from there on is a decode error and not a refusal. The bound
+         * is there so a decoder that swallows packets for good cannot grow
+         * the list for good.
          */
         private const val HELD_PACKET_LIMIT = 32
 
@@ -1121,13 +1137,17 @@ actual class VideoDecoder private constructor(
 
         /**
          * A device opened for [decoder], or none. [deviceRef] is the reference
-         * the codec context takes over once it is wired in.
+         * the codec context takes over once it is wired in. [softwareFallback]
+         * is the decoder software decode uses, named whenever a device stands
+         * behind [decoder], whichever decoder that is: a device can refuse a
+         * stream after the open, and decoding then needs somewhere to go.
          */
         private class HwSetup(
             val pixFmt: Int,
             val deviceCtx: MemorySegment,
             val deviceRef: MemorySegment,
             val decoder: MemorySegment,
+            val softwareFallback: MemorySegment? = null,
         )
 
         /**
@@ -1214,7 +1234,7 @@ actual class VideoDecoder private constructor(
                     Libav.avBufferUnref(deviceOut)
                     continue
                 }
-                return HwSetup(hwPixFmt, device, deviceRef, decoder)
+                return HwSetup(hwPixFmt, device, deviceRef, decoder, softwareFallback = candidates.first())
             }
             if (hardware == HwAccel.REQUIRE) {
                 throw LibavException("no hardware decoder available for this file (HwAccel.REQUIRE)")
@@ -1304,18 +1324,40 @@ actual class VideoDecoder private constructor(
          * that then cannot. FFmpeg's own AV1 decoder refuses every packet
          * without a hwaccel, so this reaches the software fallback on any
          * machine, and no other way does without a GPU. Test seam only.
+         *
+         * A decoder with a software path of its own decodes on with no device
+         * behind it, so for one of those [getFormat] stands in for the device
+         * that refuses: a get_format callback of the caller's, installed where
+         * a device open installs its own. One that takes none of the formats
+         * it is offered fails every packet the way a hwaccel that initialised
+         * and then cannot decode the stream does.
          */
-        internal fun openWithoutDevice(path: Path, hardware: HwAccel, deviceDecoder: String): VideoDecoder {
+        internal fun openWithoutDevice(
+            path: Path,
+            hardware: HwAccel,
+            deviceDecoder: String,
+            getFormat: MemorySegment = MemorySegment.NULL,
+        ): VideoDecoder {
             val arena = Arena.ofConfined()
             val opened = openInput(arena, path)
-            return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, path.toString(), path.toString(), deviceDecoder)
+            return openVideo(
+                arena, opened.fmtCtx, opened.avioSource, hardware, path.toString(), path.toString(), deviceDecoder, getFormat,
+            )
         }
 
         /** [openWithoutDevice] over a custom byte source. */
-        internal fun openWithoutDevice(source: MediaSource, hardware: HwAccel, deviceDecoder: String): VideoDecoder {
+        internal fun openWithoutDevice(
+            source: MediaSource,
+            hardware: HwAccel,
+            deviceDecoder: String,
+            getFormat: MemorySegment = MemorySegment.NULL,
+        ): VideoDecoder {
             val arena = Arena.ofConfined()
             val opened = openInput(arena, source)
-            return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, "the stream", deviceDecoder = deviceDecoder)
+            return openVideo(
+                arena, opened.fmtCtx, opened.avioSource, hardware, "the stream",
+                deviceDecoder = deviceDecoder, deviceGetFormat = getFormat,
+            )
         }
 
         /**
@@ -1383,7 +1425,7 @@ actual class VideoDecoder private constructor(
                     hardware,
                     hwDevice,
                     hw.decoder,
-                    software.takeIf { it.address() != hw.decoder.address() },
+                    hw.softwareFallback,
                     null,
                     null,
                     lane,
@@ -1426,6 +1468,8 @@ actual class VideoDecoder private constructor(
             reopenPath: String? = null,
             // See [openWithoutDevice]. Null everywhere but there.
             deviceDecoder: String? = null,
+            // The same. NULL everywhere but there.
+            deviceGetFormat: MemorySegment = MemorySegment.NULL,
         ): VideoDecoder {
             var codecCtx = MemorySegment.NULL
             var hwDevice = MemorySegment.NULL
@@ -1474,7 +1518,7 @@ actual class VideoDecoder private constructor(
                     deviceDecoder != null -> {
                         val picked = Libav.avcodecFindDecoderByName(arena.allocateFrom(deviceDecoder))
                         if (picked == MemorySegment.NULL) throw LibavException("no decoder named $deviceDecoder")
-                        HwSetup(LibavAbi.AV_PIX_FMT_NONE, MemorySegment.NULL, MemorySegment.NULL, picked)
+                        HwSetup(LibavAbi.AV_PIX_FMT_NONE, MemorySegment.NULL, MemorySegment.NULL, picked, softwareFallback = software)
                     }
                     else -> {
                         val codecName = Libav.avcodecGetName(codecpar.get(JAVA_INT, LibavAbi.CodecParameters.CODEC_ID))
@@ -1491,6 +1535,10 @@ actual class VideoDecoder private constructor(
                     // The context owns that reference from the store on, and
                     // nothing after the store can fail.
                     deviceRef = MemorySegment.NULL
+                }
+                if (deviceGetFormat != MemorySegment.NULL) {
+                    codecCtx.reinterpret(LibavAbi.CodecContext.SIZEOF)
+                        .set(ADDRESS, LibavAbi.CodecContext.GET_FORMAT, deviceGetFormat)
                 }
                 Libav.checkAv(Libav.avcodecOpen2(codecCtx, hw.decoder), "avcodec_open2")
 
@@ -1527,7 +1575,7 @@ actual class VideoDecoder private constructor(
                     hardware,
                     hwDevice,
                     hw.decoder,
-                    software.takeIf { it.address() != hw.decoder.address() },
+                    hw.softwareFallback,
                     avioSource,
                     reopenPath,
                 )

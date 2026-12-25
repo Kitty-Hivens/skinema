@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -221,6 +222,80 @@ class VideoDecoderHwTest {
 
         VideoDecoder.open(video, HwAccel.REQUIRE).use { d ->
             assertFailsWith<LibavException>("REQUIRE must not decode this in software") { d.nextFrame() }
+        }
+    }
+
+    /** A 4:4:4 JPEG, which a device can take and then refuse every picture of. See the tests that decode it. */
+    private fun jpeg444(name: String): Path = Fixtures.generate(
+        dir.resolve(name),
+        "-f", "lavfi", "-i", "testsrc2=size=304x176:rate=10", "-t", "1",
+        "-pix_fmt", "yuvj444p", "-c:v", "mjpeg", "-q:v", "3",
+    )
+
+    /**
+     * What AUTO and REQUIRE owe a stream, whichever way the machine answers it:
+     * AUTO decodes the software grid and reports where its frames came from,
+     * and what AUTO decoded in software REQUIRE refuses.
+     */
+    private fun assertPolicyHolds(software: List<Long>, open: (HwAccel) -> VideoDecoder) {
+        val onDevice = open(HwAccel.AUTO).use { d ->
+            val first = assertNotNull(d.nextFrame(), "AUTO must decode")
+            val fromDevice = d.negotiatedSurfaceFormat() != LibavAbi.AV_PIX_FMT_NONE &&
+                d.lastFrameFormat() == d.negotiatedSurfaceFormat()
+            assertEquals(fromDevice, d.hardwareActive(), "the report must match where the frame came from")
+            val grid = listOf(first.ptsNanos) + generateSequence { d.nextFrame()?.ptsNanos }.toList()
+            assertEquals(software, grid, "AUTO must decode every frame software decode does")
+            fromDevice
+        }
+        if (onDevice) return
+        assertFailsWith<LibavException>("REQUIRE must not decode in software what AUTO did") {
+            open(HwAccel.REQUIRE).use { it.nextFrame() }
+        }
+    }
+
+    /**
+     * Ungated on purpose, like the report above: what is asserted holds with a
+     * device or without one. Where it bites is a device that takes the stream,
+     * lets the hwaccel initialise and then refuses each picture. Measured on an
+     * Intel Iris Xe over VAAPI: the driver accepts a 4:4:4 JPEG and answers
+     * every picture with `invalid parameter`, which avcodec hands on as an I/O
+     * error instead of asking for a format again, since the hwaccel did
+     * initialise. The JPEG decoder is the one software decode uses too, and
+     * AUTO has to move to a context of it that has no device.
+     */
+    @Test
+    fun `a JPEG the device takes and cannot decode plays under AUTO and fails under REQUIRE`() {
+        Fixtures.assumeDecodeEnvironment()
+        val video = jpeg444("jpeg444.mov")
+        assertPolicyHolds(ptsGrid(video, HwAccel.OFF)) { VideoDecoder.open(video, it) }
+    }
+
+    /** Forward-only: every seek refused, size unknown, which is MediaSource's default. */
+    private class ForwardOnlySource(private val data: ByteArray) : MediaSource {
+        private var pos = 0
+        override fun read(dst: ByteArray, offset: Int, length: Int): Int {
+            if (pos >= data.size) return -1
+            val n = minOf(length, data.size - pos)
+            System.arraycopy(data, pos, dst, offset, n)
+            pos += n
+            return n
+        }
+    }
+
+    /** The same for a stream read forward only, whose packets come from a lane and cannot be read again. */
+    @Test
+    fun `a JPEG the device cannot decode loses nothing on a stream read forward only`() {
+        Fixtures.assumeDecodeEnvironment()
+        val video = jpeg444("jpeg444.mkv")
+        val bytes = Files.readAllBytes(video)
+        val demuxes = mutableListOf<SharedDemux>()
+        try {
+            assertPolicyHolds(ptsGrid(video, HwAccel.OFF)) { hardware ->
+                val demux = SharedDemux.open(ForwardOnlySource(bytes)).also { demuxes += it }
+                VideoDecoder.openLane(demux, hardware)
+            }
+        } finally {
+            demuxes.forEach { it.close() }
         }
     }
 

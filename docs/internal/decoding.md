@@ -102,25 +102,45 @@ Two exceptions follow from the same facts:
   alone. The native decoder would drop the alpha on the GPU exactly as on
   the CPU, and an opaque picture is worse than a software decode. Under
   `REQUIRE` such a stream has nothing for a device and fails.
-- A decoder picked for the device can refuse the stream after the device
-  opened, whenever its hwaccel cannot initialise: a GPU with no AV1 decode
-  at all (Intel before Gen12, AMD before RDNA2, a Windows machine on the
-  WARP adapter), or a profile or size the driver refuses. H.264 or VP9 then
-  carries on in software inside the same decoder, but the native AV1
-  decoder cannot, and its first packet fails with ENOSYS. Measured for
-  4:4:4, for a width past the driver's limit and after a seek: exactly one
-  packet consumed. `fellBackToSoftware` catches that case (a device-picked
-  decoder, no frame produced yet), builds and opens a context on the
+- A decoder opened for the device can refuse the stream after the device
+  opened, in one of two places.
+
+  Its hwaccel cannot initialise: a GPU with no AV1 decode at all (Intel
+  before Gen12, AMD before RDNA2, a Windows machine on the WARP adapter), or
+  a profile or size the driver refuses. avcodec then asks for a format again
+  without the hardware entry, and H.264 or VP9 carries on in software inside
+  the same decoder. The native AV1 decoder cannot, and its first packet
+  fails with ENOSYS. Measured for 4:4:4, for a width past the driver's limit
+  and after a seek: exactly one packet consumed.
+
+  Or the hwaccel does initialise and the device refuses the pictures. No
+  decoder carries on from that, since avcodec asks for a format again only
+  when the initialisation fails, and every packet comes back as an error.
+  Measured on an Intel Iris Xe over VAAPI with a 4:4:4 JPEG: the driver
+  takes the stream, answers each picture with `invalid parameter`, and the
+  first packet fails with EIO. The JPEG decoder is the one software decode
+  uses as well, so the way out is the same decoder with no device behind it.
+
+  `fellBackToSoftware` catches both the same way (a decoder opened for a
+  device, no frame produced yet). It builds and opens a context on the
   software decoder before letting the old one go, releases the device, and
   replays the packets the refused decoder was sent, which it has kept as
   references since the demuxer was last positioned (at most
-  `HELD_PACKET_LIMIT`). Nothing is read twice, so a source that cannot seek
-  loses nothing. `REQUIRE` fails instead.
+  `HELD_PACKET_LIMIT`). That is one packet for a decoder without frame
+  threads, and one for each thread for a decoder that has them, since its
+  first refusal comes out only once every thread has a packet. Nothing is
+  read twice, so a source that cannot seek loses nothing. `REQUIRE` fails
+  instead.
 
-The fallback is covered on every CI row by `SoftwareFallbackTest`, which
-opens the native AV1 decoder as a device would pick it, with no device
-behind it: that decoder refuses every packet without a hwaccel, which is
-the same refusal in the same place.
+The fallback is covered on every CI row by `SoftwareFallbackTest`, with no
+device behind either case. The native AV1 decoder is opened as a device
+would pick it: that decoder refuses every packet without a hwaccel, which
+is the same refusal in the same place. A decoder with a software path is
+opened with a `get_format` that takes none of the formats it is offered,
+which fails every packet the way a device that refuses the pictures does.
+`VideoDecoderHwTest` decodes the JPEG itself under `AUTO` on every row as
+well, from a file and from a forward-only lane, and meets the real refusal
+on a machine whose device makes it.
 
 The codec context is opened with `threads = auto` via one `av_opt_set`
 downcall -- the default is single-threaded, which put a 5.5s AV1 keyframe
@@ -226,6 +246,13 @@ the FRAMES rather than off the request, and why it can go true at the open
 and false once decoding starts. Under `HwAccel.AUTO` that fallback is legal
 and silent; under `HwAccel.REQUIRE` it throws, because a caller who demanded
 the GPU asked to be told.
+
+**A stream that engaged is not a stream the device decodes.** The hwaccel can
+initialise and the device still refuse every picture, and libavcodec has no
+answer of its own to that: it hands the error on. Under `HwAccel.AUTO` the
+session moves to software before its first frame and replays what it had
+read (the second exception under Decoder selection above), and
+`hardwareActive` goes false with the move. Under `HwAccel.REQUIRE` it fails.
 
 The device reference the decoder owns is unref'd at close, after the codec
 has released its own.

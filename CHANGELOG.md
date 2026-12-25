@@ -78,6 +78,14 @@ way: 36 ms for a 4K picture and 9 for a 1080p one, more than the decode it
 saved. It is now repacked into planar 4:2:0 first, which brings that to 9.5 ms
 and 2. Ten-bit pictures and ARM are unchanged.
 
+**`HwAccel.AUTO` plays a file the GPU takes and then cannot decode.** A device
+can accept a stream, set its decoder up and refuse every picture after that,
+which is what an Intel GPU does over VAAPI with a JPEG in 4:4:4. FFmpeg falls
+back to software by itself only when the setup fails, so the player ended in
+`Failed` with an I/O error where `HwAccel.OFF` played the file. Decoding now
+moves to software before the first frame, as it already did for AV1. Nothing is
+read twice, so a forward-only stream loses nothing, and `REQUIRE` still fails.
+
 **A file starts with its first picture.** Time and sound used to start as soon
 as the file was open, ahead of the first picture by as long as the decoder took
 to give it: a fifth of a second on the CPU and a second and more on a GPU. The

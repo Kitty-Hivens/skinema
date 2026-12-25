@@ -1,8 +1,12 @@
 package dev.hivens.skinema.libav
 
 import java.lang.foreign.Arena
+import java.lang.foreign.FunctionDescriptor
+import java.lang.foreign.Linker
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.ADDRESS
+import java.lang.foreign.ValueLayout.JAVA_INT
+import java.lang.invoke.MethodHandles
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.AfterTest
@@ -23,14 +27,43 @@ import kotlin.test.assertTrue
  * first-packet shape, measured for each. So opening that decoder as if a
  * device had picked it, with none opened, puts this path on every runner
  * rather than on the one machine that happens to have the right GPU.
+ *
+ * Every other decoder has a software path, and a device refuses those in
+ * another place: its hwaccel initialises and then cannot decode the pictures,
+ * so the open succeeds and every packet comes back as an error, with nothing
+ * inside the decoder left to carry on. Measured on an Intel Iris Xe over VAAPI
+ * with a 4:4:4 JPEG. No decoder does that with no device behind it, so here the
+ * negotiation is refused instead ([takesNoFormat]), which fails every packet
+ * as that device does.
  */
 class SoftwareFallbackTest {
 
     private val dir: Path = Files.createTempDirectory("skinema-fallback-test")
 
+    // Shared, because a decoder calls the stub below on threads of its own.
+    private val stubs = Arena.ofShared()
+
     @AfterTest
     fun cleanup() {
         dir.toFile().deleteRecursively()
+        stubs.close()
+    }
+
+    /**
+     * A get_format that takes none of the formats it is offered. avcodec reads
+     * that as no format being acceptable and fails the packet it was decoding,
+     * so a decoder opened with it refuses every packet while the same decoder
+     * opened without it decodes the stream.
+     */
+    private val takesNoFormat: MemorySegment by lazy {
+        Linker.nativeLinker().upcallStub(
+            MethodHandles.dropArguments(
+                MethodHandles.constant(Int::class.java, LibavAbi.AV_PIX_FMT_NONE),
+                0, MemorySegment::class.java, MemorySegment::class.java,
+            ),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS),
+            stubs,
+        )
     }
 
     /** Forward-only: every seek refused, size unknown. A live stream, and MediaSource's default. */
@@ -147,6 +180,104 @@ class SoftwareFallbackTest {
         VideoDecoder.openWithoutDevice(video, HwAccel.AUTO, "vp9").use { d ->
             assertEquals(softwareGrid, grid(d))
             assertTrue(d.usesDecoder("vp9"), "native VP9 decodes in software and must not have been replaced")
+        }
+    }
+
+    /**
+     * The stream of the measurement: 4:4:4 JPEG in QuickTime. Its decoder has
+     * no frame threads, so the refusal comes on the first packet.
+     */
+    private fun jpeg444(name: String): Path {
+        Fixtures.assumeDecodeEnvironment()
+        return Fixtures.generate(
+            dir.resolve("$name.mov"),
+            "-f", "lavfi", "-i", "testsrc2=size=304x176:rate=10", "-t", "2",
+            "-pix_fmt", "yuvj444p", "-c:v", "mjpeg", "-q:v", "3",
+        )
+    }
+
+    /**
+     * H.264 in matroska, which demuxes without seeking back. Its decoder works
+     * on frame threads, so it has taken a packet for each of them before the
+     * first refusal comes out, and all of those have to be replayed.
+     */
+    private fun h264(name: String, vararg length: String): Path {
+        Fixtures.assumeDecodeEnvironment()
+        return Fixtures.generate(
+            dir.resolve("$name.mkv"),
+            "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10", *length,
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-g", "10",
+        )
+    }
+
+    private class Decoded(val grid: List<Long>, val firstPicture: ByteArray)
+
+    private fun decoded(d: VideoDecoder): Decoded {
+        val first = d.nextFrame()!!
+        val picture = first.rgba.copyOf()
+        return Decoded(listOf(first.ptsNanos) + grid(d), picture)
+    }
+
+    @Test
+    fun `a refused stream decodes whole on the decoder it was opened with under AUTO`() {
+        val video = jpeg444("same-auto")
+        assertRefused(video, "mjpeg")
+        val software = VideoDecoder.open(video, HwAccel.OFF).use(::decoded)
+        assertEquals(20, software.grid.size, "the fixture is twenty frames")
+        VideoDecoder.openWithoutDevice(video, HwAccel.AUTO, "mjpeg", takesNoFormat).use { d ->
+            val fallback = decoded(d)
+            assertEquals(software.grid, fallback.grid, "every frame must come through the fallback, from the first")
+            assertContentEquals(software.firstPicture, fallback.firstPicture, "and show the picture software decode shows")
+        }
+    }
+
+    /**
+     * REQUIRE decodes nothing a device refused, which also makes it the proof
+     * that the stand-in refuses at all. A decoder that stopped asking for a
+     * format would decode in software from the start, and every AUTO test here
+     * would pass on it without a fallback having happened.
+     */
+    private fun assertRefused(video: Path, decoder: String) {
+        VideoDecoder.openWithoutDevice(video, HwAccel.REQUIRE, decoder, takesNoFormat).use { d ->
+            val refusal = assertFailsWith<LibavException> { d.nextFrame() }
+            assertTrue("REQUIRE" in refusal.message.orEmpty(), "the refusal must say why: ${refusal.message}")
+        }
+    }
+
+    @Test
+    fun `REQUIRE refuses a stream its own decoder could decode in software`() {
+        assertRefused(jpeg444("same-require"), "mjpeg")
+    }
+
+    @Test
+    fun `a frame-threaded decoder refused on a source that cannot seek loses nothing`() {
+        val video = h264("threads", "-t", "4")
+        assertRefused(video, "h264")
+        val software = VideoDecoder.open(video, HwAccel.OFF).use(::decoded)
+        assertEquals(40, software.grid.size, "the fixture is forty frames")
+        val bytes = Files.readAllBytes(video)
+        VideoDecoder.openWithoutDevice(ForwardOnlySource(bytes), HwAccel.AUTO, "h264", takesNoFormat).use { d ->
+            val fallback = decoded(d)
+            assertEquals(software.grid, fallback.grid, "every packet the refused decoder took must be replayed, in order")
+            assertContentEquals(software.firstPicture, fallback.firstPicture, "and the first picture must be the first packet's")
+        }
+    }
+
+    /**
+     * A file shorter than the decoder has threads ends before the first
+     * refusal comes out, so the refusal arrives after the end of input was
+     * signalled, and the software decoder has to be fed and ended again.
+     */
+    @Test
+    fun `a refusal that arrives after the end of input still decodes the file`() {
+        val video = h264("short", "-frames:v", "1")
+        assertRefused(video, "h264")
+        val software = VideoDecoder.open(video, HwAccel.OFF).use(::decoded)
+        assertEquals(1, software.grid.size, "the fixture is one frame")
+        VideoDecoder.openWithoutDevice(video, HwAccel.AUTO, "h264", takesNoFormat).use { d ->
+            val fallback = decoded(d)
+            assertEquals(software.grid, fallback.grid)
+            assertContentEquals(software.firstPicture, fallback.firstPicture)
         }
     }
 

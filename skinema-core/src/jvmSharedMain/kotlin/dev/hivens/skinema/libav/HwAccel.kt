@@ -11,7 +11,11 @@ package dev.hivens.skinema.libav
  * or, at the latest, before the first frame: a device can accept a stream
  * and its hwaccel still fail to initialise for it, and a decoder with no
  * software path of its own (FFmpeg's AV1) is then replaced by the software
- * one before anything was shown.
+ * one before anything was shown. A device can also take the stream, set its
+ * decoder up and then refuse every picture, as an Intel GPU does over VAAPI
+ * with a JPEG in 4:4:4. Decoding moves to software before the first frame
+ * there too, whichever decoder it is, and what was read is handed over
+ * rather than read again.
  *
  * Past the first frame the fallback happens again, for a different reason and
  * on different terms. A device can go on accepting packets and stop handing

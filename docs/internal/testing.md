@@ -188,8 +188,9 @@ Useful flags and env:
   Off in CI, which has no GPU, except `SKINEMA_TEST_HWACCEL` on the macOS
   row: VideoToolbox opens there and decodes in software, which exercises
   the negotiation and the fallback without a GPU behind them. The software
-  fallback for a decoder with no software path of its own is covered on
-  every row without either switch (`SoftwareFallbackTest`).
+  fallback is covered on every row without either switch
+  (`SoftwareFallbackTest`): for a decoder with no software path of its own,
+  and for one whose device takes the stream and then refuses its pictures.
 
 A note on CI flakes: `taskset -c 0 ./gradlew jvmTest --no-daemon` pins the
 build to one core and reproduces runner-starvation flakes locally that
