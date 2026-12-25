@@ -2633,9 +2633,10 @@ actual class VideoPlayer internal constructor(
         }
         pictureCostNanos += (System.nanoTime() - started - pictureCostNanos) / 4
         // On a size mismatch convertLast falls back to its internal reused
-        // buffer, which must never be enqueued -- the next decode would
-        // overwrite it. The pre-sizing above makes this branch dead in
-        // practice; the copy keeps it correct if a source ever disagrees.
+        // buffer, which must never be enqueued, since the next decode would
+        // overwrite it. The pre-sizing above keeps RGBA out of this branch.
+        // What reaches it is a picture promised in planes that had to become
+        // RGBA after all, once for each shape the decoder was wrong about.
         if (converted.rgba !== cell.rgba) cell.rgba = converted.rgba.copyOf()
         cell.planes = if (planeBytes > 0) keeper?.planesOfLastConversion() else null
         cell.width = converted.width

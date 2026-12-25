@@ -63,6 +63,36 @@ class HwDownloadTest {
         assertTrue(run(download, pictures = 20, transfer = 24, mapped = 10).all { it == Way.TRANSFER })
     }
 
+    /**
+     * What a picture is brought down into has changed, planes where it was
+     * RGBA or the other way, so a choice made on the old cost is made again.
+     */
+    @Test
+    fun `a settled choice is reopened when the sampling restarts`() {
+        val download = HwDownload(mayMap = true)
+        run(download, pictures = 7, transfer = 24, mapped = 10)
+        assertEquals(Way.MAPPED, download.next(), "mapping must have won the first time")
+
+        download.restartSampling()
+
+        val sampled = run(download, pictures = 6, transfer = 10, mapped = 24)
+        assertEquals(3, sampled.count { it == Way.MAPPED }, "both ways are timed again, went $sampled")
+        assertTrue(run(download, pictures = 20, transfer = 10, mapped = 24).all { it == Way.TRANSFER }, "and the new cost decides")
+    }
+
+    @Test
+    fun `a restart does not bring mapping back to a device that cannot map`() {
+        val refused = HwDownload(mayMap = true)
+        run(refused, pictures = 2, transfer = 24, mapped = 10)
+        refused.refuseMapping()
+        refused.restartSampling()
+        assertTrue(run(refused, pictures = 20, transfer = 24, mapped = 10).all { it == Way.TRANSFER })
+
+        val never = HwDownload(mayMap = false)
+        never.restartSampling()
+        assertTrue(run(never, pictures = 20, transfer = 24, mapped = 10).all { it == Way.TRANSFER })
+    }
+
     @Test
     fun `mapping has to win by a tenth, on the best picture of each`() {
         assertTrue(mappingIsFaster(transferNanos = listOf(100, 100, 100), mappedNanos = listOf(90, 90, 90)))

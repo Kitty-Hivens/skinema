@@ -79,10 +79,10 @@ class YuvPlanes internal constructor(
         private const val FIXED_HALF = 32768
 
         /** How wide a chroma plane of a [width] wide picture is. */
-        fun chromaWidth(width: Int): Int = (width + 1) / 2
+        fun chromaWidth(width: Int): Int = width / 2 + width % 2
 
         /** How tall a chroma plane of a [height] tall picture is. */
-        fun chromaHeight(height: Int): Int = (height + 1) / 2
+        fun chromaHeight(height: Int): Int = height / 2 + height % 2
 
         /** How many bytes the three planes of a [width] x [height] picture take. */
         fun byteCount(width: Int, height: Int): Int =
@@ -96,11 +96,46 @@ internal fun keepsPlanes(format: Int): Boolean =
 
 /**
  * Whether a picture uses the full range. Either its frame says so in [range],
- * or its [format] is the one that means it whatever the frame says, which is
- * how swscale reads that format as well.
+ * or its [format] is one that means it whatever the frame says.
+ *
+ * Both conversions ask this, the one to RGBA and the one a reader of planes
+ * makes, so the two agree on a frame that carries the format without the
+ * range. swscale reads such a format as full range by itself and then takes
+ * whatever range it is told over that, so telling it "not full" for a frame
+ * that merely left the field empty crushed the picture's levels.
  */
-internal fun usesFullRange(format: Int, range: Int): Boolean =
-    format == LibavAbi.AV_PIX_FMT_YUVJ420P || range == LibavAbi.AVCOL_RANGE_JPEG
+internal fun usesFullRange(format: Int, range: Int): Boolean = range == LibavAbi.AVCOL_RANGE_JPEG || when (format) {
+    LibavAbi.AV_PIX_FMT_YUVJ420P, LibavAbi.AV_PIX_FMT_YUVJ422P, LibavAbi.AV_PIX_FMT_YUVJ444P,
+    LibavAbi.AV_PIX_FMT_YUVJ440P, LibavAbi.AV_PIX_FMT_YUVJ411P,
+    -> true
+    else -> false
+}
+
+/**
+ * Remembers the shape of a picture whose planes were promised and then could
+ * not be handed out, so that the promise is not made again for the frames
+ * like it. A promise broken on every frame costs each of them an array of the
+ * wrong size and a copy. Confined to the thread that converts.
+ */
+internal class RefusedPlanes {
+
+    private var refused = false
+    private var format = 0
+    private var width = 0
+    private var height = 0
+
+    /** A [width] x [height] picture expected in [format] could not leave in planes. */
+    fun note(format: Int, width: Int, height: Int) {
+        refused = true
+        this.format = format
+        this.width = width
+        this.height = height
+    }
+
+    /** Whether a picture of this shape is the one last refused. */
+    fun covers(format: Int, width: Int, height: Int): Boolean =
+        refused && format == this.format && width == this.width && height == this.height
+}
 
 /**
  * Hands out one [YuvPlanes] for as long as the frames asking are described

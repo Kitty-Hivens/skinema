@@ -33,6 +33,10 @@ class PixelFormatAbiTest {
         val expected = mapOf(
             "yuv420p" to LibavAbi.AV_PIX_FMT_YUV420P,
             "yuvj420p" to LibavAbi.AV_PIX_FMT_YUVJ420P,
+            "yuvj422p" to LibavAbi.AV_PIX_FMT_YUVJ422P,
+            "yuvj444p" to LibavAbi.AV_PIX_FMT_YUVJ444P,
+            "yuvj440p" to LibavAbi.AV_PIX_FMT_YUVJ440P,
+            "yuvj411p" to LibavAbi.AV_PIX_FMT_YUVJ411P,
             "yuv422p" to LibavAbi.AV_PIX_FMT_YUV422P,
             "yuv444p" to LibavAbi.AV_PIX_FMT_YUV444P,
             "yuva420p" to LibavAbi.AV_PIX_FMT_YUVA420P,

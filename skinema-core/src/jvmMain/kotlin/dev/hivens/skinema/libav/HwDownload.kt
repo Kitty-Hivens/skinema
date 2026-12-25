@@ -20,6 +20,9 @@ internal class HwDownload(mayMap: Boolean) {
 
     enum class Way { TRANSFER, MAPPED }
 
+    // Whether mapping is still a way at all: false for a device that is not
+    // to be mapped, and for one that refused.
+    private var canMap = mayMap
     private var settled: Way? = if (mayMap) null else Way.TRANSFER
     private var warmedUp = false
     private val transferNanos = ArrayList<Long>(SAMPLES)
@@ -51,17 +54,20 @@ internal class HwDownload(mayMap: Boolean) {
     }
 
     /**
-     * Forgets the timings taken so far, where the choice is still open: what a
-     * picture is brought down into has changed, and with it what one costs.
+     * Forgets the timings taken so far and opens the choice again, a choice
+     * already made included: what a picture is brought down into has changed,
+     * and with it what one costs. A device that cannot map stays as it is.
      */
     fun restartSampling() {
-        if (settled != null) return
+        if (!canMap) return
+        settled = null
         transferNanos.clear()
         mappedNanos.clear()
     }
 
     /** The device refused a mapping of a picture it then transferred. */
     fun refuseMapping() {
+        canMap = false
         settled = Way.TRANSFER
     }
 

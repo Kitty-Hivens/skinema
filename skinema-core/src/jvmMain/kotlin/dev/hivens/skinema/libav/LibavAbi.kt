@@ -440,6 +440,12 @@ object LibavAbi {
 
     /** Planar 4:2:0 whose samples use the full range, whatever the frame's own range field says. */
     const val AV_PIX_FMT_YUVJ420P = 12
+
+    /** Its siblings in the other subsamplings, read for their range alone. See [usesFullRange]. */
+    const val AV_PIX_FMT_YUVJ422P = 13
+    const val AV_PIX_FMT_YUVJ444P = 14
+    const val AV_PIX_FMT_YUVJ440P = 32
+    const val AV_PIX_FMT_YUVJ411P = 138
     const val AV_PIX_FMT_YUVA420P = 33
 
     /** AVOutputFormat.flags: NOFILE skips avio_open; GLOBALHEADER moves extradata into the header. */

@@ -305,6 +305,9 @@ actual class VideoDecoder private constructor(
     // One description for a stream of frames alike.
     private val planeDescriptions = PlaneDescriptions()
 
+    // The picture shape that last broke the promise [planeBytesOfLast] made.
+    private val refusedPlanes = RefusedPlanes()
+
     // Whether the last conversion kept planes. See [convertCurrentFrame].
     private var keptPlanes = false
 
@@ -381,14 +384,18 @@ actual class VideoDecoder private constructor(
      * and HDR, which is tone-mapped on its way there.
      *
      * Reads no pixels. A picture still on a device is judged by the layout its
-     * pool holds it in, so asking costs no download.
+     * pool holds it in, so asking costs no download. That judgement can be
+     * wrong, and then [convertLastToPlanes] answers with RGBA: the shape it
+     * was wrong about is remembered, and zero is the answer for it from then
+     * on.
      */
     internal fun planeBytesOfLast(): Int {
-        if (!keepsPlanes(systemMemoryFormat()) || isHdrTransfer(frame.get(JAVA_INT, LibavAbi.Frame.COLOR_TRC))) return 0
-        return YuvPlanes.byteCount(
-            frame.get(JAVA_INT, LibavAbi.Frame.WIDTH),
-            frame.get(JAVA_INT, LibavAbi.Frame.HEIGHT),
-        )
+        val format = systemMemoryFormat()
+        if (!keepsPlanes(format) || isHdrTransfer(frame.get(JAVA_INT, LibavAbi.Frame.COLOR_TRC))) return 0
+        val width = frame.get(JAVA_INT, LibavAbi.Frame.WIDTH)
+        val height = frame.get(JAVA_INT, LibavAbi.Frame.HEIGHT)
+        if (refusedPlanes.covers(format, width, height)) return 0
+        return YuvPlanes.byteCount(width, height)
     }
 
     /**
@@ -704,9 +711,15 @@ actual class VideoDecoder private constructor(
         val width = src.get(JAVA_INT, LibavAbi.Frame.WIDTH)
         val height = src.get(JAVA_INT, LibavAbi.Frame.HEIGHT)
         val format = src.get(JAVA_INT, LibavAbi.Frame.FORMAT)
-        if (!keepsPlanes(format) || isHdrTransfer(src.get(JAVA_INT, LibavAbi.Frame.COLOR_TRC))) return null
+        // An array sized for some other picture is the caller's doing, and
+        // says nothing about this one.
         if (target.size != YuvPlanes.byteCount(width, height)) return null
-        if (!planeCopier.copy(src, width, height, format, target)) return null
+        val kept = keepsPlanes(format) && !isHdrTransfer(src.get(JAVA_INT, LibavAbi.Frame.COLOR_TRC)) &&
+            planeCopier.copy(src, width, height, format, target)
+        if (!kept) {
+            refusedPlanes.note(systemMemoryFormat(), width, height)
+            return null
+        }
         planesConverted = describePlanes(src, width, height, format)
         return RgbaFrame(width, height, currentPtsNanos(src), target)
     }
@@ -888,7 +901,7 @@ actual class VideoDecoder private constructor(
         // ToneMapper's job). Without this the YUV->RGB range is wrong and
         // every decoded nit is off.
         val coefficients = Libav.swsGetCoefficients(swsCoefficientsFor(colorspace, width, height))
-        val srcFullRange = if (range == LibavAbi.AVCOL_RANGE_JPEG) 1 else 0
+        val srcFullRange = if (usesFullRange(format, range)) 1 else 0
         if (Libav.swsSetColorspaceDetails(ctx, coefficients, srcFullRange, coefficients, 1, 0, SWS_UNIT, SWS_UNIT) < 0) {
             Libav.swsFreeContext(ctx)
             return fallBackFromHdr("sws_setColorspaceDetails(RGBA64) refused")

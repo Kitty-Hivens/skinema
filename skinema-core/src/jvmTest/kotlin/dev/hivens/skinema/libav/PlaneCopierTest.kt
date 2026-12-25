@@ -1,6 +1,7 @@
 package dev.hivens.skinema.libav
 
 import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout.ADDRESS
 import java.lang.foreign.ValueLayout.JAVA_INT
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -96,25 +97,82 @@ class PlaneCopierTest {
     }
 
     /**
+     * Turns [frame] bottom up in place, the way a decoder hands such a picture
+     * out: each plane's pointer on the row that lies last in memory, and the
+     * stride negated. Answers what puts the frame back as it was.
+     */
+    private fun turnBottomUp(picture: Picture, frame: MemorySegment): () -> Unit {
+        val before = (0 until 3).map { plane ->
+            frame.get(ADDRESS, LibavAbi.Frame.DATA + plane * 8L) to frame.get(JAVA_INT, LibavAbi.Frame.LINESIZE + plane * 4L)
+        }
+        for ((plane, was) in before.withIndex()) {
+            val (data, stride) = was
+            val rows = if (plane == 0) picture.height else picture.chromaHeight
+            frame.set(ADDRESS, LibavAbi.Frame.DATA + plane * 8L, MemorySegment.ofAddress(data.address() + stride.toLong() * (rows - 1)))
+            frame.set(JAVA_INT, LibavAbi.Frame.LINESIZE + plane * 4L, -stride)
+        }
+        return {
+            for ((plane, was) in before.withIndex()) {
+                frame.set(ADDRESS, LibavAbi.Frame.DATA + plane * 8L, was.first)
+                frame.set(JAVA_INT, LibavAbi.Frame.LINESIZE + plane * 4L, was.second)
+            }
+        }
+    }
+
+    /** [samplesOf] with the rows of every plane in the opposite order. */
+    private fun upsideDown(picture: Picture): ByteArray {
+        val out = ByteArray(YuvPlanes.byteCount(picture.width, picture.height))
+        var at = 0
+        for (y in picture.height - 1 downTo 0) for (x in 0 until picture.width) out[at++] = picture.luma(x, y)
+        for (y in picture.chromaHeight - 1 downTo 0) for (x in 0 until picture.chromaWidth) out[at++] = picture.cb(x, y)
+        for (y in picture.chromaHeight - 1 downTo 0) for (x in 0 until picture.chromaWidth) out[at++] = picture.cr(x, y)
+        return out
+    }
+
+    /**
+     * AMV and some MJPEG decode bottom up: the first row of the picture is
+     * the last in memory and the stride is negative. The conversion to RGBA
+     * takes such a frame, so the planes have to as well, top row first.
+     */
+    @Test
+    fun `a picture stored bottom up leaves top row first`() {
+        Fixtures.assumeDecodeEnvironment()
+        // Rows that end where their samples do, and rows with padding to step over.
+        for ((width, height) in listOf(128 to 96, 127 to 65)) {
+            picture(width, height).use { picture ->
+                val restore = turnBottomUp(picture, picture.planar)
+                val planes = try {
+                    PlaneCopier().use { it.planesOf(picture, picture.planar, LibavAbi.AV_PIX_FMT_YUV420P) }
+                } finally {
+                    restore()
+                }
+                assertContentEquals(upsideDown(picture), planes, "${width}x$height")
+            }
+        }
+    }
+
+    /**
      * A refusal has to come before the first byte moves. The caller falls back
      * to RGBA with the same array still in its hands, and half a picture in it
      * would be read as one.
      */
     @Test
-    fun `a picture stored bottom up is refused with the target left alone`() {
+    fun `rows shorter than the picture are refused with the target left alone`() {
         Fixtures.assumeDecodeEnvironment()
         picture(64, 48).use { picture ->
             // The second plane, so that a copier checking as it goes would
             // have copied the first by now.
             val chromaStride = LibavAbi.Frame.LINESIZE + JAVA_INT.byteSize()
             val stride = picture.planar.get(JAVA_INT, chromaStride)
-            picture.planar.set(JAVA_INT, chromaStride, -stride)
             val target = ByteArray(YuvPlanes.byteCount(64, 48)) { 0x5A }
-            val copied = PlaneCopier().use { it.copy(picture.planar, 64, 48, LibavAbi.AV_PIX_FMT_YUV420P, target) }
-            picture.planar.set(JAVA_INT, chromaStride, stride)
+            for (short in listOf(picture.chromaWidth - 1, -(picture.chromaWidth - 1))) {
+                picture.planar.set(JAVA_INT, chromaStride, short)
+                val copied = PlaneCopier().use { it.copy(picture.planar, 64, 48, LibavAbi.AV_PIX_FMT_YUV420P, target) }
+                picture.planar.set(JAVA_INT, chromaStride, stride)
 
-            assertFalse(copied, "rows that run upward cannot be copied top to bottom")
-            assertTrue(target.all { it == 0x5A.toByte() }, "a refused copy must not have written anything")
+                assertFalse(copied, "a stride of $short cannot hold a row of ${picture.chromaWidth}")
+                assertTrue(target.all { it == 0x5A.toByte() }, "a refused copy must not have written anything")
+            }
         }
     }
 

@@ -62,14 +62,22 @@ class YuvPlanesTest {
     }
 
     /**
-     * Held here because no stream can hold it: every decoder that hands out
-     * the full range format also sets the range on its frames, so a file
-     * shows the two always agreeing and never which of them was read.
+     * Held here because the fixtures cannot hold it. H.264, HEVC and MJPEG
+     * set the range on a frame together with the full range format, so a
+     * file from them shows the two always agreeing and never which was read.
+     * Raw video in an AVI does carry the format with the field left empty.
      */
     @Test
     fun `full range is what the format means or what the frame says`() {
         val unspecified = 0
-        assertTrue(usesFullRange(LibavAbi.AV_PIX_FMT_YUVJ420P, unspecified), "the format means it whatever the frame says")
+        val fullRangeFormats = listOf(
+            LibavAbi.AV_PIX_FMT_YUVJ420P, LibavAbi.AV_PIX_FMT_YUVJ422P, LibavAbi.AV_PIX_FMT_YUVJ444P,
+            LibavAbi.AV_PIX_FMT_YUVJ440P, LibavAbi.AV_PIX_FMT_YUVJ411P,
+        )
+        for (format in fullRangeFormats) {
+            assertTrue(usesFullRange(format, unspecified), "format $format means it whatever the frame says")
+        }
+        assertFalse(usesFullRange(LibavAbi.AV_PIX_FMT_YUV444P, unspecified))
         assertTrue(usesFullRange(LibavAbi.AV_PIX_FMT_YUV420P, LibavAbi.AVCOL_RANGE_JPEG), "the frame says it")
         assertTrue(usesFullRange(LibavAbi.AV_PIX_FMT_NV12, LibavAbi.AVCOL_RANGE_JPEG))
         assertFalse(usesFullRange(LibavAbi.AV_PIX_FMT_YUV420P, unspecified))
@@ -101,6 +109,23 @@ class YuvPlanesTest {
         val back = descriptions.of(LibavAbi.SWS_CS_ITU709, false, LibavAbi.AVCHROMA_LOC_LEFT)
         assertEquals(listOf(first.kr, first.kb, first.chromaShiftX), listOf(back.kr, back.kb, back.chromaShiftX))
         assertFalse(back.fullRange, "and so must all three at once")
+    }
+
+    @Test
+    fun `a refused shape is remembered until another is refused`() {
+        val refused = RefusedPlanes()
+        assertFalse(refused.covers(LibavAbi.AV_PIX_FMT_NV12, 0, 0), "nothing is refused before anything was")
+
+        refused.note(LibavAbi.AV_PIX_FMT_NV12, 3840, 2160)
+        assertTrue(refused.covers(LibavAbi.AV_PIX_FMT_NV12, 3840, 2160))
+        // Each of the three alone makes it another picture, which gets its own try.
+        assertFalse(refused.covers(LibavAbi.AV_PIX_FMT_YUV420P, 3840, 2160))
+        assertFalse(refused.covers(LibavAbi.AV_PIX_FMT_NV12, 1920, 2160))
+        assertFalse(refused.covers(LibavAbi.AV_PIX_FMT_NV12, 3840, 1080))
+
+        refused.note(LibavAbi.AV_PIX_FMT_YUV420P, 64, 48)
+        assertTrue(refused.covers(LibavAbi.AV_PIX_FMT_YUV420P, 64, 48))
+        assertFalse(refused.covers(LibavAbi.AV_PIX_FMT_NV12, 3840, 2160), "one shape is kept, the last")
     }
 
     @Test

@@ -184,7 +184,7 @@ internal class RgbaConverter(private val repackNv12: Boolean = REPACKS_NV12) : A
         val declaredRange = frame.get(JAVA_INT, LibavAbi.Frame.COLOR_RANGE)
         if (declared == colorspace && declaredRange == range) return
         val coefficients = Libav.swsGetCoefficients(swsCoefficientsFor(declared, width, height))
-        val srcFullRange = if (declaredRange == LibavAbi.AVCOL_RANGE_JPEG) 1 else 0
+        val srcFullRange = if (usesFullRange(format, declaredRange)) 1 else 0
         // RGBA output is always full range. Sources without a YUV matrix
         // (paletted gif, rgba apng) answer a negative and swscale keeps
         // its defaults, which is correct there.

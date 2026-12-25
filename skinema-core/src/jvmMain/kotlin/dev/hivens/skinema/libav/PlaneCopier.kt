@@ -5,6 +5,7 @@ import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.ADDRESS
 import java.lang.foreign.ValueLayout.JAVA_BYTE
 import java.lang.foreign.ValueLayout.JAVA_INT
+import kotlin.math.abs
 
 /**
  * Copies an eight-bit 4:2:0 picture out of a decoded frame as the three planes
@@ -30,29 +31,32 @@ internal class PlaneCopier : AutoCloseable {
     /**
      * Copies [frame], a picture in system memory whose [format] [keepsPlanes],
      * into [target], which holds [YuvPlanes.byteCount] bytes. False, with
-     * [target] untouched, for a frame whose rows cannot be read top to bottom.
+     * [target] untouched, for a frame that lacks a plane or whose rows are
+     * shorter than the picture.
      */
     fun copy(frame: MemorySegment, width: Int, height: Int, format: Int, target: ByteArray): Boolean {
         val planar = if (format == LibavAbi.AV_PIX_FMT_NV12) repacked(frame, width, height) else frame
         for (plane in 0 until PLANES) {
             val data = planar.get(ADDRESS, LibavAbi.Frame.DATA + plane * ADDRESS.byteSize())
             val stride = planar.get(JAVA_INT, LibavAbi.Frame.LINESIZE + plane * JAVA_INT.byteSize())
-            // A negative stride is a picture stored bottom up, which no decoder
-            // here produces. It is refused rather than read backwards.
-            if (data == MemorySegment.NULL || stride < planeWidth(plane, width)) return false
+            if (data == MemorySegment.NULL || abs(stride) < planeWidth(plane, width)) return false
         }
         var at = 0
         for (plane in 0 until PLANES) {
             val planeWidth = planeWidth(plane, width)
             val planeHeight = if (plane == 0) height else YuvPlanes.chromaHeight(height)
-            val stride = planar.get(JAVA_INT, LibavAbi.Frame.LINESIZE + plane * JAVA_INT.byteSize())
-            val rows = planar.get(ADDRESS, LibavAbi.Frame.DATA + plane * ADDRESS.byteSize())
-                .reinterpret(stride.toLong() * (planeHeight - 1) + planeWidth)
-            if (stride == planeWidth) {
+            val stride = planar.get(JAVA_INT, LibavAbi.Frame.LINESIZE + plane * JAVA_INT.byteSize()).toLong()
+            val top = planar.get(ADDRESS, LibavAbi.Frame.DATA + plane * ADDRESS.byteSize()).address()
+            // A picture stored bottom up (AMV, some MJPEG) has a negative
+            // stride and its top row last in memory. The rows are a stride
+            // apart either way, so the plane starts at whichever end is lower.
+            val lowest = if (stride < 0) top + stride * (planeHeight - 1) else top
+            val rows = MemorySegment.ofAddress(lowest).reinterpret(abs(stride) * (planeHeight - 1) + planeWidth)
+            if (stride == planeWidth.toLong()) {
                 MemorySegment.copy(rows, JAVA_BYTE, 0, target, at, planeWidth * planeHeight)
             } else {
                 for (row in 0 until planeHeight) {
-                    MemorySegment.copy(rows, JAVA_BYTE, row.toLong() * stride, target, at + row * planeWidth, planeWidth)
+                    MemorySegment.copy(rows, JAVA_BYTE, top - lowest + row * stride, target, at + row * planeWidth, planeWidth)
                 }
             }
             at += planeWidth * planeHeight

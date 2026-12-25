@@ -311,6 +311,11 @@ int main(void) {
     P(AV_PKT_FLAG_KEY);
     P(AV_PIX_FMT_YUV420P);
     P(AV_PIX_FMT_YUVJ420P);
+    /* The other full range formats, which only the range decision reads. */
+    P(AV_PIX_FMT_YUVJ422P);
+    P(AV_PIX_FMT_YUVJ444P);
+    P(AV_PIX_FMT_YUVJ440P);
+    P(AV_PIX_FMT_YUVJ411P);
     /* The encoder's format preference. Hand-transcribed once and one of
        them was wrong -- GBRP was written as 168, which is GRAY10LE, so a
        planar-RGB encoder never matched and a 10-bit grayscale one would

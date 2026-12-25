@@ -5,6 +5,7 @@ import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -68,6 +69,24 @@ class RgbaConverterTest {
             for (i in direct.indices) sum += abs((direct[i].toInt() and 0xFF) - (repacked[i].toInt() and 0xFF))
             val mean = sum.toDouble() / direct.size
             assertTrue(mean < 3.0, "the two routes differ by $mean of 255 on average")
+        }
+    }
+
+    /**
+     * A frame can carry the full range format and leave its range field
+     * empty, as raw video in an AVI does. swscale reads that format as full
+     * range by itself and then takes whatever range it is told over it, so
+     * telling it "studio" for such a frame crushed the picture.
+     */
+    @Test
+    fun `the full range format is full range whatever the frame's range field says`() {
+        Fixtures.assumeDecodeEnvironment()
+        Picture(64, 48, LibavAbi.AVCOL_SPC_BT470BG, 0).use { untagged ->
+            Picture(64, 48, LibavAbi.AVCOL_SPC_BT470BG, LibavAbi.AVCOL_RANGE_JPEG).use { tagged ->
+                val byFormat = RgbaConverter().use { it.rgbaOf(untagged.planar, untagged, LibavAbi.AV_PIX_FMT_YUVJ420P) }
+                assertContentEquals(planarRgba(tagged), byFormat, "the format alone must read as the range field does")
+                assertFalse(byFormat.contentEquals(planarRgba(untagged)), "and studio range is another picture")
+            }
         }
     }
 
