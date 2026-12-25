@@ -45,7 +45,7 @@ hands in:
 fun poll(replacement: ByteArray): Frame? = synchronized(lock) {
     if (count == 0) return null
     val cell = cells[head]
-    val out = Frame(cell.rgba, cell.width, cell.height, cell.ptsNanos, forcedFlags[head])
+    val out = Frame(cell.rgba, cell.planes, cell.width, cell.height, cell.ptsNanos, forcedFlags[head])
     cell.rgba = replacement          // array swap: no memcpy
     head = (head + 1) % cells.size
     count--; changes++

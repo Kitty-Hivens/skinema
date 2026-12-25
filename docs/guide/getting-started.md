@@ -41,12 +41,12 @@ If you are not on Compose, depend on `skinema-core` alone (the player
 and decoders) and optionally `skinema-skiko` (frames as
 `org.jetbrains.skia.Image`). The module split:
 
-| Module            | Contents                                                                       | Runtime floor                    |
-|-------------------|--------------------------------------------------------------------------------|----------------------------------|
-| `skinema-core`    | FFM bindings, demux/decode, pacing, `VideoPlayer`                              | JDK 22                           |
-| `skinema-skiko`   | `VideoFrameImage`/`SubtitleOverlayImage`: pixels as `org.jetbrains.skia.Image` | Skiko (provided by your Compose) |
-| `skinema-compose` | `VideoSurface`, `rememberPlayerState`, `VideoScale`                            | Compose Desktop 1.12             |
-| `skinema-natives` | trimmed FFmpeg in tiers, classifier jar per tier+platform                      | --                               |
+| Module            | Contents                                                                                          | Runtime floor                    |
+|-------------------|---------------------------------------------------------------------------------------------------|----------------------------------|
+| `skinema-core`    | FFM bindings, demux/decode, pacing, `VideoPlayer`                                                 | JDK 22                           |
+| `skinema-skiko`   | `VideoFrameImage`, `VideoPlanesImage`, `SubtitleOverlayImage`: frames and overlays as Skia images | Skiko (provided by your Compose) |
+| `skinema-compose` | `VideoSurface`, `rememberPlayerState`, `VideoScale`                                               | Compose Desktop 1.12             |
+| `skinema-natives` | trimmed FFmpeg in tiers, classifier jar per tier+platform                                         | --                               |
 
 The library is compiled to JVM 22 bytecode, because `java.lang.foreign`
 (the FFM API) went final in 22. You run on any JDK 22 or newer.
@@ -125,8 +125,9 @@ one of:
 ```
 
 or grant your own named module. If you use Compose, Skiko needs the
-same grant, so `ALL-UNNAMED` is the simple choice for an application
-launcher.
+same grant, and so does `skinema-skiko`, which writes a frame's planes
+into memory Skia draws from. `ALL-UNNAMED` is the simple choice for an
+application launcher.
 
 ## A GraalVM native image
 

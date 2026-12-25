@@ -2,14 +2,14 @@
 
 ## What it plays
 
-|                 |                                                                                                                                                                                                             |
-|-----------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Containers      | mp4/mov/m4a, webm/mkv, avi, MPEG-PS/TS, flv, asf/wmv, dv, RealMedia, ogg, mp3, flac, wav, gif, apng, webp, raw ac3/eac3                                                                                     |
-| Video           | H.264, HEVC, H.266/VVC, VP8, VP9 (incl. webm alpha), AV1; MPEG-1/2, MPEG-4 Part 2, VC-1, WMV 7-9, H.263, Theora, ProRes, DNxHD, FFV1, RealVideo, Cinepak, Indeo, VP6; MJPEG                                 |
-| Animated images | GIF, APNG, animated WebP                                                                                                                                                                                    |
-| Audio           | AAC, AC-3/E-AC-3, DTS, TrueHD, ALAC, Opus, Vorbis, MP1/MP2/MP3, FLAC, WMA (v1/v2/Pro), AMR, WavPack, Monkey's Audio, TTA, ADPCM, G.72x, RealAudio, ATRAC, GSM, WAV PCM -- the device clock masters A/V sync |
-| Subtitles       | ASS/SSA, SRT, mov_text, WebVTT (libass-rendered); PGS, VobSub, DVB (bitmap); CEA-608/708 closed captions, read out of the video bitstream; external .srt/.ass                                               |
-| Pixels out      | RGBA8888, straight alpha, exact-pts pacing, BT.601/709/2020 matrix and range honored, PQ/HLG tone-mapped to SDR                                                                                             |
+|                 |                                                                                                                                                                                                              |
+|-----------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Containers      | mp4/mov/m4a, webm/mkv, avi, MPEG-PS/TS, flv, asf/wmv, dv, RealMedia, ogg, mp3, flac, wav, gif, apng, webp, raw ac3/eac3                                                                                      |
+| Video           | H.264, HEVC, H.266/VVC, VP8, VP9 (incl. webm alpha), AV1; MPEG-1/2, MPEG-4 Part 2, VC-1, WMV 7-9, H.263, Theora, ProRes, DNxHD, FFV1, RealVideo, Cinepak, Indeo, VP6; MJPEG                                  |
+| Animated images | GIF, APNG, animated WebP                                                                                                                                                                                     |
+| Audio           | AAC, AC-3/E-AC-3, DTS, TrueHD, ALAC, Opus, Vorbis, MP1/MP2/MP3, FLAC, WMA (v1/v2/Pro), AMR, WavPack, Monkey's Audio, TTA, ADPCM, G.72x, RealAudio, ATRAC, GSM, WAV PCM -- the device clock masters A/V sync  |
+| Subtitles       | ASS/SSA, SRT, mov_text, WebVTT (libass-rendered); PGS, VobSub, DVB (bitmap); CEA-608/708 closed captions, read out of the video bitstream; external .srt/.ass                                                |
+| Pixels out      | RGBA8888 with straight alpha, or on the desktop the decoded planes of an eight-bit 4:2:0 picture for a GPU to convert. Exact-pts pacing, BT.601/709/2020 matrix and range honored, PQ/HLG tone-mapped to SDR |
 
 The supported set is exactly the trimmed FFmpeg whitelist plus libass
 (see [../internal/natives-build.md](../internal/natives-build.md) for
@@ -121,9 +121,9 @@ streams.
 
 `readAheadFrames` (default 1, clamped to 1..8) holds that many decoded
 frames of inventory, so a decode stall does not stall the screen while
-inventory lasts. Each step of depth costs one full RGBA frame of
-memory -- 8.3 MB at 1080p. Backgrounds stay at 1; a player UI wants
-3-5.
+inventory lasts. Each step of depth costs one full frame of memory,
+8.3 MB of RGBA at 1080p and 3.1 MB where the picture stays in planes.
+Backgrounds stay at 1; a player UI wants 3-5.
 
 ## Compatibility policy
 

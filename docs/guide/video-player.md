@@ -119,7 +119,7 @@ val state: VideoPlayer.State   // @Volatile, read anywhere
 
 | State     | Meaning                                                                                                                           |
 |-----------|-----------------------------------------------------------------------------------------------------------------------------------|
-| `Opening` | Initial, on the way from one file to another, and at the end of a file while the one to follow still opens.                         |
+| `Opening` | Initial, on the way from one file to another, and at the end of a file while the one to follow still opens.                       |
 | `Playing` | Frames are advancing.                                                                                                             |
 | `Paused`  | Frozen; the last frame stays on screen. Also how a player reads while it has paused itself for a picture nobody takes, see below. |
 | `Seeking` | A landing is in flight (a loading affordance can show).                                                                           |

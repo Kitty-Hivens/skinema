@@ -1,6 +1,6 @@
 # Decoding
 
-How packets become RGBA frames and stereo PCM. This sits on top of the
+How packets become frames, as RGBA or in their planes, and stereo PCM. This sits on top of the
 bindings ([ffm-bindings.md](ffm-bindings.md)) and feeds the runtime
 ([threading-and-clocks.md](threading-and-clocks.md)).
 
@@ -165,13 +165,13 @@ of the planar one. `rgbaSourceFormat` therefore has such a picture repacked
 first, by a second context that only moves the chroma apart. Measured on
 swscale 10.5, one thread, a 4K picture:
 
-| Conversion              | Cost    |
-|-------------------------|---------|
-| NV12 to RGBA            | 36 ms   |
-| NV12 to planar 4:2:0    | 2 ms    |
-| planar 4:2:0 to RGBA    | 7.5 ms  |
-| P010 to RGBA            | 27 ms   |
-| P010 by way of planar   | 38 ms   |
+| Conversion            | Cost   |
+|-----------------------|--------|
+| NV12 to RGBA          | 36 ms  |
+| NV12 to planar 4:2:0  | 2 ms   |
+| planar 4:2:0 to RGBA  | 7.5 ms |
+| P010 to RGBA          | 27 ms  |
+| P010 by way of planar | 38 ms  |
 
 At 1080p the first three are 9.1, 0.2 and 1.9 ms. Ten bits gain nothing,
 so they keep the direct route. ARM is left on the direct route too:
@@ -273,10 +273,62 @@ every BT.709 (HD) file decoded through the wrong matrix (a small but
 measurable shift, strongest in saturated greens) and full-range streams
 came out with crushed levels. `RgbaConverter.ensureColorspaceDetails` reads each
 frame's declared `colorspace` (YUV matrix) and `color_range` and calls
-`sws_setColorspaceDetails` when they change. Untagged streams take the
+`sws_setColorspaceDetails` when they change. The range is full when the
+field says so, and also when the pixel format is one of the five that mean
+it by themselves (`usesFullRange`): swscale reads such a format as full
+range on its own and then obeys whatever range it is told, so a frame that
+carries the format with the field left empty, as raw video in an AVI does,
+has to be told full or its levels are crushed. Untagged streams take the
 convention players agree on: HD geometry means BT.709, smaller means
 BT.601. Non-YUV sources (paletted gif, rgba apng) refuse the details
 call and keep swscale's defaults, which is correct there.
+
+## A picture in its planes
+
+A reader that draws on a GPU has no use for the conversion to RGBA, since a
+shader does it as it draws. For such a reader (`VideoPlayer.acquireFramePlanes`)
+the decoder hands an eight-bit 4:2:0 picture out as it was decoded: luma, Cb
+and Cr, each plane tightly packed, back to back in the heap array the RGBA
+would have gone into (`PlaneCopier`), with a `YuvPlanes` beside it saying what
+the samples mean. A 4K picture is 12 MB that way against 33, and the 7.5 ms
+of the table above are not spent.
+
+The player asks before it sizes a queue cell (`planeBytesOfLast`). The answer
+comes from the frame's format with no pixel read: for a picture still on a
+device that is the layout its pool holds it in.
+
+- **What stays in planes:** YUV420P, YUVJ420P, and NV12, which is what a
+  device hands down. NV12 is repacked to planar by swscale on the way, the
+  same 2 ms the RGBA route pays on x86. It is not handed out as two planes
+  because Skia could not be given them: Skiko 0.156.1 refuses its two-channel
+  colour type, the names of its colour types past `RGBA_F16` being one off
+  against the native side's (`PlaneTypesMain` in the demo prints what each
+  turns into).
+- **What does not:** ten bits and deeper, 4:2:2 and 4:4:4, anything with an
+  alpha plane, and HDR by its transfer, which has to go through the tone
+  mapper below. Those answer zero bytes and arrive as RGBA whatever the
+  reader asked for.
+- **What is refused late:** a frame that lacks a plane or whose rows are
+  shorter than the picture, and a picture a device brought down in another
+  layout than its pool named. It becomes RGBA after all, and the shape is
+  remembered (`RefusedPlanes`) so the promise is not made again frame after
+  frame. A picture stored bottom up, with a negative stride, is not refused:
+  it is copied top row first.
+
+`YuvPlanes` is what a consumer's shader needs. The luma weights of the matrix
+come from the same `swsCoefficientsFor` the RGBA conversion asks, the range
+from `usesFullRange`, and the place of the chroma from the frame's
+`chroma_location`. A stream that does not say where its chroma sits is read
+the way players agree on: beside the left luma sample for studio range,
+between the samples for full range. One instance serves a run of frames
+described alike (`PlaneDescriptions`), since the player hands it on with
+every frame. Its `toRgba` is the conversion for a reader of planes that needs
+RGBA after all, and `VideoPlayer.acquireFrame` uses it on the frames still in
+flight when a reader goes back to RGBA.
+
+How a device's picture comes down (above) is timed to the picture's final
+bytes, so a change of reader opens that choice again
+(`HwDownload.restartSampling`).
 
 ## HDR tone-mapping
 
