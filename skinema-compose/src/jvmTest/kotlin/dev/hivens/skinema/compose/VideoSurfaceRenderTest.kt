@@ -322,6 +322,24 @@ class VideoSurfaceRenderTest {
         return hasInvalidations()
     }
 
+    /**
+     * [asksForFrame] for a test that nothing asks. The scene answers yes for a
+     * coroutine queued or running as well as for a frame, and a surface at
+     * rest still has timers that wake it, so on a loaded machine the plain
+     * question catches one of those in passing. The two part on their own: a
+     * coroutine runs and is gone, and a frame stays asked for until somebody
+     * draws it, which nobody does here.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun ImageComposeScene.keepsAskingForFrame(): Boolean {
+        val deadline = System.currentTimeMillis() + 500
+        while (asksForFrame()) {
+            if (System.currentTimeMillis() >= deadline) return true
+            Thread.sleep(1)
+        }
+        return false
+    }
+
     private fun redAt(image: Image, x: Int, y: Int): Boolean {
         val argb = image.peekPixels()?.getColor(x, y) ?: return false
         return (argb shr 16) and 0xFF > 150 && (argb shr 8) and 0xFF < 90 && argb and 0xFF < 90
@@ -362,7 +380,7 @@ class VideoSurfaceRenderTest {
                 val settleDeadline = System.currentTimeMillis() + 2_000
                 var quietSince = System.currentTimeMillis()
                 while (System.currentTimeMillis() < settleDeadline) {
-                    if (scene.asksForFrame()) {
+                    if (scene.keepsAskingForFrame()) {
                         scene.render(frame)
                         frame += 16_000_000L
                         quietSince = System.currentTimeMillis()
@@ -401,7 +419,7 @@ class VideoSurfaceRenderTest {
                 scene.render(frame)
                 frame += 16_000_000L
                 Thread.sleep(300)
-                assertFalse(scene.asksForFrame(), "nothing changed, so nothing may ask for a frame")
+                assertFalse(scene.keepsAskingForFrame(), "nothing changed, so nothing may ask for a frame")
             }
         }
     }
