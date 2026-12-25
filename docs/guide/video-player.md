@@ -333,7 +333,9 @@ itself, on your thread, before it hands the slot out.
 pixels on the CPU now and then, a screenshot say. It repeats each chroma
 sample over the pixels it serves rather than interpolating between two, the
 way the decoder's own RGBA is made, so it is not what a shader that filters
-the chroma draws: the two differ by a level or two along edges of colour.
+the chroma draws. On a 1080p test pattern the two differ by a little over
+one level of 255 on average, and on the pixel beside a hard edge of colour
+by as much as the whole step.
 
 `VideoSurface` takes planes, and draws them through `VideoPlanesImage` from
 `skinema-skiko` (see [compose.md](compose.md)).

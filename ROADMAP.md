@@ -2494,7 +2494,10 @@ and a release that moves it says so in its notes, as 0.10.0 did.
 
   What it costs. A picture drawn from planes is not the RGBA one to the pixel:
   the shader interpolates chroma where swscale repeats each sample over the
-  four pixels it serves, a level or two along edges of colour. And a frame
+  four pixels it serves. Measured on a test pattern, that is a little over one
+  level of 255 on average at 1080p and at 4K, and as much as the whole step
+  on the pixel beside a hard edge of colour, which a small synthetic picture
+  is mostly made of (5.8 on average at 128x96). And a frame
   drawn from planes is good for the draw that took it and no longer, since
   its buffers are written again, where an RGBA image is a copy of its own.
   The interop issue stays open for the download, which is what is left of
