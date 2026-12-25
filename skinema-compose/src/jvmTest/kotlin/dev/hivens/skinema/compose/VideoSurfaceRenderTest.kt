@@ -452,6 +452,60 @@ class VideoSurfaceRenderTest {
     }
 
     /**
+     * The first picture a surface shows was decoded before anything had asked
+     * the player for planes, and is RGBA. The ones after it arrive in planes
+     * and go through a shader, which is another draw altogether and has to
+     * put the same picture on the canvas: planes taken in the wrong order turn
+     * red into blue, and a matrix or a range read wrongly dims it.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `the picture stays the picture once its frames arrive in planes`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClipAt(fps = 10, seconds = 10)
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        fun pureRedAt(image: Image, x: Int, y: Int): Boolean {
+            val argb = image.peekPixels()?.getColor(x, y) ?: return false
+            return (argb shr 16) and 0xFF > 235 && (argb shr 8) and 0xFF < 20 && argb and 0xFF < 20
+        }
+
+        VideoPlayer(MediaInput.File(video), loop = true).use { player ->
+            ImageComposeScene(64, 64, Density(1f)) {
+                VideoSurface(player, Modifier.size(64.dp))
+            }.use { scene ->
+                var frame = 0L
+                var painted = false
+                val paintDeadline = System.currentTimeMillis() + 20_000
+                while (!painted && System.currentTimeMillis() < paintDeadline) {
+                    painted = redAt(scene.render(frame), 32, 32)
+                    frame += 16_000_000L
+                    Thread.sleep(8)
+                }
+                assertTrue(painted, "playback must reach the screen first")
+
+                // Fifteen pictures on, which at ten a second is well past
+                // anything decoded before the surface took its first.
+                var renders = 0
+                val deadline = System.currentTimeMillis() + 20_000
+                while (renders < 15 && System.currentTimeMillis() < deadline) {
+                    if (scene.asksForFrame()) {
+                        val image = scene.render(frame)
+                        assertTrue(
+                            pureRedAt(image, 32, 32) && pureRedAt(image, 1, 1) && pureRedAt(image, 62, 62),
+                            "render $renders after the first lost the picture, the centre is ${image.peekPixels()?.getColor(32, 32)?.toUInt()?.toString(16)}",
+                        )
+                        renders++
+                    }
+                    frame += 16_000_000L
+                    Thread.sleep(8)
+                }
+                assertTrue(renders >= 15, "only $renders frames were asked for, state ${player.state}")
+            }
+        }
+    }
+
+    /**
      * The one thing the frame clock still decides. A window that stops drawing
      * leaves the surface's request for a frame unanswered, the surface reports
      * the window out of sight, and drawing again brings it back. Waiting on the
