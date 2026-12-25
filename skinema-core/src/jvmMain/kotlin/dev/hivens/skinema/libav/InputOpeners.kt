@@ -6,6 +6,7 @@ internal actual fun ResolvedInput.openFrames(hardware: HwAccel, movable: Boolean
     is ResolvedInput.Seekable ->
         if (movable) VideoDecoder.openMovable(shared.cursor(), hardware) else VideoDecoder.open(shared.cursor(), hardware)
     is ResolvedInput.Live -> VideoDecoder.openLane(demux(), hardware, movable)
+    is ResolvedInput.Apart -> picture.openFrames(hardware, movable)
 }
 
 /** The sound of this input, or null when it has none. Same contract as [AudioDecoder.openOrNull]. */
@@ -15,6 +16,7 @@ internal actual fun ResolvedInput.openSound(streamIndex: Int?, movable: Boolean)
     is ResolvedInput.Seekable ->
         if (movable) AudioDecoder.openMovable(shared.cursor(), streamIndex) else AudioDecoder.openOrNull(shared.cursor(), streamIndex)
     is ResolvedInput.Live -> AudioDecoder.openLane(demux(), streamIndex, movable)
+    is ResolvedInput.Apart -> sound.openSound(streamIndex, movable)
 }
 
 /** The shared demuxer over a forward-only stream, opened by whichever side asks first. */

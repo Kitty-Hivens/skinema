@@ -421,6 +421,7 @@ internal class SubtitlePipeline(
                 timeBaseDen = taken.stream.timeBaseDen
                 taken.codecpar
             }
+            is ResolvedInput.Apart -> throw LibavException("subtitles are read from the part they are in")
         }
 
         val decoder = Libav.avcodecFindDecoder(codecpar.get(JAVA_INT, LibavAbi.CodecParameters.CODEC_ID))

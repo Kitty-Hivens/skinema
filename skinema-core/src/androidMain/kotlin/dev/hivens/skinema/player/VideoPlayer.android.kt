@@ -36,6 +36,9 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.FilteringMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mkv.MatroskaExtractor
@@ -67,6 +70,7 @@ import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.libav.NoVideoStreamException
 import dev.hivens.skinema.libav.ResolvedInput
 import dev.hivens.skinema.libav.discard
+import dev.hivens.skinema.libav.playsOnce
 import dev.hivens.skinema.libav.resolve
 import dev.hivens.skinema.libav.SubtitleTrack
 import dev.hivens.skinema.libav.VideoDecoder
@@ -314,10 +318,24 @@ actual class VideoPlayer actual constructor(
         )
     }
 
+    private val partSources by lazy { DefaultMediaSourceFactory(dataSources) }
+
     /** Hands [item] for [input] to [p], through the forward-only path when [input] is one. */
-    private fun setItem(p: ExoPlayer, input: ResolvedInput, item: MediaItem) {
-        if (input is ResolvedInput.Live) p.setMediaSource(liveSources.createMediaSource(item)) else p.setMediaItem(item)
+    private fun setItem(p: ExoPlayer, input: ResolvedInput, item: MediaItem) = when (input) {
+        is ResolvedInput.Live -> p.setMediaSource(liveSources.createMediaSource(item))
+        is ResolvedInput.Apart -> p.setMediaSource(sourceOf(input, item))
+        is ResolvedInput.File, is ResolvedInput.Seekable -> p.setMediaItem(item)
     }
+
+    /**
+     * The picture of one part with the sound of the other. Each part is held to
+     * what it is there for, since the file under it may carry both. [item] is
+     * the picture's, with the subtitles loaded beside it.
+     */
+    private fun sourceOf(input: ResolvedInput.Apart, item: MediaItem): MediaSource = MergingMediaSource(
+        FilteringMediaSource(partSources.createMediaSource(item), setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_TEXT)),
+        FilteringMediaSource(partSources.createMediaSource(MediaItem.fromUri(uriOf(input.sound))), C.TRACK_TYPE_AUDIO),
+    )
 
     /** The one tape over a forward-only stream, kept by the stream for every reader of it. */
     private fun tapeOf(input: ResolvedInput.Live): ForwardTape = input.attach { ForwardTape(it) }
@@ -1057,7 +1075,7 @@ actual class VideoPlayer actual constructor(
      * first.
      */
     private fun alreadyPlaying(input: MediaInput, order: Int): Boolean {
-        if (input !is MediaInput.Stream || input != source) return false
+        if (!input.playsOnce || input != source) return false
         pendingSwitches -= input
         reportRefusal(LibavException("this stream is the one playing, and a stream plays once"), order)
         return true
@@ -1155,7 +1173,7 @@ actual class VideoPlayer actual constructor(
                 // Closed rather than released: nothing of the player is going to
                 // read it, and a reader stuck inside it would hold a release open.
                 candidate?.let {
-                    streams.values.remove(it)
+                    unregister(it)
                     it.close()
                 }
                 post {
@@ -1173,7 +1191,7 @@ actual class VideoPlayer actual constructor(
                 switchOver(input)
                 if (order < lastSwitchTaken) {
                     // One asked for later was open already and did not wait.
-                    streams.values.remove(opened)
+                    unregister(opened)
                     opened.close()
                     return@post
                 }
@@ -1393,7 +1411,7 @@ actual class VideoPlayer actual constructor(
                 val file = answer.getOrNull()
                 if (closing || token != nextToken || stateField is State.Failed || file == null) {
                     candidate?.let {
-                        streams.values.remove(it)
+                        unregister(it)
                         it.close()
                     }
                     if (closing || token != nextToken) return@post
@@ -1430,7 +1448,8 @@ actual class VideoPlayer actual constructor(
         }
         val item = mediaItem(file.input, withSubtitles = false)
         nextItem = item
-        p.addMediaItem(item)
+        val next = file.input
+        if (next is ResolvedInput.Apart) p.addMediaSource(sourceOf(next, item)) else p.addMediaItem(item)
     }
 
     /** Whether the file playing has run out. */
@@ -1571,7 +1590,9 @@ actual class VideoPlayer actual constructor(
             val position = p.currentPosition
             val playing = p.playWhenReady
             reapplyChoices = true
-            p.setMediaItem(mediaItem(checkNotNull(resolved)), position)
+            val input = checkNotNull(resolved)
+            val item = mediaItem(input)
+            if (input is ResolvedInput.Apart) p.setMediaSource(sourceOf(input, item), position) else p.setMediaItem(item, position)
             // That was the whole playlist, the next file with it.
             nextItem = null
             queueNext()
@@ -1772,6 +1793,7 @@ actual class VideoPlayer actual constructor(
         is ResolvedInput.File -> Input.File(input.path)
         is ResolvedInput.Seekable -> Input.Source(input.shared.cursor())
         is ResolvedInput.Live -> Input.Stream(tapeOf(input), owns = false)
+        is ResolvedInput.Apart -> readerOf(input.picture)
     }
 
     private fun openDecoder(input: ResolvedInput): VideoDecoder = when (input) {
@@ -1779,6 +1801,7 @@ actual class VideoPlayer actual constructor(
         is ResolvedInput.Seekable -> VideoDecoder.open(input.shared.cursor(), hardware)
         // Only the step back and an image's first frame come here, and neither does for a forward-only stream.
         is ResolvedInput.Live -> throw LibavException("a stream that reads forward only has no frame to go back to")
+        is ResolvedInput.Apart -> openDecoder(input.picture)
     }
 
     /** What Media3 is handed for [input]: the file, or a URI the data source factory answers with the stream. */
@@ -1786,10 +1809,26 @@ actual class VideoPlayer actual constructor(
         is ResolvedInput.File -> Uri.fromFile(input.path.toFile())
         is ResolvedInput.Seekable, is ResolvedInput.Live ->
             Uri.parse("${PlayerDataSourceFactory.STREAM_SCHEME}://${streams.entries.first { it.value === input }.key}")
+        is ResolvedInput.Apart -> uriOf(input.picture)
     }
 
     private fun register(input: ResolvedInput) {
-        if (input !is ResolvedInput.File) streams["s" + streamIds.incrementAndGet()] = input
+        when (input) {
+            is ResolvedInput.File -> Unit
+            is ResolvedInput.Seekable, is ResolvedInput.Live -> streams["s" + streamIds.incrementAndGet()] = input
+            is ResolvedInput.Apart -> {
+                register(input.picture)
+                register(input.sound)
+            }
+        }
+    }
+
+    private fun unregister(input: ResolvedInput) {
+        streams.values.remove(input)
+        if (input is ResolvedInput.Apart) {
+            unregister(input.picture)
+            unregister(input.sound)
+        }
     }
 
     /**
@@ -1797,7 +1836,7 @@ actual class VideoPlayer actual constructor(
      * let go, and keeps it until the close in case that reader is stuck.
      */
     private fun letGo(input: ResolvedInput) {
-        streams.values.remove(input)
+        unregister(input)
         released += input
         input.release()
     }

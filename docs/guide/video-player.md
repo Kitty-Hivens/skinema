@@ -653,6 +653,25 @@ must make that read return: that is how a stalled stream is torn down within
 the close budget. A read that throws fails the player, with your exception as
 the cause.
 
+## A picture and a sound apart
+
+```kotlin
+VideoPlayer(MediaInput.Apart(picture, sound), audio = true)
+```
+
+Video services keep the two apart above their smallest sizes. `picture` and
+`sound` are each a file or a stream that can seek, mixed as you like, and the
+player shows the one to the other on a single timeline: seeks, laps, steps and
+rate changes take both along. A part gives only what it is there for. A sound
+track beside the picture is not offered, and neither is a picture beside the
+sound. Tags, chapters and subtitles are the picture's.
+
+It goes everywhere an input does, `setSource`, `setNextSource` and the
+transcoder included, so it also joins two files into one. With a stream in
+either part it plays once, as a stream does, and both parts are closed with it.
+A stream that reads forward only is refused as either part: it cannot be moved
+to where the other one is.
+
 ## Volume
 
 ```kotlin

@@ -5,8 +5,9 @@ import java.nio.file.Path
 
 /**
  * A [MediaInput] as the readers open it: a file each side opens on its own, a
- * seekable stream each side reads through a cursor, or a stream that reads
- * forward only and has to be demuxed once.
+ * seekable stream each side reads through a cursor, a stream that reads
+ * forward only and has to be demuxed once, or one of the first two for each
+ * side.
  *
  * The owner lets go of it with [release] when it moves off it, and [close]s
  * it at a teardown. [interrupt] is the first thing a teardown does, from
@@ -114,6 +115,24 @@ internal sealed interface ResolvedInput {
             runCatching { source.close() }.onFailure { Debug.trace("breaking a read out of the stream", it) }
         }
     }
+
+    /** The [picture] is one input's and the [sound] another's, neither of them read forward only. */
+    class Apart(val picture: ResolvedInput, val sound: ResolvedInput) : ResolvedInput {
+        override val label: String get() = picture.label
+
+        override fun release() = both { it.release() }
+
+        override fun close() = both { it.close() }
+
+        override fun interrupt() = both { it.interrupt() }
+
+        /** The second is let go of whatever the first throws. */
+        private inline fun both(let: (ResolvedInput) -> Unit) = try {
+            let(picture)
+        } finally {
+            let(sound)
+        }
+    }
 }
 
 /**
@@ -132,11 +151,35 @@ internal fun MediaInput.resolve(): ResolvedInput = when (this) {
         }
         if (seekable) ResolvedInput.Seekable(SharedSource(source)) else ResolvedInput.Live(source)
     }
+    is MediaInput.Apart -> {
+        val first = try {
+            picture.resolve()
+        } catch (t: Throwable) {
+            sound.discard()
+            throw t
+        }
+        val apart = try {
+            ResolvedInput.Apart(first, sound.resolve())
+        } catch (t: Throwable) {
+            first.close()
+            throw t
+        }
+        if (apart.picture is ResolvedInput.Live || apart.sound is ResolvedInput.Live) {
+            apart.close()
+            throw LibavException("a picture and a sound that come apart have to seek, and a stream here reads forward only")
+        }
+        apart
+    }
 }
 
 /** Closes the stream behind an input nothing is going to resolve: a switch dropped or refused before it opened. */
 internal fun MediaInput.discard() {
-    if (this is MediaInput.Stream) {
-        runCatching { source.close() }.onFailure { Debug.trace("discarding a stream nothing opened", it) }
+    when (this) {
+        is MediaInput.File -> Unit
+        is MediaInput.Stream -> runCatching { source.close() }.onFailure { Debug.trace("discarding a stream nothing opened", it) }
+        is MediaInput.Apart -> {
+            picture.discard()
+            sound.discard()
+        }
     }
 }

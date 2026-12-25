@@ -100,6 +100,22 @@ class StreamPlayerDeviceTest {
     }
 
     @Test
+    fun aPictureAndASoundThatComeApartPlayTogether() {
+        val seen = stream("red-h264.mp4")
+        val heard = stream("two-sounds.mp4")
+        val apart = MediaInput.Apart(MediaInput.Stream(seen), MediaInput.Stream(heard))
+        val p = VideoPlayer(apart, loop = true, audio = true, hardware = HwAccel.AUTO).also { players += it }
+        var frame: VideoPlayer.FrameSlot? = null
+        awaitTrue(what = "a frame") { p.acquireFrame()?.also { frame = it } != null }
+        assertTrue(centre(frame!!)[0] > 200, "the picture is the first one's")
+        awaitTrue(what = "the sound tracks of the second") { p.audioTracks.size == 2 }
+        awaitTrue(what = "the clock") { p.positionNanos() > 200_000_000L }
+        p.close()
+        awaitTrue(what = "both closed") { seen.closed && heard.closed }
+        assertEquals(0, seen.overlaps.get() + heard.overlaps.get(), "calls into a stream overlapped")
+    }
+
+    @Test
     fun aSoundTrackSwitchOnASeekableStreamTakes() {
         val source = stream("two-sounds.mp4")
         val p = VideoPlayer(MediaInput.Stream(source), loop = true, audio = true, hardware = HwAccel.AUTO).also { players += it }

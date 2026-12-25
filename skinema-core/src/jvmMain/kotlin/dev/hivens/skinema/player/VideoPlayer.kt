@@ -29,6 +29,7 @@ import dev.hivens.skinema.libav.discard
 import dev.hivens.skinema.libav.VideoDecoder
 import dev.hivens.skinema.libav.YuvPlanes
 import dev.hivens.skinema.libav.openFrames
+import dev.hivens.skinema.libav.playsOnce
 import dev.hivens.skinema.libav.probeSubtitleFile
 import dev.hivens.skinema.libav.resolve
 import dev.hivens.skinema.libav.settle
@@ -1669,14 +1670,14 @@ actual class VideoPlayer internal constructor(
      * from the first and close them under it.
      */
     private fun alreadyPlaying(wanted: MediaInput): Boolean {
-        if (wanted !is MediaInput.Stream || wanted != source) return false
+        if (!wanted.playsOnce || wanted != source) return false
         reportRefusal(LibavException("this stream is the one playing, and a stream plays once"), ++filesAsked)
         return true
     }
 
     /** The same for a stream a switch is on its way to. */
-    private fun alreadySwitchingTo(wanted: MediaInput.Stream): Boolean {
-        if (switching?.wanted != wanted) return false
+    private fun alreadySwitchingTo(wanted: MediaInput): Boolean {
+        if (!wanted.playsOnce || switching?.wanted != wanted) return false
         reportRefusal(LibavException("this stream is being switched to, and a stream plays once"), ++filesAsked)
         return true
     }
@@ -2041,7 +2042,7 @@ actual class VideoPlayer internal constructor(
         val wanted = going.wanted
         leaveNext()
         going.discard(soundTaken = true)
-        if (wanted is MediaInput.Stream) {
+        if (wanted.playsOnce) {
             nextSource = null
             reportRefusal(LibavException("the stream was heard in part before the switch, and a stream plays once"), going.order)
         } else {
@@ -2103,7 +2104,7 @@ actual class VideoPlayer internal constructor(
             return
         }
         dropNext()
-        if (wanted != null && (alreadyPlaying(wanted) || wanted is MediaInput.Stream && alreadySwitchingTo(wanted))) {
+        if (wanted != null && (alreadyPlaying(wanted) || alreadySwitchingTo(wanted))) {
             if (holding && switching == null) enterEnded()
             return
         }
@@ -3529,7 +3530,7 @@ actual class VideoPlayer internal constructor(
         if (track.isText && !Ass.available) return
         current?.announceClose()
         val fresh = SubtitlePipeline(
-            input = track.externalPath?.let { ResolvedInput.File(it) } ?: resolved,
+            input = track.externalPath?.let { ResolvedInput.File(it) } ?: resolved.let { (it as? ResolvedInput.Apart)?.picture ?: it },
             clock = clock,
             track = track,
             storageSize = decoder?.videoSize(),

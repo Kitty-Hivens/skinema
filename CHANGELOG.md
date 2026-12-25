@@ -12,6 +12,13 @@ release contains, lives in ROADMAP.md.
 
 ## [Unreleased]
 
+**`MediaInput.Apart`: a picture from one place with the sound from another.**
+Video services offer nothing but the two apart above their smallest sizes, and
+joining them took ffmpeg and a file on disk. Each part is a file or a stream
+that can seek. The player and the transcoder take it like any other input, on
+the desktop and on Android. A `when` over `MediaInput` that names every kind has
+one more to name.
+
 **`setNextSource`: the file that plays when this one ends.** Hand it over ahead
 of time and a player with sound alone goes on into it with nothing in between:
 its first sample reaches the device right behind the last of the one before, on

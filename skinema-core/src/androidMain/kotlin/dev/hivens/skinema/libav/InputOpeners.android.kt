@@ -7,6 +7,7 @@ internal actual fun ResolvedInput.openFrames(hardware: HwAccel, movable: Boolean
     is ResolvedInput.File -> VideoDecoder.open(path, hardware)
     is ResolvedInput.Seekable -> VideoDecoder.open(shared.cursor(), hardware)
     is ResolvedInput.Live -> VideoDecoder.openFrom(Input.Stream(attach { ForwardTape(it) }, owns = false), hardware)
+    is ResolvedInput.Apart -> picture.openFrames(hardware, movable)
 }
 
 /**
@@ -21,6 +22,7 @@ internal actual fun ResolvedInput.openSound(streamIndex: Int?, movable: Boolean)
     is ResolvedInput.Live -> throw LibavException(
         "on Android a stream that reads forward only feeds one decoder, and its picture already has it",
     )
+    is ResolvedInput.Apart -> sound.openSound(streamIndex, movable)
 }
 
 internal actual fun ResolvedInput.settle() {}
