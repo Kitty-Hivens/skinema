@@ -27,6 +27,7 @@ import dev.hivens.skinema.libav.ResolvedInput
 import dev.hivens.skinema.libav.SubtitleTrack
 import dev.hivens.skinema.libav.discard
 import dev.hivens.skinema.libav.VideoDecoder
+import dev.hivens.skinema.libav.YuvPlanes
 import dev.hivens.skinema.libav.openFrames
 import dev.hivens.skinema.libav.probeSubtitleFile
 import dev.hivens.skinema.libav.resolve
@@ -241,6 +242,15 @@ actual class VideoPlayer internal constructor(
         actual var ptsNanos = 0L
             internal set
         actual var rgba = ByteArray(size)
+            internal set
+
+        /**
+         * What [rgba] holds when it is not RGBA: the picture in the three
+         * planes it was decoded into, which [YuvPlanes] lays out and
+         * describes. Null for RGBA, which is all [acquireFrame] hands out.
+         * Only [acquireFramePlanes] returns a slot with this set.
+         */
+        var planes: YuvPlanes? = null
             internal set
     }
 
@@ -656,6 +666,50 @@ actual class VideoPlayer internal constructor(
      * the previous call (keep showing what you have).
      */
     actual fun acquireFrame(): FrameSlot? {
+        planesWanted = false
+        val slot = takeFreshest() ?: return null
+        val planes = slot.planes
+        if (planes != null) {
+            // Decoded while this player's frames were being taken as planes.
+            // RGBA is what this call promises, so the frame becomes that here,
+            // once: the frames decoded from now on arrive converted.
+            val rgba = ByteArray(slot.width * slot.height * 4)
+            planes.toRgba(slot.width, slot.height, slot.rgba, rgba)
+            slot.rgba = rgba
+            slot.planes = null
+            lateConversions++
+        }
+        return slot
+    }
+
+    /**
+     * [acquireFrame] for a consumer that draws on a GPU: the freshest frame,
+     * with its picture left in the planes it was decoded into wherever that
+     * can be done, or null when nothing newer arrived.
+     *
+     * [FrameSlot.planes] says which it is. Set, the slot's bytes are the
+     * planes it describes, and turning them into colour is the consumer's,
+     * which a shader does for nothing. That is the point: converting a picture
+     * to RGBA on the CPU and moving the result is most of what a large frame
+     * costs, and at 4K the planes are 12 MB where the RGBA is 33. Null, the
+     * slot holds RGBA exactly as [acquireFrame] hands it out, which is what
+     * every picture that is not eight-bit 4:2:0 still arrives as: ten bits,
+     * 4:2:2 and 4:4:4, anything with an alpha plane, HDR, a GIF.
+     *
+     * Which of the two calls was made last is what the decoder makes next, so
+     * a consumer takes its frames through one of them. The first frames after
+     * a change of mind can still be of the other kind: this call says so
+     * through [FrameSlot.planes], and [acquireFrame] converts them.
+     *
+     * Shares the mailbox with [acquireFrame]: one reader per player, either
+     * way. Desktop only.
+     */
+    fun acquireFramePlanes(): FrameSlot? {
+        planesWanted = true
+        return takeFreshest()
+    }
+
+    private fun takeFreshest(): FrameSlot? {
         // The read IS the signal, so it is taken before the frame: a consumer
         // that polls and gets null is still watching, and one that stopped
         // polling is what this notices.
@@ -664,6 +718,18 @@ actual class VideoPlayer internal constructor(
         if (!presenting && !presentingSaid && !visibilityReported) submit(Command.Revive)
         return buffer?.acquire()
     }
+
+    // Whether the reader takes planes: what the last acquire call was. Read
+    // by the decode thread as it turns a frame into a picture.
+    @Volatile
+    private var planesWanted = false
+
+    // How many frames [acquireFrame] has had to convert itself. A few for
+    // each change of reader and none in between, which is how a test tells
+    // that a reader of RGBA is not being served the slow way.
+    @Volatile
+    internal var lateConversions = 0
+        private set
 
     // Guards [changes] for the waiters in [awaitChange]. Held only for a bump
     // or a wait, never around anything that calls out.
@@ -2540,11 +2606,15 @@ actual class VideoPlayer internal constructor(
             queue.awaitChange(tick, PACE_RECHECK_NANOS)
         }
         val cell = queue.writeCell()
-        val bytes = raw.width * raw.height * 4
+        // A reader that takes planes gets the picture as it was decoded where
+        // the picture allows it. Only the library's own decoder knows how.
+        val keeper = if (planesWanted) decoder as? VideoDecoder else null
+        val planeBytes = keeper?.planeBytesOfLast() ?: 0
+        val bytes = if (planeBytes > 0) planeBytes else raw.width * raw.height * 4
         if (cell.rgba.size != bytes) cell.rgba = ByteArray(bytes)
         val started = System.nanoTime()
         val converted = try {
-            decoder.convertLast(cell.rgba)
+            if (keeper != null && planeBytes > 0) keeper.convertLastToPlanes(cell.rgba) else decoder.convertLast(cell.rgba)
         } catch (_: LostPictureException) {
             // The device never finished decoding this picture, so there is no
             // picture to commit. Nothing is: the screen keeps the frame it has
@@ -2567,6 +2637,7 @@ actual class VideoPlayer internal constructor(
         // overwrite it. The pre-sizing above makes this branch dead in
         // practice; the copy keeps it correct if a source ever disagrees.
         if (converted.rgba !== cell.rgba) cell.rgba = converted.rgba.copyOf()
+        cell.planes = if (planeBytes > 0) keeper?.planesOfLastConversion() else null
         cell.width = converted.width
         cell.height = converted.height
         cell.ptsNanos = converted.ptsNanos
@@ -3795,6 +3866,7 @@ actual class VideoPlayer internal constructor(
         try {
             val frame = queue.poll(slot.rgba) ?: return false
             slot.rgba = frame.rgba
+            slot.planes = frame.planes
             slot.width = frame.width
             slot.height = frame.height
             slot.ptsNanos = frame.ptsNanos

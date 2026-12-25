@@ -32,6 +32,7 @@ class PixelFormatAbiTest {
         Fixtures.assumeDecodeEnvironment()
         val expected = mapOf(
             "yuv420p" to LibavAbi.AV_PIX_FMT_YUV420P,
+            "yuvj420p" to LibavAbi.AV_PIX_FMT_YUVJ420P,
             "yuv422p" to LibavAbi.AV_PIX_FMT_YUV422P,
             "yuv444p" to LibavAbi.AV_PIX_FMT_YUV444P,
             "yuva420p" to LibavAbi.AV_PIX_FMT_YUVA420P,

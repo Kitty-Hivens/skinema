@@ -50,6 +50,16 @@ internal class HwDownload(mayMap: Boolean) {
         }
     }
 
+    /**
+     * Forgets the timings taken so far, where the choice is still open: what a
+     * picture is brought down into has changed, and with it what one costs.
+     */
+    fun restartSampling() {
+        if (settled != null) return
+        transferNanos.clear()
+        mappedNanos.clear()
+    }
+
     /** The device refused a mapping of a picture it then transferred. */
     fun refuseMapping() {
         settled = Way.TRANSFER

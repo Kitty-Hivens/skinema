@@ -320,6 +320,9 @@ object LibavAbi {
         /** AVColorTransferCharacteristic; HDR is detected here (PQ=16, HLG=18). */
         const val COLOR_TRC = 288L
         const val COLORSPACE = 292L
+
+        /** AVChromaLocation: where a chroma sample sits among the luma samples it serves. */
+        const val CHROMA_LOCATION = 296L
         const val BEST_EFFORT_TIMESTAMP = 304L
 
         /** AVBufferRef* to the [HwFramesContext] a hardware frame was drawn from. NULL on a software frame. */
@@ -434,6 +437,9 @@ object LibavAbi {
     const val AV_PIX_FMT_GBRP = 71
     const val AV_PIX_FMT_RGB24 = 2
     const val AV_PIX_FMT_YUV420P = 0
+
+    /** Planar 4:2:0 whose samples use the full range, whatever the frame's own range field says. */
+    const val AV_PIX_FMT_YUVJ420P = 12
     const val AV_PIX_FMT_YUVA420P = 33
 
     /** AVOutputFormat.flags: NOFILE skips avio_open; GLOBALHEADER moves extradata into the header. */
@@ -467,6 +473,13 @@ object LibavAbi {
     const val AVCOL_SPC_BT2020_NCL = 9
     const val AVCOL_SPC_BT2020_CL = 10
     const val AVCOL_RANGE_JPEG = 2
+    const val AVCHROMA_LOC_UNSPECIFIED = 0
+    const val AVCHROMA_LOC_LEFT = 1
+    const val AVCHROMA_LOC_CENTER = 2
+    const val AVCHROMA_LOC_TOPLEFT = 3
+    const val AVCHROMA_LOC_TOP = 4
+    const val AVCHROMA_LOC_BOTTOMLEFT = 5
+    const val AVCHROMA_LOC_BOTTOM = 6
 
     /** HDR transfer characteristics -- the only triggers for the tone-mapper. */
     const val AVCOL_TRC_SMPTE2084 = 16

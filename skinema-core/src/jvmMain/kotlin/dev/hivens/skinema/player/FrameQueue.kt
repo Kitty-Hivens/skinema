@@ -1,8 +1,10 @@
 package dev.hivens.skinema.player
 
+import dev.hivens.skinema.libav.YuvPlanes
+
 /**
  * Decoded-ahead inventory between the decode thread and the pacer thread:
- * a fixed ring of cells, each owning a reusable RGBA array. The producer
+ * a fixed ring of cells, each owning a reusable pixel array. The producer
  * converts into [writeCell] and [commit]s; the consumer peeks the head's
  * timing and [poll]s with a replacement array -- the cell's filled array
  * and the replacement swap owners, so frames cross the seam without a
@@ -18,6 +20,9 @@ internal class FrameQueue(depth: Int) {
 
     internal class Cell {
         var rgba = ByteArray(0)
+
+        // What [rgba] holds when it is not RGBA. See [VideoPlayer.FrameSlot.planes].
+        var planes: YuvPlanes? = null
         var width = 0
         var height = 0
         var ptsNanos = 0L
@@ -26,6 +31,7 @@ internal class FrameQueue(depth: Int) {
     /** A polled frame; the array's ownership moved to the caller. */
     internal class Frame(
         val rgba: ByteArray,
+        val planes: YuvPlanes?,
         val width: Int,
         val height: Int,
         val ptsNanos: Long,
@@ -172,7 +178,7 @@ internal class FrameQueue(depth: Int) {
         // the frame reaches the mailbox after the player has settled Closed.
         if (closed || count == 0) return null
         val cell = cells[head]
-        val out = Frame(cell.rgba, cell.width, cell.height, cell.ptsNanos, forcedFlags[head])
+        val out = Frame(cell.rgba, cell.planes, cell.width, cell.height, cell.ptsNanos, forcedFlags[head])
         cell.rgba = replacement
         head = (head + 1) % cells.size
         count--

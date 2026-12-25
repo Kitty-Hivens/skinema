@@ -160,6 +160,7 @@ int main(void) {
     P(offsetof(AVFrame, color_primaries));
     P(offsetof(AVFrame, color_trc));
     P(offsetof(AVFrame, colorspace));
+    P(offsetof(AVFrame, chroma_location));
     P(offsetof(AVChannelLayout, nb_channels));
     /* Not a read offset: this is how much room av_channel_layout_default is
        given to write into, so it must be checked on a bump like any struct. */
@@ -176,6 +177,13 @@ int main(void) {
     P(AVCOL_SPC_BT2020_NCL);
     P(AVCOL_SPC_BT2020_CL);
     P(AVCOL_RANGE_JPEG);
+    P(AVCHROMA_LOC_UNSPECIFIED);
+    P(AVCHROMA_LOC_LEFT);
+    P(AVCHROMA_LOC_CENTER);
+    P(AVCHROMA_LOC_TOPLEFT);
+    P(AVCHROMA_LOC_TOP);
+    P(AVCHROMA_LOC_BOTTOMLEFT);
+    P(AVCHROMA_LOC_BOTTOM);
     P(SWS_CS_ITU709);
     P(SWS_CS_FCC);
     P(SWS_CS_ITU601);
@@ -302,6 +310,7 @@ int main(void) {
     P(AVIO_FLAG_WRITE);
     P(AV_PKT_FLAG_KEY);
     P(AV_PIX_FMT_YUV420P);
+    P(AV_PIX_FMT_YUVJ420P);
     /* The encoder's format preference. Hand-transcribed once and one of
        them was wrong -- GBRP was written as 168, which is GRAY10LE, so a
        planar-RGB encoder never matched and a 10-bit grayscale one would

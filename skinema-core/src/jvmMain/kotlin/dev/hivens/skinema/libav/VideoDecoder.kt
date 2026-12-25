@@ -295,6 +295,19 @@ actual class VideoDecoder private constructor(
     // Every picture that is not tone-mapped reaches RGBA through this.
     private val rgba = RgbaConverter()
 
+    // A picture handed out in its planes goes through this instead. See
+    // [planeBytesOfLast].
+    private val planeCopier = PlaneCopier()
+
+    // What the planes of the last conversion mean, null when it made RGBA.
+    private var planesConverted: YuvPlanes? = null
+
+    // One description for a stream of frames alike.
+    private val planeDescriptions = PlaneDescriptions()
+
+    // Whether the last conversion kept planes. See [convertCurrentFrame].
+    private var keptPlanes = false
+
     // HDR (PQ/HLG) path: a parallel swscale context outputs 16-bit RGBA64
     // so the transfer is inverted before 8-bit quantization, then a pure-
     // Kotlin ToneMapper writes the SDR 8-bit result into its OWN hdrOutHeap
@@ -361,6 +374,53 @@ actual class VideoDecoder private constructor(
     }
 
     actual override fun convertLast(target: ByteArray?): RgbaFrame = convertCurrentFrame(target)
+
+    /**
+     * How many bytes the planes of the most recent [nextFrame] result take, or
+     * zero when that picture has to become RGBA: anything but eight-bit 4:2:0,
+     * and HDR, which is tone-mapped on its way there.
+     *
+     * Reads no pixels. A picture still on a device is judged by the layout its
+     * pool holds it in, so asking costs no download.
+     */
+    internal fun planeBytesOfLast(): Int {
+        if (!keepsPlanes(systemMemoryFormat()) || isHdrTransfer(frame.get(JAVA_INT, LibavAbi.Frame.COLOR_TRC))) return 0
+        return YuvPlanes.byteCount(
+            frame.get(JAVA_INT, LibavAbi.Frame.WIDTH),
+            frame.get(JAVA_INT, LibavAbi.Frame.HEIGHT),
+        )
+    }
+
+    /**
+     * [convertLast] for a consumer that draws from planes: the picture is
+     * copied into [target] as [YuvPlanes] lays it out, unconverted, and
+     * [planesOfLastConversion] says what the samples mean.
+     *
+     * [target] holds [planeBytesOfLast] bytes. Where the picture turns out to
+     * need RGBA after all (a device that brought it down in a layout its pool
+     * did not name) the result is RGBA in a buffer of this decoder's, as
+     * [convertLast] answers a target of the wrong size, and
+     * [planesOfLastConversion] is null.
+     */
+    internal fun convertLastToPlanes(target: ByteArray): RgbaFrame = convertCurrentFrame(target, keepPlanes = true)
+
+    /** What the bytes of the last conversion are: null for RGBA. */
+    internal fun planesOfLastConversion(): YuvPlanes? = planesConverted
+
+    /** The layout the decoded frame has in system memory, or will have once it is brought down from a device. */
+    private fun systemMemoryFormat(): Int {
+        val format = frame.get(JAVA_INT, LibavAbi.Frame.FORMAT)
+        if (hwPixFmt == LibavAbi.AV_PIX_FMT_NONE || format != hwPixFmt) return format
+        return surfacePool()?.get(JAVA_INT, LibavAbi.HwFramesContext.SW_FORMAT) ?: LibavAbi.AV_PIX_FMT_NONE
+    }
+
+    /** The pool the decoded frame's surface was drawn from, or null for a frame that has none. */
+    private fun surfacePool(): MemorySegment? {
+        val pool = frame.get(ADDRESS, LibavAbi.Frame.HW_FRAMES_CTX)
+        if (pool == MemorySegment.NULL) return null
+        return pool.reinterpret(LibavAbi.BufferRef.SIZEOF).get(ADDRESS, LibavAbi.BufferRef.DATA)
+            .reinterpret(LibavAbi.HwFramesContext.SIZEOF)
+    }
 
     /**
      * The frame's A53 payload, copied out because the frame owns it and the
@@ -616,12 +676,20 @@ actual class VideoDecoder private constructor(
         }
     }
 
-    private fun convertCurrentFrame(target: ByteArray?): RgbaFrame {
+    private fun convertCurrentFrame(target: ByteArray?, keepPlanes: Boolean = false): RgbaFrame {
         val started = System.nanoTime()
+        planesConverted = null
+        // The two ways down are told apart by what a picture cost to its final
+        // bytes, and planes cost less than RGBA. Timings taken on either side
+        // of a change of reader say nothing about the way.
+        if (keepPlanes != keptPlanes) {
+            keptPlanes = keepPlanes
+            download.restartSampling()
+        }
         val src = mapHwFrame()
         val way = broughtDownBy
         try {
-            val converted = convert(src, target)
+            val converted = (if (keepPlanes && target != null) inPlanes(src, target) else null) ?: convert(src, target)
             if (way != null) download.took(way, System.nanoTime() - started)
             return converted
         } finally {
@@ -630,6 +698,28 @@ actual class VideoDecoder private constructor(
             if (way == HwDownload.Way.MAPPED) Libav.avFrameUnref(swFrame)
         }
     }
+
+    /** [src] copied into [target] plane by plane, or null where it has to become RGBA. */
+    private fun inPlanes(src: MemorySegment, target: ByteArray): RgbaFrame? {
+        val width = src.get(JAVA_INT, LibavAbi.Frame.WIDTH)
+        val height = src.get(JAVA_INT, LibavAbi.Frame.HEIGHT)
+        val format = src.get(JAVA_INT, LibavAbi.Frame.FORMAT)
+        if (!keepsPlanes(format) || isHdrTransfer(src.get(JAVA_INT, LibavAbi.Frame.COLOR_TRC))) return null
+        if (target.size != YuvPlanes.byteCount(width, height)) return null
+        if (!planeCopier.copy(src, width, height, format, target)) return null
+        planesConverted = describePlanes(src, width, height, format)
+        return RgbaFrame(width, height, currentPtsNanos(src), target)
+    }
+
+    /**
+     * What the samples of [src] mean, read off the frame the way
+     * [RgbaConverter] reads the matrix and the range for its own conversion.
+     */
+    private fun describePlanes(src: MemorySegment, width: Int, height: Int, format: Int): YuvPlanes = planeDescriptions.of(
+        swsCoefficientsFor(src.get(JAVA_INT, LibavAbi.Frame.COLORSPACE), width, height),
+        usesFullRange(format, src.get(JAVA_INT, LibavAbi.Frame.COLOR_RANGE)),
+        src.get(JAVA_INT, LibavAbi.Frame.CHROMA_LOCATION),
+    )
 
     private fun convert(src: MemorySegment, target: ByteArray?): RgbaFrame {
         val width = src.get(JAVA_INT, LibavAbi.Frame.WIDTH)
@@ -691,10 +781,7 @@ actual class VideoDecoder private constructor(
      * where the device will not, with [swFrame] to be unreferenced.
      */
     private fun mapSurface(): Boolean {
-        val pool = frame.get(ADDRESS, LibavAbi.Frame.HW_FRAMES_CTX)
-        if (pool == MemorySegment.NULL) return false
-        val frames = pool.reinterpret(LibavAbi.BufferRef.SIZEOF).get(ADDRESS, LibavAbi.BufferRef.DATA)
-            .reinterpret(LibavAbi.HwFramesContext.SIZEOF)
+        val frames = surfacePool() ?: return false
         swFrame.set(JAVA_INT, LibavAbi.Frame.FORMAT, frames.get(JAVA_INT, LibavAbi.HwFramesContext.SW_FORMAT))
         return Libav.avHwframeMap(swFrame, frame, LibavAbi.AV_HWFRAME_MAP_READ or LibavAbi.AV_HWFRAME_MAP_DIRECT) >= 0
     }
@@ -886,6 +973,7 @@ actual class VideoDecoder private constructor(
         if (!closed.compareAndSet(false, true)) return
         dropPacketsInFlight()
         rgba.close()
+        planeCopier.close()
         hdrArena?.close()
         if (hdrCtx != MemorySegment.NULL) Libav.swsFreeContext(hdrCtx)
         // The free functions take T** and null the pointer; one scratch slot.

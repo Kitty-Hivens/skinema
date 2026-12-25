@@ -1,10 +1,6 @@
 package dev.hivens.skinema.libav
 
-import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
-import java.lang.foreign.ValueLayout.ADDRESS
-import java.lang.foreign.ValueLayout.JAVA_BYTE
-import java.lang.foreign.ValueLayout.JAVA_INT
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -18,63 +14,6 @@ import kotlin.test.assertTrue
  * decoded: NV12 only ever comes off a GPU, and no runner has one.
  */
 class RgbaConverterTest {
-
-    /** One picture in both layouts, as frames FFmpeg allocated. Freed by [close]. */
-    private class Picture(val width: Int, val height: Int, colorspace: Int, range: Int) : AutoCloseable {
-        val planar = frame(LibavAbi.AV_PIX_FMT_YUV420P, colorspace, range)
-        val nv12 = frame(LibavAbi.AV_PIX_FMT_NV12, colorspace, range)
-
-        init {
-            val chromaWidth = (width + 1) / 2
-            val chromaHeight = (height + 1) / 2
-            // Luma in a slope with a little texture. Chroma in blocks of eight,
-            // so that the routes differ only where two blocks meet.
-            for (y in 0 until height) {
-                for (x in 0 until width) {
-                    val luma = (16 + (x * 3 + y * 2 + (x xor y) % 7) % 220).toByte()
-                    put(planar, 0, x, y, luma)
-                    put(nv12, 0, x, y, luma)
-                }
-            }
-            for (y in 0 until chromaHeight) {
-                for (x in 0 until chromaWidth) {
-                    val u = (40 + (x / 8 * 53 + y / 8 * 17) % 170).toByte()
-                    val v = (40 + (x / 8 * 29 + y / 8 * 71) % 170).toByte()
-                    put(planar, 1, x, y, u)
-                    put(planar, 2, x, y, v)
-                    put(nv12, 1, x * 2, y, u)
-                    put(nv12, 1, x * 2 + 1, y, v)
-                }
-            }
-        }
-
-        private fun frame(format: Int, colorspace: Int, range: Int): MemorySegment {
-            val f = Libav.avFrameAlloc().reinterpret(LibavAbi.Frame.SIZEOF)
-            f.set(JAVA_INT, LibavAbi.Frame.WIDTH, width)
-            f.set(JAVA_INT, LibavAbi.Frame.HEIGHT, height)
-            f.set(JAVA_INT, LibavAbi.Frame.FORMAT, format)
-            Libav.checkAv(Libav.avFrameGetBuffer(f, 0), "av_frame_get_buffer")
-            f.set(JAVA_INT, LibavAbi.Frame.COLORSPACE, colorspace)
-            f.set(JAVA_INT, LibavAbi.Frame.COLOR_RANGE, range)
-            return f
-        }
-
-        private fun put(frame: MemorySegment, plane: Int, x: Int, y: Int, value: Byte) {
-            val stride = frame.get(JAVA_INT, LibavAbi.Frame.LINESIZE + plane * 4L)
-            val data = frame.get(ADDRESS, LibavAbi.Frame.DATA + plane * 8L).reinterpret(stride.toLong() * (y + 1))
-            data.set(JAVA_BYTE, y.toLong() * stride + x, value)
-        }
-
-        override fun close() {
-            Arena.ofConfined().use { scratch ->
-                val ptrPtr = scratch.allocate(ADDRESS)
-                for (f in listOf(planar, nv12)) {
-                    ptrPtr.set(ADDRESS, 0, f)
-                    Libav.avFrameFree(ptrPtr)
-                }
-            }
-        }
-    }
 
     private fun RgbaConverter.rgbaOf(frame: MemorySegment, picture: Picture, format: Int): ByteArray =
         convert(frame, picture.width, picture.height, format, null).copyOf()
