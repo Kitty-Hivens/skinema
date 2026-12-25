@@ -8,6 +8,7 @@ import java.io.File
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -47,6 +48,65 @@ class VideoFrameHolderDeviceTest {
             val g = pixels.rgba[i + 1].toInt() and 255
             assertTrue(r > 230 && g < 25, "red, got $r,$g")
             holder.close()
+        }
+    }
+
+    private fun assertRed(pixels: RgbaPixels, what: String) {
+        val i = ((pixels.height / 2) * pixels.width + pixels.width / 2) * 4
+        val r = pixels.rgba[i].toInt() and 255
+        val g = pixels.rgba[i + 1].toInt() and 255
+        assertTrue(r > 230 && g < 25, "$what: red, got $r,$g")
+    }
+
+    /**
+     * A surface that left the layout and came back is a new holder on the same
+     * player, and a paused player publishes nothing for it.
+     */
+    @Test
+    fun aHolderThatFollowsAnotherStartsWithTheFrameOnScreen() {
+        VideoPlayer(MediaInput.File(fixture("red-h264.mp4")), startPaused = true, hardware = HwAccel.AUTO).use { player ->
+            val first = VideoFrameHolder()
+            awaitTrue(what = "the poster") { first.update(player) }
+            awaitTrue(what = "Paused") { player.state is VideoPlayer.State.Paused }
+            // Whatever else the open had on its way.
+            val settled = System.nanoTime() + 500_000_000L
+            while (System.nanoTime() < settled) {
+                first.update(player)
+                Thread.sleep(5)
+            }
+            assertNotNull(first.frameForDraw())
+            first.close()
+
+            val second = VideoFrameHolder()
+            assertTrue(second.update(player), "the frame on screen is one this holder has not had")
+            assertNotNull(second.frameForDraw())
+            assertRed(assertNotNull(second.copyPixels()), "the frame taken again")
+            assertFalse(second.update(player), "and it has it now")
+            second.close()
+        }
+    }
+
+    /**
+     * Two surfaces trade places in a crossfade, so for a while both hold the
+     * one image. The first to close is not the last to use it: the image has
+     * to stay readable for the other after the player has moved on.
+     */
+    @Test
+    fun aFrameHeldTwiceOutlivesTheFirstToLetGo() {
+        VideoPlayer(MediaInput.File(fixture("red-h264.mp4")), loop = true, startPaused = true, hardware = HwAccel.AUTO).use { player ->
+            val leaving = VideoFrameHolder()
+            awaitTrue(what = "the poster") { leaving.update(player) }
+            awaitTrue(what = "Paused") { player.state is VideoPlayer.State.Paused }
+            val coming = VideoFrameHolder()
+            assertTrue(coming.update(player), "the frame on screen is one this holder has not had")
+            leaving.close()
+
+            val changes = player.changeCount
+            player.resume()
+            // The state is one of these, the rest are pictures put in place of the one held.
+            awaitTrue(what = "pictures after it") { player.changeCount >= changes + 5 }
+            assertRed(assertNotNull(coming.copyPixels()), "the frame still held")
+            coming.close()
         }
     }
 

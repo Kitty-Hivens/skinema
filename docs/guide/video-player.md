@@ -66,9 +66,9 @@ VideoPlayer(
   per file otherwise; `HwAccel.REQUIRE` fails the player (`Failed`) when
   hardware decode cannot be set up, at the open or at the first frame,
   where a device that accepted the stream can still refuse it. Through
-  `setSource` that same refusal skips the file instead (see below). The RGBA frame contract is identical
-  on every path -- frames still come back through system memory, so this
-  buys decode cost, not a zero-copy path. One exception to "GPU when
+  `setSource` that same refusal skips the file instead (see below). The frame contract is identical
+  on every path -- frames still come back through system memory, as RGBA or
+  in planes, so this buys decode cost, not a zero-copy path. One exception to "GPU when
   present": a VP8/VP9 webm carrying alpha always decodes in software,
   because no GPU decoder keeps the alpha channel, and `REQUIRE` fails it.
 - `unwatched` -- what the timeline does while nobody is taking the
@@ -119,12 +119,12 @@ val state: VideoPlayer.State   // @Volatile, read anywhere
 
 | State     | Meaning                                                                                                                           |
 |-----------|-----------------------------------------------------------------------------------------------------------------------------------|
-| `Opening` | Initial, and again while a `setSource` opens the next file.                                                                       |
+| `Opening` | Initial, on the way from one file to another, and at the end of a file while the one to follow still opens.                       |
 | `Playing` | Frames are advancing.                                                                                                             |
 | `Paused`  | Frozen; the last frame stays on screen. Also how a player reads while it has paused itself for a picture nobody takes, see below. |
 | `Seeking` | A landing is in flight (a loading affordance can show).                                                                           |
 | `Ended`   | EOF with nothing left to play -- see below.                                                                                       |
-| `Failed`  | `Failed(cause: Throwable)` -- open or mid-decode error.                                                                           |
+| `Failed`  | `Failed(cause: Throwable)` -- open or mid-decode error, or a first file with nothing in it to show or to hear.                    |
 | `Closed`  | `close()` has run.                                                                                                                |
 
 `Ended` is not only for non-looping files: a looping player ends too
@@ -150,7 +150,8 @@ fun reportVisible(visible: Boolean?)
 ```
 
 `pause` freezes on the current frame; `resume` continues without a
-jump. The other two say whether anyone is taking the picture: a window
+jump. A player that has `Ended` has nothing to pause and stays `Ended`, so a
+seek from there plays, whatever was pressed before it. The other two say whether anyone is taking the picture: a window
 minimised, a tab switched away from, a wallpaper behind a maximised app.
 A player nobody reads is not free. It decodes, converts and paces
 pictures into a mailbox nothing empties.
@@ -238,7 +239,10 @@ fun closeAsync()
 The same teardown without the wait, for a caller that cannot block at
 all -- a dispose on a UI thread. It tells every side to go and returns.
 The sink comes back on the same terms as `close()`; what is given up is
-only the certainty that the native memory went with it.
+only the certainty that the native memory went with it. One call it does make
+on your thread is the `close()` of a stream you handed over, since that is what
+breaks a read that is stuck, so a `MediaSource` should let go there and leave
+anything slow to a thread of its own.
 
 ## Frames
 
@@ -260,10 +264,98 @@ class FrameSlot {
 }
 ```
 
-`VideoSurface` calls `acquireFrame` for you: once as it starts, then whenever
+`VideoSurface` takes the frames for you: once as it starts, then whenever
 the player has a new picture and the window has drawn the last one, and once
 more after each draw even with nothing new. Drive it yourself only when you
 render outside Compose (see [compose.md](compose.md)).
+
+```kotlin
+fun offerAgain()
+```
+
+Has the next `acquireFrame` answer with the frame on screen though it was taken
+before, and the next `acquireSubtitles` with the overlay on it, unless something
+newer is there by then. It is for a reader that takes over from another: a frame
+is handed out once, so on a paused or an ended player the second reader would
+get nothing until something is published, which can be never. Call it once,
+before the first take, when the reader before it has let go of its slot, which
+is the one handed out again. It does not move `changeCount`.
+
+### Frames in planes
+
+```kotlin
+fun acquireFramePlanes(): FrameSlot?   // desktop only
+```
+
+`acquireFrame` for a consumer that draws on a GPU. It answers the same way,
+the newest frame or `null`, and leaves the picture in the three planes it was
+decoded into wherever that can be done. The slot says which it holds:
+
+```kotlin
+class FrameSlot {
+    val planes: YuvPlanes?   // null: rgba is RGBA. Set: rgba holds the planes
+}
+
+class YuvPlanes {
+    val kr: Float            // the weight of red in luma, 0.2126 for BT.709
+    val kb: Float            // the weight of blue, 0.0722 for BT.709
+    val fullRange: Boolean   // samples use 0..255, or the studio range
+    val chromaShiftX: Float  // where a chroma sample sits, see below
+    val chromaShiftY: Float
+    fun toRgba(width: Int, height: Int, planes: ByteArray, rgba: ByteArray)
+}
+```
+
+With `planes` set, the slot's `rgba` array is not RGBA. It holds luma, then
+Cb, then Cr, eight bits a sample, every plane tightly packed, and each chroma
+plane half the picture each way, rounded up (`YuvPlanes.chromaWidth`,
+`chromaHeight`, and `byteCount` for all three). Turning that into colour is
+yours, and a fragment shader does it for next to nothing, which is the point:
+a 4K picture is 12 MB this way against 33 MB of RGBA, and the conversion
+swscale would have made on the CPU does not happen at all.
+
+The rest of `YuvPlanes` is what that shader needs. With samples scaled to
+0..1:
+
+```
+y  = (luma - black) * lumaScale        black = 16/255, lumaScale = 255/219
+cb = (Cb - 128/255) * chromaScale      chromaScale = 255/224
+cr = (Cr - 128/255) * chromaScale      in full range: black 0, both scales 1
+
+R = y + 2 (1 - kr) cr
+B = y + 2 (1 - kb) cb
+G = y - (2 kb (1 - kb) cb + 2 kr (1 - kr) cr) / (1 - kr - kb)
+```
+
+The two shifts place the chroma. The chroma coordinate of the luma position
+`p` is `p / 2 + shift`, in texels of the chroma plane and both measured to
+texel centres. A quarter texel across is chroma sited beside the left luma
+sample, which is what MPEG-2 and everything after it encodes, and zero is
+chroma between the two, which is JPEG's. Sample the chroma planes with linear
+filtering at that coordinate and the colour lands where the encoder put it.
+
+Pictures that are not eight-bit 4:2:0 still arrive as RGBA, with `planes`
+null: ten bits and deeper, 4:2:2 and 4:4:4, anything with an alpha plane, HDR
+(which is tone-mapped on its way to RGBA), a GIF and the other images. So a
+consumer of this call handles both kinds, and each slot says which it is.
+
+Take your frames through one of the two calls and stay with it. Whichever was
+called last is what the decoder makes next, so the first frames after a change
+of mind can still be of the other kind. This call says so through `planes`.
+`acquireFrame` promises RGBA and keeps the promise by converting such a frame
+itself, on your thread, before it hands the slot out.
+
+`toRgba` is that conversion, for a consumer of planes that needs a frame's
+pixels on the CPU now and then, a screenshot say. It repeats each chroma
+sample over the pixels it serves rather than interpolating between two, the
+way the decoder's own RGBA is made for a picture of even height, so it is not
+what a shader that filters the chroma draws. (For an odd height the decoder
+interpolates too, and the two differ along edges of colour.) On a 1080p test pattern the two differ by a little over
+one level of 255 on average, and on the pixel beside a hard edge of colour
+by as much as the whole step.
+
+`VideoSurface` takes planes, and draws them through `VideoPlanesImage` from
+`skinema-skiko` (see [compose.md](compose.md)).
 
 ```kotlin
 val changeCount: Long
@@ -272,8 +364,9 @@ fun awaitChange(since: Long, timeoutNanos: Long): Long
 
 What a consumer waits on instead of polling on every refresh of its
 display. The count moves when a frame or a subtitle overlay is published,
-when a subtitle track is selected or dropped, when `state` changes, and when
-a `setSource` is refused. The position, the track lists and the other
+when a subtitle track is selected or dropped, when `state` changes, when a
+file starts, when a `setSource` is refused, and when a next file is handed
+over, taken back or refused. The position, the track lists and the other
 metadata move without it. `awaitChange` blocks until the count differs from
 `since` or the timeout runs out (zero or less never blocks), and returns
 what it found. It returns at once when the reading is already stale, so
@@ -292,7 +385,12 @@ fun seekBy(deltaNanos: Long, exact: Boolean = true)
 
 - `exact = true` (default) is frame-precise: the player shows the
   target keyframe as a preview immediately, then lands on the exact
-  frame as it decodes forward. Use this for timeline scrubbing.
+  frame as it decodes forward. A keyframe farther from the target than the
+  picture already on screen is not shown, so a short step does not jump back
+  first. A target between two frames lands on the later one, and the position
+  goes there with it. One past the last frame has nothing to land on: the sound
+  plays out if there is any left, and then the file is at its end. Use this for
+  timeline scrubbing.
 - `exact = false` lands directly on the keyframe at or before the
   target -- picture and sound together, position as coarse as the
   file's keyframe spacing. Use this for skip buttons.
@@ -389,6 +487,13 @@ A file with **no sound** is not a refusal. Its picture plays, the timeline
 runs on the wall clock, and the sound comes back with the next file that has
 some: the audio side keeps its thread and your sink through the silent one.
 
+The audio device stays open too when the next file sounds in the same shape
+(rate, channels, sample format), which is the ordinary queue of songs. A file
+in another shape reopens it. Either way the player starts the next file when
+you hand it over, so a queue that waits for `Ended` leaves a short pause
+between two songs, and an album mixed to run together will show it. That is
+what the next section is for.
+
 What does not carry over is everything that belonged to the old file. The
 position starts at zero, subtitles go off, and duration, tags, chapters,
 cover art and both track lists are republished once the switch lands.
@@ -400,11 +505,100 @@ on screen, the way a paused start shows its poster. A player that had
 ```kotlin
 // A queue, in full. The player is built once.
 var index = 0
-fun play(at: Int) { index = at; player.setSource(MediaInput.File(queue[at])) }
+var failureBefore: Throwable? = null
 
-// ... and "next", from wherever you watch for the end:
-if (player.state is VideoPlayer.State.Ended) play((index + 1) % queue.size)
+fun play(at: Int) {
+    index = at
+    failureBefore = player.sourceFailure
+    player.setSource(MediaInput.File(queue[at]))
+}
+
+// ... and "next", from wherever changeCount is watched. The end is the end of
+// the file that is playing, and asking which one that is answers it once. A
+// file that will not play never gets there, so its refusal counts as well.
+fun onChange() {
+    val failure = player.sourceFailure
+    val refused = failure != null && failure !== failureBefore
+    val over = player.state is VideoPlayer.State.Ended && player.source == MediaInput.File(queue[index])
+    if (over || refused) play((index + 1) % queue.size)
+}
 ```
+
+The file is opened beside the one playing, which plays on meanwhile, and the
+player goes on doing what it is told: a pause lands, and another `setSource`
+replaces the first. A refused item leaves `source` on the file before it and
+the cause in `sourceFailure`, which is where to skip it.
+
+## The next file, ahead of time
+
+```kotlin
+fun setNextSource(input: MediaInput?)   // null takes it back
+val nextSource: MediaInput?             // @Volatile, what is waiting
+```
+
+Hands over the file to go on to when the current one ends. It is opened at
+once, on a thread of its own, so nothing is left to open when its turn comes.
+
+With sound alone, the next file's first sample goes to the device right behind
+this one's last, where both have the same rate, channels and sample format. An
+album mixed to run together plays as it was mixed: there is no pause, and the
+padding an encoder adds at either end is left out where the file says how much
+there is, as mp3 and m4a files do. A raw `.aac` says nothing, and keeps its own.
+A file in another
+shape needs the device opened again, which takes a few milliseconds. With a
+picture, the next file's first frame follows the last frame of this one once
+that has had its time on screen.
+
+`source`, the metadata and the position turn over when the new file is heard,
+not when it was written, and `state` stays `Playing` through it. `changeCount`
+moves and `nextSource` goes back to null, which is when to hand over the one
+after:
+
+```kotlin
+// A queue with no pauses. The player was built on queue[0], and onChange is
+// called whenever changeCount moves.
+var asked = 0                       // the last item handed over
+var failureBefore: Throwable? = null
+
+fun handOver(at: Int) {
+    if (at >= queue.size) return
+    asked = at
+    failureBefore = player.sourceFailure
+    player.setNextSource(MediaInput.File(queue[at]))
+}
+
+fun onChange() {
+    val failure = player.sourceFailure
+    if (player.source == MediaInput.File(queue[asked])) {
+        handOver(asked + 1)         // it plays, so the one after it is next
+    } else if (failure != null && failure !== failureBefore) {
+        handOver(asked + 1)         // it never will, so it is skipped
+    }
+}
+```
+
+A queue that can hold the same file twice in a row has to tell the two apart by
+something other than `source`: `nextSource` going back to null is the moment the
+second one starts.
+
+What it does with everything else:
+
+- A file that will not play in a player of this shape is refused when you hand
+  it over, not when its turn comes. The cause is in `sourceFailure`,
+  `nextSource` is null again, and the file playing is untouched. The failure
+  stays until a file asked for after it turns out fine.
+- `loop` outranks it. A looping file goes on turning and the next one waits.
+  Turn `loop` off and it follows at the end of the lap.
+- A `setSource` that takes drops the file handed over before it, and one that
+  is refused leaves it. A `setSource` of the very file handed over switches to
+  it at once, since it is open already.
+- A player that has already `Ended` plays it at once, so handing it over too
+  late costs a pause and not the file. A file still opening when its turn comes
+  is waited for, and `state` reads `Opening` meanwhile. The player still does
+  what it is told: a seek goes back into the file that ended, a `setSource`
+  switches, and null ends the wait and the file with it.
+- A seek, a pause, a rate change or a track switch in the last moments of a file
+  acts on the file being heard, and the next one still follows.
 
 ## Streams
 
@@ -450,7 +644,10 @@ The player owns the stream from the moment it is handed over, so a
 `MediaInput.Stream` plays once: a switch away from it closes it once nothing
 reads it any more, and a close closes it at once. A `setSource` made after
 the close, or replaced by a later one before it was made, still closes the
-stream it carried. To play the same bytes again, hand over a new source. `close()` may arrive while a read is blocked inside your source, and it
+stream it carried, and so does a `setNextSource` that is taken back or refused.
+A forward-only stream handed over as the next one is read about a second ahead
+and then held until its turn, so a live source has to buffer or drop
+meanwhile. To play the same bytes again, hand over a new source. `close()` may arrive while a read is blocked inside your source, and it
 must make that read return: that is how a stalled stream is torn down within
 the close budget. A read that throws fails the player, with your exception as
 the cause.
@@ -538,6 +735,9 @@ while to land: the decode thread performs it at a point where nothing is in
 flight, and it waits for the audio side to change files with it. Read
 `source` (and `sourceFailure`) once `state` has settled, not before.
 
+`setNextSource` queues as well, and the file it names is opened beside the
+decode thread rather than on it, so nothing else waits for the open.
+
 The one rule is the ownership window: the `FrameSlot` from
-`acquireFrame` is yours only until the next `acquireFrame`, and the same
-holds for the overlay from `acquireSubtitles`.
+`acquireFrame` or `acquireFramePlanes` is yours only until the next call of
+either, and the same holds for the overlay from `acquireSubtitles`.

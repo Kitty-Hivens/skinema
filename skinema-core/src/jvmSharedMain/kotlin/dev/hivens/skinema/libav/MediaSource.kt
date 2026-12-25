@@ -29,7 +29,10 @@ package dev.hivens.skinema.libav
  * off the stream or closes, the transcoder at its close. [close] may be
  * called while a [read] is blocked on another thread, and it must make that
  * read return (or throw): that is how a player tears down a stalled stream
- * within its close budget.
+ * within its close budget. It may come on the thread that closes the player, a
+ * UI thread included, so it lets go and returns rather than waiting for
+ * anything. A reader that had not heard of it yet can still ask for one or two
+ * reads more, which a closed source answers with -1 or a throw.
  */
 interface MediaSource : AutoCloseable {
 

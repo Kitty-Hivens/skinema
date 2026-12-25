@@ -46,7 +46,17 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
     private var drawn: FrameBitmap? = null
     private var drawnBefore: FrameBitmap? = null
 
+    // Whether the player has been asked for what is on screen already. Read
+    // and written by the thread that updates.
+    private var askedForShown = false
+
     actual fun update(player: VideoPlayer): Boolean {
+        // The frame on screen went to the holder before this one, and a player
+        // that is paused has no other to give.
+        if (!askedForShown) {
+            askedForShown = true
+            player.offerAgain()
+        }
         val next = player.acquireFrameBitmap() ?: return false
         synchronized(lock) {
             val old = current

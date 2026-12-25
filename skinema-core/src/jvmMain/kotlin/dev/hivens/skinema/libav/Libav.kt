@@ -240,6 +240,7 @@ object Libav {
     )
     private val hAvHwdeviceCtxCreate = fn(LibavLibrary.AVUTIL, "av_hwdevice_ctx_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT))
     private val hAvHwframeTransferData = fn(LibavLibrary.AVUTIL, "av_hwframe_transfer_data", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT))
+    private val hAvHwframeMap = fn(LibavLibrary.AVUTIL, "av_hwframe_map", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT))
     private val hAvBufferRef = fn(LibavLibrary.AVUTIL, "av_buffer_ref", FunctionDescriptor.of(ADDRESS, ADDRESS))
     private val hAvBufferUnref = fn(LibavLibrary.AVUTIL, "av_buffer_unref", FunctionDescriptor.ofVoid(ADDRESS))
     private val hAvFrameCopyProps = fn(LibavLibrary.AVUTIL, "av_frame_copy_props", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS))
@@ -309,6 +310,16 @@ object Libav {
     private val hAvcodecDescriptorGet =
         fn(LibavLibrary.AVCODEC, "avcodec_descriptor_get", FunctionDescriptor.of(ADDRESS, JAVA_INT))
     private val hAvcodecGetHwConfig = fn(LibavLibrary.AVCODEC, "avcodec_get_hw_config", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT))
+    private val hAvcodecGetHwFramesParameters = fn(
+        LibavLibrary.AVCODEC, "avcodec_get_hw_frames_parameters",
+        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS),
+    )
+    private val hAvParserInit = fn(LibavLibrary.AVCODEC, "av_parser_init", FunctionDescriptor.of(ADDRESS, JAVA_INT))
+    private val hAvParserParse2 = fn(
+        LibavLibrary.AVCODEC, "av_parser_parse2",
+        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG),
+    )
+    private val hAvParserClose = fn(LibavLibrary.AVCODEC, "av_parser_close", FunctionDescriptor.ofVoid(ADDRESS))
     private val hAvFrameGetSideData = fn(
         LibavLibrary.AVUTIL, "av_frame_get_side_data",
         FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT),
@@ -505,6 +516,14 @@ object Libav {
     fun avHwframeTransferData(dst: MemorySegment, src: MemorySegment): Int =
         hAvHwframeTransferData.invoke(dst, src, 0) as Int
 
+    /**
+     * Maps the surface of [src] into [dst] instead of copying it. [dst] holds the
+     * surface until it is unreferenced, which is also what unmaps it. Negative
+     * where the device cannot map, or not the way [flags] ask.
+     */
+    fun avHwframeMap(dst: MemorySegment, src: MemorySegment, flags: Int): Int =
+        hAvHwframeMap.invoke(dst, src, flags) as Int
+
     /** Allocates an AVHWFramesContext bound to [deviceCtx]; configure its fields then [avHwframeCtxInit]. NULL on OOM. */
     fun avHwframeCtxAlloc(deviceCtx: MemorySegment): MemorySegment = hAvHwframeCtxAlloc.invoke(deviceCtx) as MemorySegment
 
@@ -530,6 +549,14 @@ object Libav {
     /** const AVCodecHWConfig* at [index]; NULL past the last config. */
     fun avcodecGetHwConfig(codec: MemorySegment, index: Int): MemorySegment =
         hAvcodecGetHwConfig.invoke(codec, index) as MemorySegment
+
+    /**
+     * Allocates into [framesOut] the AVHWFramesContext avcodec would make for
+     * [ctx] on [device], not yet initialised, so that it can be changed first.
+     * Only callable from inside get_format.
+     */
+    fun avcodecGetHwFramesParameters(ctx: MemorySegment, device: MemorySegment, pixFmt: Int, framesOut: MemorySegment): Int =
+        hAvcodecGetHwFramesParameters.invoke(ctx, device, pixFmt, framesOut) as Int
 
     /**
      * The get_format hwaccel negotiation. avcodec passes the formats it can
@@ -563,8 +590,8 @@ object Libav {
         }
 
     private fun chooseHwFormatOrThrow(ctx: MemorySegment, formats: MemorySegment): Int {
-        val target = negotiatedHwFormat(ctx)
         val list = formats.reinterpret(Long.MAX_VALUE)
+        val target = if (endsInRgb(list)) LibavAbi.AV_PIX_FMT_NONE else negotiatedHwFormat(ctx)
         var i = 0L
         var last = LibavAbi.AV_PIX_FMT_NONE
         while (true) {
@@ -575,15 +602,79 @@ object Libav {
             // (e.g. QSV and VAAPI on an Intel box) the wrong one yields a surface
             // the device cannot fill and the decode fails (#2). No match falls
             // through to the last (software) entry, the graceful no-device answer.
-            if (target != LibavAbi.AV_PIX_FMT_NONE && fmt == target) return fmt
+            if (target != LibavAbi.AV_PIX_FMT_NONE && fmt == target) {
+                giveOddJpegEvenSurfaces(ctx, fmt)
+                return fmt
+            }
             last = fmt
             i++
         }
     }
 
     /**
+     * Whether the pictures being negotiated are planes of green, blue and red,
+     * which the software entry closing the [formats] says.
+     *
+     * A device has no surface for those. It decodes them into one that is laid
+     * out as YUV 4:4:4 and hands that back as what it is laid out as, so the
+     * three came to be converted from YUV a second time: a VP9 file in RGB was
+     * off by up to 135 levels of 255 on an Intel GPU, whose surfaces held the
+     * right samples to the last bit. So the device is not asked for them.
+     */
+    private fun endsInRgb(formats: MemorySegment): Boolean {
+        var last = LibavAbi.AV_PIX_FMT_NONE
+        var i = 0L
+        while (true) {
+            val fmt = formats.getAtIndex(JAVA_INT, i++)
+            if (fmt == LibavAbi.AV_PIX_FMT_NONE) return last in PLANAR_RGB
+            last = fmt
+        }
+    }
+
+    private val PLANAR_RGB = setOf(LibavAbi.AV_PIX_FMT_GBRP, LibavAbi.AV_PIX_FMT_GBRP10LE, LibavAbi.AV_PIX_FMT_GBRP12LE)
+
+    /**
+     * Has a JPEG with an odd side decoded into surfaces a pixel larger.
+     *
+     * avcodec makes the surfaces the size of the picture. An Intel driver over
+     * VAAPI fits a 4:2:0 JPEG into one with an odd side by stretching it a
+     * pixel, which is off by up to 200 levels of 255 along every edge, and
+     * hands back nothing at all for one a single sample wide or tall. With both
+     * sides even it matches software decode to a level. The frame keeps the
+     * picture's own size, so the extra column and row are never read. VP8, VP9
+     * and AV1 at odd sizes come back right as they are.
+     *
+     * Where any step is refused avcodec goes on to make the surfaces itself, as
+     * it does for every other stream. A pool left in the context is avcodec's
+     * to release.
+     */
+    private fun giveOddJpegEvenSurfaces(ctx: MemorySegment, pixFmt: Int) {
+        val sized = ctx.reinterpret(LibavAbi.CodecContext.SIZEOF)
+        if (pixFmt != LibavAbi.AV_PIX_FMT_VAAPI) return
+        if (sized.get(JAVA_INT, LibavAbi.CodecContext.CODEC_ID) != LibavAbi.AV_CODEC_ID_MJPEG) return
+        val device = sized.get(ADDRESS, LibavAbi.CodecContext.HW_DEVICE_CTX)
+        if (device == MemorySegment.NULL) return
+        Arena.ofConfined().use { scratch ->
+            val out = scratch.allocate(ADDRESS)
+            if (avcodecGetHwFramesParameters(ctx, device, pixFmt, out) < 0) return
+            val pool = out.get(ADDRESS, 0)
+            val frames = pool.reinterpret(LibavAbi.BufferRef.SIZEOF).get(ADDRESS, LibavAbi.BufferRef.DATA)
+                .reinterpret(LibavAbi.HwFramesContext.SIZEOF)
+            val width = frames.get(JAVA_INT, LibavAbi.HwFramesContext.WIDTH)
+            val height = frames.get(JAVA_INT, LibavAbi.HwFramesContext.HEIGHT)
+            frames.set(JAVA_INT, LibavAbi.HwFramesContext.WIDTH, width + width % 2)
+            frames.set(JAVA_INT, LibavAbi.HwFramesContext.HEIGHT, height + height % 2)
+            if ((width % 2 == 0 && height % 2 == 0) || avHwframeCtxInit(pool) < 0) {
+                avBufferUnref(out)
+                return
+            }
+            sized.set(ADDRESS, LibavAbi.CodecContext.HW_FRAMES_CTX, pool)
+        }
+    }
+
+    /**
      * The surface format the decoder that owns [ctx] opened a device for,
-     * parked in AVCodecContext.opaque by VideoDecoder's wireHwDevice. A NULL slot is a
+     * parked in AVCodecContext.opaque by [DeviceDecoding.wire]. A NULL slot is a
      * software decoder and yields AV_PIX_FMT_NONE, which leaves
      * [chooseHwFormat] returning the software entry.
      */
@@ -660,6 +751,19 @@ object Libav {
 
     fun avPacketSideDataGet(sideData: MemorySegment, count: Int, type: Int): MemorySegment =
         hAvPacketSideDataGet.invoke(sideData, count, type) as MemorySegment
+
+    /** A parser for [codecId], or NULL where the build carries none. */
+    fun avParserInit(codecId: Int): MemorySegment = hAvParserInit.invoke(codecId) as MemorySegment
+
+    /** Has [parser] read [data]. What it learned is in the parser's own fields, and [out] points into [data]. */
+    fun avParserParse2(
+        parser: MemorySegment, ctx: MemorySegment,
+        out: MemorySegment, outSize: MemorySegment,
+        data: MemorySegment, size: Int,
+        pts: Long, dts: Long, pos: Long,
+    ): Int = hAvParserParse2.invoke(parser, ctx, out, outSize, data, size, pts, dts, pos) as Int
+
+    fun avParserClose(parser: MemorySegment) { hAvParserClose.invoke(parser) }
     fun avcodecFindDecoderByName(name: MemorySegment): MemorySegment = hAvcodecFindDecoderByName.invoke(name) as MemorySegment
     fun avcodecParametersToContext(ctx: MemorySegment, par: MemorySegment): Int = hAvcodecParametersToContext.invoke(ctx, par) as Int
     fun avcodecOpen2(ctx: MemorySegment, codec: MemorySegment): Int = hAvcodecOpen2.invoke(ctx, codec, MemorySegment.NULL) as Int

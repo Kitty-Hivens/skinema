@@ -88,21 +88,27 @@ jobs:
           # hwaccel. That row is left where it was on purpose: there the two are
           # meant to RUN, and two skips appearing would be exactly the silence
           # the ceiling exists to make loud.
+          #
+          # And by one more, on every row, when a device's pictures were held
+          # to the software ones over a run of frames, mapped and transferred
+          # alike. That needs frames that come back from a device, so it skips
+          # on macos-arm64 as well, where the device opens and then decodes in
+          # software.
           - os: ubuntu-latest
             platform: linux-x64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 32
+            maxSkipped: 33
           - os: ubuntu-24.04-arm
             platform: linux-arm64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 32
+            maxSkipped: 33
           - os: windows-latest
             platform: windows-x64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 36
+            maxSkipped: 37
           # windows-arm64 is here for the clean-PATH step below, which is the
           # only proof a bundle resolves its runtime imports from itself. The
           # natives workflow's own acceptance run cannot give it: that one
@@ -112,7 +118,7 @@ jobs:
             platform: windows-arm64
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 36
+            maxSkipped: 37
           # Twenty-two measured, and every one of them named: twelve that need a
           # real output line, as everywhere else in this matrix; four decode
           # cases that need frames on the device, since VideoToolbox opens here
@@ -149,7 +155,7 @@ jobs:
             tier: full
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
             hwaccel: "1"
-            maxSkipped: 23
+            maxSkipped: 24
           # The musl bundles are published like every other platform and were
           # the only ones no test here ever loaded. They run inside Alpine,
           # because the question is whether a musl JVM can load them, which a
@@ -161,13 +167,13 @@ jobs:
             tier: full
             libc: musl
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 32
+            maxSkipped: 33
           - os: ubuntu-24.04-arm
             platform: linux-musl-arm64
             tier: full
             libc: musl
             caps: decode,subs,dvbsub,cea608,webp,encode,encav1,encopus,formats
-            maxSkipped: 32
+            maxSkipped: 33
           # The tier the consumer actually ships, run through the same suite.
           # Every other row here takes `full`, which nobody deploys: the
           # launcher takes `decode`, and until this row existed that tier saw
@@ -196,7 +202,7 @@ jobs:
             platform: linux-x64
             tier: decode
             caps: decode,subs,dvbsub,cea608,webp,encav1,encopus,formats
-            maxSkipped: 49
+            maxSkipped: 50
           # Seven platforms, every one of them tested here. macos-x64 used to be
           # the eighth and the only untested one, and it is no longer built.
     runs-on: ${{ matrix.os }}
@@ -564,16 +570,18 @@ jobs:
       # A DATED release, not the rolling `latest` one. BtbN keeps only the
       # lines upstream still builds, so when a line is dropped the asset leaves
       # `latest` and this step began answering 404 on every branch at once,
-      # with nothing in this repository having changed. A dated tag keeps the
-      # bytes the pin names until the pin itself moves, and the hash is here
+      # with nothing in this repository having changed. And the last build of a
+      # MONTH, because those are the dated ones that stay: the daily ones are
+      # deleted after two weeks, which is the same 404 with a delay. A dated tag
+      # keeps the bytes the pin names until the pin itself moves, and the hash is here
       # for the reason the Gradle wrapper's is: a replaced asset must not pass
       # silently. From the release's own checksums.sha256. Both follow the
       # FFmpeg pin (ROADMAP section 4).
       - name: Install ffmpeg CLI (fixtures)
         run: |
           curl -fsSL --retry 3 -o ffmpeg.tar.xz \
-            https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-09-12-43/ffmpeg-n9.1-16-gc287508b84-linux64-gpl-9.1.tar.xz
-          echo "fdb4dd608bbd9acdc38015358ab09f7b8c1c2be04a28147027666157ce833b1c  ffmpeg.tar.xz" | sha256sum -c -
+            https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz
+          echo "1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173  ffmpeg.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           tar -xJf ffmpeg.tar.xz -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
           echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"

@@ -92,11 +92,11 @@ The natives classifier is `<tier>-<platform>`: pick one tier for the
 platforms you target. The tier sets what the bundle carries, and its
 license:
 
-| Tier     | Carries                                                                                                                                                                                                                        | License |
-|----------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
-| `core`   | the modern essentials (H.264/HEVC/VP8/VP9/AV1, mainstream audio, images), no subtitles, no GPU decode                                                                                                                          | LGPL    |
+| Tier     | Carries                                                                                                                                                                                                                      | License |
+|----------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
+| `core`   | the modern essentials (H.264/HEVC/VP8/VP9/AV1, mainstream audio, images), no subtitles, no GPU decode                                                                                                                        | LGPL    |
 | `decode` | core + GPU decode + subtitles + every format FFmpeg decodes natively; and writing: AV1 video, Opus/AAC/FLAC audio, the mp4/mkv/webm containers and the audio-only .opus/.flac/.wav ones, plus GPU H.264/HEVC encode on Linux | LGPL    |
-| `full`   | decode + H.264 and HEVC **software** encode (x264/x265)                                                                                                                                                                        | GPL     |
+| `full`   | decode + H.264 and HEVC **software** encode (x264/x265)                                                                                                                                                                      | GPL     |
 
 `core` is the lean tier for apps that just play current video: the modern
 codecs only, no subtitles, no GPU decode. It is also the portable one:
@@ -117,14 +117,17 @@ development and not what you ship.
 On JDK 24+ launch with `--enable-native-access=ALL-UNNAMED` (or grant
 your named module): skinema's FFM calls, and Skiko's if you use
 Compose, are restricted methods that otherwise warn on every run.
+`skinema-skiko` makes such calls of its own, to write a frame's planes
+into memory Skia draws from, so a grant by module names it beside
+`skinema-core`.
 
 **GraalVM native image.** `skinema-core`'s jar ships its reachability metadata
 in `META-INF/native-image/dev.hivens/skinema-core/`, which `native-image` picks
 up on its own: every foreign call shape the bindings use, the four callbacks
 FFmpeg and libass make back into the library, and the JDK entries the built-in
-audio sink needs. It also unlocks `SharedArenaSupport` for the image, which a
-forward-only stream's shared demuxer needs in order to release its native state
-at the close. Pass `--enable-native-access=ALL-UNNAMED` to `native-image` as
+audio sink needs. It also unlocks `SharedArenaSupport` for the image, which the
+player needs in order to release its native state at the close: it opens a file
+on one thread and decodes it on another. Pass `--enable-native-access=ALL-UNNAMED` to `native-image` as
 well.
 
 The natives bundle is deliberately *not* registered as an image resource: a
@@ -161,15 +164,15 @@ subtitle frame and an audio line.
 Every tier ships for eight platforms, x64 and arm64 on all three desktop
 operating systems, and both C libraries on Linux:
 
-| Platform           | Bundle built                 | Acceptance suite   |
-|--------------------|------------------------------|--------------------|
-| `linux-x64`        | on metal                     | on metal           |
-| `linux-arm64`      | on metal                     | on metal           |
-| `linux-musl-x64`   | in Alpine, on metal          | on metal, musl JVM |
-| `linux-musl-arm64` | in Alpine, on metal          | on metal, musl JVM |
-| `windows-x64`      | on metal (MSYS2 MINGW64)     | on metal           |
-| `windows-arm64`    | on metal (MSYS2 CLANGARM64)  | on metal           |
-| `macos-arm64`      | on metal                     | on metal           |
+| Platform           | Bundle built                | Acceptance suite   |
+|--------------------|-----------------------------|--------------------|
+| `linux-x64`        | on metal                    | on metal           |
+| `linux-arm64`      | on metal                    | on metal           |
+| `linux-musl-x64`   | in Alpine, on metal         | on metal, musl JVM |
+| `linux-musl-arm64` | in Alpine, on metal         | on metal, musl JVM |
+| `windows-x64`      | on metal (MSYS2 MINGW64)    | on metal           |
+| `windows-arm64`    | on metal (MSYS2 CLANGARM64) | on metal           |
+| `macos-arm64`      | on metal                    | on metal           |
 
 Linux ships twice because a glibc shared object cannot load into a musl
 process at all. Alpine and Void-musl take the `linux-musl-*` bundles, and
@@ -206,14 +209,14 @@ driver on the machine is versioned against it rather than against ours.
 
 ## What it plays
 
-|                 |                                                                                                                                                                                                             |
-|-----------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Containers      | mp4/mov/m4a, webm/mkv, avi, MPEG-PS/TS, flv, asf/wmv, dv, RealMedia, ogg, mp3, flac, wav, gif, apng, webp, raw ac3/eac3                                                                                     |
-| Video           | H.264, HEVC, H.266/VVC, VP8, VP9 (incl. webm alpha), AV1; MPEG-1/2, MPEG-4 Part 2, VC-1, WMV 7-9, H.263, Theora, ProRes, DNxHD, FFV1, RealVideo, Cinepak, Indeo, VP6; MJPEG                                 |
-| Animated images | GIF, APNG, animated WebP                                                                                                                                                                                    |
+|                 |                                                                                                                                                                                                                  |
+|-----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Containers      | mp4/mov/m4a, webm/mkv, avi, MPEG-PS/TS, flv, asf/wmv, dv, RealMedia, ogg, mp3, flac, wav, gif, apng, webp, raw ac3/eac3                                                                                          |
+| Video           | H.264, HEVC, H.266/VVC, VP8, VP9 (incl. webm alpha), AV1; MPEG-1/2, MPEG-4 Part 2, VC-1, WMV 7-9, H.263, Theora, ProRes, DNxHD, FFV1, RealVideo, Cinepak, Indeo, VP6; MJPEG                                      |
+| Animated images | GIF, APNG, animated WebP                                                                                                                                                                                         |
 | Audio           | AAC, AC-3/E-AC-3, DTS, TrueHD, ALAC, Opus, Vorbis, MP1/MP2/MP3, FLAC, WMA (v1/v2/Pro), AMR, WavPack, Monkey's Audio, TTA, ADPCM, G.72x, RealAudio, ATRAC, GSM, WAV PCM, with the device clock mastering A/V sync |
-| Subtitles       | ASS/SSA, SRT, mov_text, WebVTT (libass-rendered); PGS, VobSub, DVB (bitmap); CEA-608/708 closed captions, read out of the video bitstream; external .srt/.ass                                               |
-| Pixels out      | RGBA8888, straight alpha, exact-pts pacing, BT.601/709/2020 matrix and range honored, PQ/HLG tone-mapped to SDR                                                                                             |
+| Subtitles       | ASS/SSA, SRT, mov_text, WebVTT (libass-rendered); PGS, VobSub, DVB (bitmap); CEA-608/708 closed captions, read out of the video bitstream; external .srt/.ass                                                    |
+| Pixels out      | RGBA8888 with straight alpha, or on the desktop the decoded planes of an eight-bit 4:2:0 picture for a GPU to convert. Exact-pts pacing, BT.601/709/2020 matrix and range honored, PQ/HLG tone-mapped to SDR     |
 
 The table names what is worth naming, not everything that is there. The `decode` and `full` tiers carry every decoder, demuxer and parser FFmpeg builds without an external library, some five hundred of them, so the legacy, broadcast and archival formats are in whether or not a row above mentions them. The lean `core` tier is the one with a list: the modern essentials (H.264/HEVC/VP8/VP9/AV1 and the mainstream audio), and nothing else. H.266/VVC decodes through FFmpeg's native decoder (CPU-only, no GPU path yet).
 
@@ -276,7 +279,7 @@ is LGPL or BSD and rides `decode`.
 
 |            |                                                                                                                                                                                        |
 |------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Video      | AV1 (SVT-AV1), and on Linux H.264/HEVC on the GPU through VAAPI, both in `decode`; H.264 and HEVC (x264/x265) in `full`, which is what makes that tier GPL                           |
+| Video      | AV1 (SVT-AV1), and on Linux H.264/HEVC on the GPU through VAAPI, both in `decode`; H.264 and HEVC (x264/x265) in `full`, which is what makes that tier GPL                             |
 | Audio      | AAC, Opus, FLAC, WAV PCM                                                                                                                                                               |
 | Containers | mp4/mov, mkv and webm; .opus, .flac and .wav for a file with sound and no picture                                                                                                      |
 | Pixels in  | RGBA8888, reverse-scaled into whatever the encoder accepts; the matrix the conversion used is tagged on the file, so a player reading the tag and one guessing from the geometry agree |
@@ -291,7 +294,8 @@ quietly falling back to software. See [the encoding guide](docs/guide/encoding.m
 
 - **Fail closed.** A file the pipeline cannot handle surfaces as
   `VideoPlayer.State.Failed`, so show your fallback. No partial recovery,
-  no garbage frames, no hangs.
+  no hangs. Bytes damaged inside a file that still decodes are another matter:
+  FFmpeg conceals them, and the pictures they belong to show it.
 - **Drop late.** A slow consumer skips frames; the clock never lags.
 - **It stops for a consumer that stops looking.** A window nobody can
   see is noticed, and the player stops decoding and converting for it.
@@ -334,22 +338,24 @@ quietly falling back to software. See [the encoding guide](docs/guide/encoding.m
   list you own plus one call, and the queue, the order and what "next"
   means stay yours. A file that will not open is refused
   (`sourceFailure`) and the one playing carries on, which is what a queue
-  needs from one broken item. `loop` is live in the same way: turning
+  needs from one broken item. `setNextSource` hands the next file over
+  ahead of time, and an album mixed to run together then plays without a
+  pause between its songs. `loop` is live in the same way: turning
   repeat on no longer costs the position by rebuilding the player.
 - **Read-ahead is opt-in.** `readAheadFrames` (default 1) holds that
   many decoded frames of inventory, so a decode stall does not stall
   the screen while inventory lasts. Each step of depth costs one full
-  RGBA frame of memory, 8.3 MB at 1080p. Backgrounds stay at 1, and a
-  player UI wants 3-5.
+  frame of memory, 8.3 MB of RGBA at 1080p and 3.1 MB where the picture
+  stays in planes. Backgrounds stay at 1, and a player UI wants 3-5.
 
 ## Modules
 
-| Module            | Contents                                                                        | Floor                                    |
-|-------------------|---------------------------------------------------------------------------------|------------------------------------------|
-| `skinema-core`    | FFM bindings, demux/decode, pacing, `VideoPlayer`; on Android the Media3 engine | JDK 22; Android 10 (API 29)              |
-| `skinema-skiko`   | `VideoFrameImage`/`SubtitleOverlayImage`: pixels as `org.jetbrains.skia.Image`  | Skiko (provided by your Compose)         |
-| `skinema-compose` | `VideoSurface`, `rememberPlayerState`, `VideoScale`, `VideoFrameHolder`         | Compose 1.12, on the desktop and Android |
-| `skinema-natives` | trimmed FFmpeg in tiers, classifier jar per tier+platform                       | --                                       |
+| Module            | Contents                                                                                          | Floor                                    |
+|-------------------|---------------------------------------------------------------------------------------------------|------------------------------------------|
+| `skinema-core`    | FFM bindings, demux/decode, pacing, `VideoPlayer`; on Android the Media3 engine                   | JDK 22; Android 10 (API 29)              |
+| `skinema-skiko`   | `VideoFrameImage`, `VideoPlanesImage`, `SubtitleOverlayImage`: frames and overlays as Skia images | Skiko (provided by your Compose)         |
+| `skinema-compose` | `VideoSurface`, `rememberPlayerState`, `VideoScale`, `VideoFrameHolder`                           | Compose 1.12, on the desktop and Android |
+| `skinema-natives` | trimmed FFmpeg in tiers, classifier jar per tier+platform                                         | --                                       |
 
 ROADMAP.md is the project's working memory: every architectural
 decision, with its reasoning, lives there.

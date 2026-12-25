@@ -130,13 +130,13 @@ SCENARIO is weak rather than that the threshold needs loosening.
 diagnostics; all take `-Pvideo=<file>` (or `-Pinput`/`-Pout` for the
 spike):
 
-| Command                   | Purpose                                                   |
-|---------------------------|-----------------------------------------------------------|
-| `:skinema-demo:run`       | play one file in a bare Compose window                    |
-| `:skinema-demo:spike`     | headless decode spike -- dump frames, measure decode cost |
-| `:skinema-demo:seekbench` | scripted seeks, seek-to-frame latency percentiles         |
-| `:skinema-demo:soak`      | long looped run, RSS/heap FLOOR per minute (memory proof) |
-| `:skinema-demo:harness`   | multi-player grid with optional mount/unmount churn       |
+| Command                   | Purpose                                                                       |
+|---------------------------|-------------------------------------------------------------------------------|
+| `:skinema-demo:run`       | play a file or a folder as a queue, `-Pseam` to listen for gaps between files |
+| `:skinema-demo:spike`     | headless decode spike -- dump frames, measure decode cost                     |
+| `:skinema-demo:seekbench` | scripted seeks, seek-to-frame latency percentiles                             |
+| `:skinema-demo:soak`      | long looped run, memory/heap FLOOR per minute (memory proof)                  |
+| `:skinema-demo:harness`   | multi-player grid with optional mount/unmount churn                           |
 
 Useful flags and env:
 
@@ -162,10 +162,19 @@ Useful flags and env:
   the ones with
   reasoning behind them: capping the heap makes collections frequent, so the
   floor is sampled many times rather than once, and `soakImages` puts frames
-  through a real `VideoFrameImage` on the two threads a consumer uses it
+  through the real image holders on the two threads a consumer uses them
   from. Without it the run stops at the mailbox and never builds a Skia
   image, which is how a two-hour run once proved nothing about the one
-  component whose job is holding native memory.
+  component whose job is holding native memory. The memory counted is resident
+  and swapped together, and the closing verdict takes off the largest heap so
+  far: a desktop in use swaps a long run out and back, and a heap keeps every
+  page it has once grown onto, and both move a floor with nothing leaking.
+- `-Pplanes=false`: every frame as RGBA, in the soak and in the windowed
+  tasks alike (it sets `skinema.planes`). Without it the soak takes frames as
+  the Compose surface does, in planes where the stream has them, through
+  `VideoPlanesImage`. The two holders keep native memory differently, so a
+  soak speaks for the one it used, and its last line says how many frames came
+  in planes.
 - `SKINEMA_DEBUG_SEEK=1` -- print sink position at flush/anchor/start
   and the `[pace]` starvation diagnostic; the way seek bugs get
   reproduced headlessly with data.
@@ -188,8 +197,13 @@ Useful flags and env:
   Off in CI, which has no GPU, except `SKINEMA_TEST_HWACCEL` on the macOS
   row: VideoToolbox opens there and decodes in software, which exercises
   the negotiation and the fallback without a GPU behind them. The software
-  fallback for a decoder with no software path of its own is covered on
-  every row without either switch (`SoftwareFallbackTest`).
+  fallback is covered on every row without either switch
+  (`SoftwareFallbackTest`): for a decoder with no software path of its own,
+  and for one whose device takes the stream and then refuses its pictures.
+  `ShapeChangeTest` does the same for what happens later in a file. It has the
+  decoder take a software format for a device's surfaces, so pictures count as
+  the device's, a change of size gives them a new context, and bringing one down
+  fails the way a lost device does.
 
 A note on CI flakes: `taskset -c 0 ./gradlew jvmTest --no-daemon` pins the
 build to one core and reproduces runner-starvation flakes locally that

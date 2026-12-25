@@ -3,11 +3,13 @@ package dev.hivens.skinema.libav
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -224,6 +226,120 @@ class VideoDecoderHwTest {
         }
     }
 
+    /** A 4:4:4 JPEG, which a device can take and then refuse every picture of. See the tests that decode it. */
+    private fun jpeg444(name: String): Path = Fixtures.generate(
+        dir.resolve(name),
+        "-f", "lavfi", "-i", "testsrc2=size=304x176:rate=10", "-t", "1",
+        "-pix_fmt", "yuvj444p", "-c:v", "mjpeg", "-q:v", "3",
+    )
+
+    /**
+     * What AUTO and REQUIRE owe a stream, whichever way the machine answers it:
+     * AUTO decodes the software grid and reports where its frames came from,
+     * and what AUTO decoded in software REQUIRE refuses.
+     */
+    private fun assertPolicyHolds(software: List<Long>, open: (HwAccel) -> VideoDecoder) {
+        val onDevice = open(HwAccel.AUTO).use { d ->
+            val first = assertNotNull(d.nextFrame(), "AUTO must decode")
+            val fromDevice = d.negotiatedSurfaceFormat() != LibavAbi.AV_PIX_FMT_NONE &&
+                d.lastFrameFormat() == d.negotiatedSurfaceFormat()
+            assertEquals(fromDevice, d.hardwareActive(), "the report must match where the frame came from")
+            val grid = listOf(first.ptsNanos) + generateSequence { d.nextFrame()?.ptsNanos }.toList()
+            assertEquals(software, grid, "AUTO must decode every frame software decode does")
+            fromDevice
+        }
+        if (onDevice) return
+        assertFailsWith<LibavException>("REQUIRE must not decode in software what AUTO did") {
+            open(HwAccel.REQUIRE).use { it.nextFrame() }
+        }
+    }
+
+    /**
+     * Ungated on purpose, like the report above: what is asserted holds with a
+     * device or without one. Where it bites is a device that takes the stream,
+     * lets the hwaccel initialise and then refuses each picture. Measured on an
+     * Intel Iris Xe over VAAPI: the driver accepts a 4:4:4 JPEG and answers
+     * every picture with `invalid parameter`, which avcodec hands on as an I/O
+     * error instead of asking for a format again, since the hwaccel did
+     * initialise. The JPEG decoder is the one software decode uses too, and
+     * AUTO has to move to a context of it that has no device.
+     */
+    @Test
+    fun `a JPEG the device takes and cannot decode plays under AUTO and fails under REQUIRE`() {
+        Fixtures.assumeDecodeEnvironment()
+        val video = jpeg444("jpeg444.mov")
+        assertPolicyHolds(ptsGrid(video, HwAccel.OFF)) { VideoDecoder.open(video, it) }
+    }
+
+    /** Forward-only: every seek refused, size unknown, which is MediaSource's default. */
+    private class ForwardOnlySource(private val data: ByteArray) : MediaSource {
+        private var pos = 0
+        override fun read(dst: ByteArray, offset: Int, length: Int): Int {
+            if (pos >= data.size) return -1
+            val n = minOf(length, data.size - pos)
+            System.arraycopy(data, pos, dst, offset, n)
+            pos += n
+            return n
+        }
+    }
+
+    /** The same for a stream read forward only, whose packets come from a lane and cannot be read again. */
+    @Test
+    fun `a JPEG the device cannot decode loses nothing on a stream read forward only`() {
+        Fixtures.assumeDecodeEnvironment()
+        val video = jpeg444("jpeg444.mkv")
+        val bytes = Files.readAllBytes(video)
+        val demuxes = mutableListOf<SharedDemux>()
+        try {
+            assertPolicyHolds(ptsGrid(video, HwAccel.OFF)) { hardware ->
+                val demux = SharedDemux.open(ForwardOnlySource(bytes)).also { demuxes += it }
+                VideoDecoder.openLane(demux, hardware)
+            }
+        } finally {
+            demuxes.forEach { it.close() }
+        }
+    }
+
+    /** A decode of [video]: whether the frames came off a device, and the samples of each picture in its planes. */
+    private fun planes(video: Path, hardware: HwAccel): Pair<Boolean, List<ByteArray>> =
+        VideoDecoder.open(video, hardware).use { d ->
+            val pictures = generateSequence { d.nextFrame(convert = false) }.map { d.convertLastToPlanes(ByteArray(d.planeBytesOfLast())).rgba }.toList()
+            d.hardwareActive() to pictures
+        }
+
+    /**
+     * Ungated like the JPEG above it. An Intel driver over VAAPI stretches a
+     * 4:2:0 JPEG with an odd side by a pixel to fit a surface of the picture's
+     * own size, off by up to 200 levels along every edge, and gives back nothing
+     * for one a single sample wide or tall. It is given a surface with even
+     * sides. The even size at the head of the list says what this machine's
+     * device does with a JPEG at all, and the odd ones have to stay on it:
+     * sending them to the CPU would make every picture right as well.
+     */
+    @Test
+    fun `a JPEG with an odd side is the software picture and stays on the device`() {
+        Fixtures.assumeDecodeEnvironment()
+        var evenOnDevice: Boolean? = null
+        for ((width, height) in listOf(128 to 96, 127 to 96, 128 to 95, 127 to 95, 333 to 187, 3 to 3, 2 to 1, 1 to 1)) {
+            val video = Fixtures.generate(
+                dir.resolve("odd-${width}x$height.mov"),
+                "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=10", "-frames:v", "4",
+                "-vf", "crop=$width:$height:0:0:exact=1", "-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", "2",
+            )
+            val software = planes(video, HwAccel.OFF).second
+            assertEquals(4, software.size, "the fixture is four pictures")
+            val (onDevice, pictures) = planes(video, HwAccel.AUTO)
+            assertEquals(evenOnDevice ?: onDevice.also { evenOnDevice = it }, onDevice, "${width}x$height decodes where an even size does")
+            assertEquals(software.size, pictures.size, "${width}x$height lost a picture")
+            for ((expected, actual) in software.zip(pictures)) {
+                assertEquals(expected.size, actual.size, "${width}x$height")
+                val worst = expected.indices.maxOf { abs((expected[it].toInt() and 0xFF) - (actual[it].toInt() and 0xFF)) }
+                // Two decoders may round the same transform a level apart.
+                assertTrue(worst <= 2, "${width}x$height is off by $worst of 255 somewhere")
+            }
+        }
+    }
+
     @Test
     fun `the downloaded picture is the software picture`() {
         assumeHwAcceptance()
@@ -264,6 +380,36 @@ class VideoDecoderHwTest {
      * libdav1d, which has no hardware config, and that preference was the only
      * decoder the device was ever offered.
      */
+    /**
+     * The same over a run of frames, because a device's pictures come down two
+     * ways and the first one only ever takes one of them: see [HwDownload]. A
+     * mapped surface read with the wrong stride, or past its picture, shows
+     * here and nowhere else.
+     */
+    @Test
+    fun `every downloaded picture is the software picture, mapped or transferred`() {
+        assumeHwAcceptance()
+        val video = Fixtures.generate(
+            dir.resolve("moving.mp4"),
+            "-f", "lavfi", "-i", "testsrc2=size=322x182:rate=10", "-t", "2",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+        )
+        val frames = 16
+        val software = VideoDecoder.open(video, HwAccel.OFF).use { d -> List(frames) { d.nextFrame()!!.rgba.copyOf() } }
+        VideoDecoder.open(video, HwAccel.AUTO).use { d ->
+            for (i in 0 until frames) {
+                val hardware = d.nextFrame()!!.rgba
+                if (i == 0) assertDecodedOnDevice(d, "picture comparison")
+                assertEquals(software[i].size, hardware.size, "frame $i")
+                var sum = 0L
+                for (j in hardware.indices) sum += kotlin.math.abs((software[i][j].toInt() and 0xFF) - (hardware[j].toInt() and 0xFF))
+                val mean = sum.toDouble() / hardware.size
+                assertTrue(mean < 4.0, "frame $i differs from the software picture by $mean of 255 on average")
+            }
+            assumeTrue(d.mappedPictures() > 0, "this device was not mapped from, so only the transfer was compared")
+        }
+    }
+
     @Test
     fun `AV1 decodes on the device through FFmpeg's own decoder`() {
         assumeHwAcceptance()

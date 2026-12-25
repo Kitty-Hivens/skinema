@@ -1,6 +1,7 @@
 package dev.hivens.skinema.player
 
 import dev.hivens.skinema.audio.PacedPcmSink
+import dev.hivens.skinema.audio.PcmSink
 import dev.hivens.skinema.libav.Fixtures
 import dev.hivens.skinema.libav.MediaInput
 import java.nio.file.Files
@@ -307,6 +308,39 @@ class MismatchedStreamEndsTest {
                 lapMs < 3_500,
                 "a two-second picture took ${lapMs}ms a lap -- it is waiting out sound nobody is playing",
             )
+        }
+    }
+
+    /**
+     * A seek from the end into the stretch where only sound is left. No frame
+     * lands there, so the end of the file is asked for right after the seek is
+     * handed over, and the sound's own end was still the one from before it.
+     */
+    @Test
+    fun `a seek from the end into the sound-only tail plays the tail`() {
+        Fixtures.assumeDecodeEnvironment()
+        val paced = PacedPcmSink(bufferFrames = 4_410)
+        val sink = object : PcmSink by paced {
+            override fun flush() {
+                Thread.sleep(150)
+                paced.flush()
+            }
+        }
+        VideoPlayer(MediaInput.File(mismatched("sound-tail.mkv", "1", "3")), loop = false, audio = true, sink = sink).use { player ->
+            try {
+                assertTrue(
+                    awaitTrue { player.acquireFrame(); player.state is VideoPlayer.State.Ended },
+                    "the file must end first, state=${player.state}",
+                )
+                player.seek(1_500_000_000L)
+                assertTrue(
+                    awaitTrue(3_000) { player.state is VideoPlayer.State.Playing && player.positionNanos() in 1_700_000_000L..2_700_000_000L },
+                    "the tail must play, state=${player.state} at ${ms(player.positionNanos())}ms",
+                )
+                assertTrue(awaitTrue(5_000) { player.state is VideoPlayer.State.Ended }, "and it ends again, state=${player.state}")
+            } finally {
+                paced.release()
+            }
         }
     }
 }

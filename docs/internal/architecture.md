@@ -7,12 +7,13 @@ they fit and the rules that shaped them.
 
 ```
 skinema-core          FFM bindings + demux/decode + pacing + VideoPlayer
-                      + MediaWriter (encode/mux); emits RGBA frames with pts,
-                      takes them back in; zero UI dependency. Multiplatform:
-                      the desktop engine above, and a Media3 one on Android
+                      + MediaWriter (encode/mux); emits frames with pts, as
+                      RGBA or in the planes they were decoded into, and takes
+                      RGBA back in; zero UI dependency. Multiplatform: the
+                      desktop engine above, and a Media3 one on Android
 skinema-skiko         frame bytes and subtitle patches -> org.jetbrains.skia.Image
-                      (one raster copy), under one borrow rule for both;
-                      desktop only
+                      (one raster copy), and a frame's planes -> three images
+                      under a shader, all under one borrow rule; desktop only
 skinema-compose       VideoSurface, rememberPlayerState, VideoScale,
                       VideoFrameHolder; multiplatform like core
 skinema-demo          the in-repo harness: run, harness, spike, seekbench, soak
@@ -67,15 +68,24 @@ One file, from disk to pixel, on the desktop:
 [decode thread]   av_read_frame -> avcodec_send_packet
                   -> avcodec_receive_frame (YUV)
                   -> sws_scale -> RGBA (-> tone-map if HDR)
+                     or, for a reader of planes and an eight-bit 4:2:0
+                     picture, the three planes copied as they lie
                   -> FrameQueue cell (array reused, no per-frame alloc)
 
 [pacer thread]    wait until the head cell's pts is due against the clock
                   -> swap its array into the mailbox writing slot
                   -> publish (TripleBuffer)
 
-[consumer]        acquireFrame() reads the freshest published slot;
-                  late frames were already dropped
+[consumer]        acquireFrame() or acquireFramePlanes() reads the freshest
+                  published slot; late frames were already dropped
 ```
+
+Which of the two the decode thread makes follows the reader: the last acquire
+call says what the next frames are converted to, and a cell and a slot carry
+a tag (`YuvPlanes`) saying which kind their bytes are. Planes are the cheaper
+frame on both sides of the mailbox, 12 MB at 4K against 33 and no conversion
+on the CPU, and the matrix is left to whatever draws. See
+[decoding.md](decoding.md).
 
 With sound, a third thread runs the audio: it decodes, and writes to the
 device in the shape the file has, walking down to one the device takes. The device's consumed-sample
@@ -148,8 +158,10 @@ arbitrary. The full reasoning is in `../ROADMAP.md` sections 2-10.
 - **Boring beats clever.** One memcpy per frame, buffers reused rather
   than allocated per frame, and no GPU interop in the frame path: GPU
   decode and encode exist, but the frames still come back through system
-  memory and the RGBA contract is identical on every path. Zero-copy
-  interop waits until a consumer actually needs it.
+  memory and the frame contract is identical on every path. What is left
+  to a GPU is the one thing it does for nothing, turning a frame's planes
+  into colour as it draws them, and that asks for no texture handed
+  across. Zero-copy interop waits until a consumer actually needs it.
 - **One clock, never two.** Pacing depends only on the `MediaClock`
   interface, and audio masters when present. The seam exists precisely so
   nothing inverts when sound is bolted on.

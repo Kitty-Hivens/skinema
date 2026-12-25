@@ -38,8 +38,16 @@ absent, unless `SKINEMA_REQUIRE_CAPS` lists the capability.
 ## Run it
 
 ```
-./gradlew :skinema-demo:run -Pvideo=<file> [-Psound] [-Psubs=<file>] [-PreadAhead=N]
+./gradlew :skinema-demo:run -Pvideo=<file, folder or .m3u> [-Psound] [-Psubs=<file>] [-Pvolume=0..1] [-Psink=libsound] [-PreadAhead=N]
+./gradlew :skinema-demo:run -Pseam[=mp3]    # one held chord in four files: listen for the seams
 ```
+
+The window counts the times the line ran empty, which is the player coming
+late. A gap you hear while that stands still was made behind the player, by
+the audio server or the device. `-Psink=libsound` plays through
+[libsound](https://github.com/Kitty-Hivens/libsound) instead of JavaSound and
+adds the audio server's own count. `Sound.kt` is the adapter, and a model for
+one of your own.
 
 The other harness commands (spike, seekbench, soak, harness) and their
 flags are in [internal/testing.md](internal/testing.md). When you touch
@@ -110,7 +118,7 @@ and a thin wrapper, near its siblings. If you read a new struct field:
 add the offset to `LibavAbi.kt` (or `AssAbi`) from the
 oracle's output: run `tools/layout-oracle.c` against the pinned
 major's headers, and do not guess an offset. Respect the memory discipline:
-one confined arena per session, FFmpeg allocations freed through their
+one arena per session, FFmpeg allocations freed through their
 `av_*_free`, the arena only for out-params, strings and dicts. The
 known traps in [internal/ffm-bindings.md](internal/ffm-bindings.md) are
 non-negotiable.

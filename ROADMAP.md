@@ -38,15 +38,19 @@ editor may not. We are the former.
   system one. Development on Linux may use the system FFmpeg if it matches
   the pinned major.
 - **Boring beats clever.** Software decode, one memcpy per frame, no GPU
-  interop until a consumer actually needs it.
+  interop until a consumer actually needs it. (Since M27 a GPU does turn a
+  frame's planes into colour as it draws them. No texture crosses for that, so
+  the rule stands.)
 
 ## 3. Architecture
 
 ```
 skinema-core      FFM bindings + demux/decode loop + pacing primitives
-                  emits VideoFrame(buffer RGBA, width, height, ptsNanos)
+                  emits frames as RGBA, or in their planes for a reader that
+                  asks (M27), with width, height and ptsNanos
                   zero UI dependencies, usable from any frontend
-skinema-skiko     VideoFrame -> org.jetbrains.skia.Image (one memcpy)
+skinema-skiko     RGBA -> org.jetbrains.skia.Image (one memcpy), and planes ->
+                  three images under a shader
 skinema-compose   VideoSurface composable, redraws on the player's changes
 ```
 
@@ -259,14 +263,17 @@ Known traps (each verified the hard way elsewhere; do not rediscover):
 
 ```
 decode thread:  av_read_frame -> send_packet -> receive_frame (YUV)
-                -> sws_scale into a queue cell (RGBA, reused)
+                -> sws_scale into a queue cell (RGBA, reused), or the planes
+                   copied into it as they lie (M27)
 pacer thread:   wait until the head cell's pts is due -> swap its array
                 into the mailbox's writing slot -> publish
 UI side:        latest-frame mailbox; acquire the freshest; drop late
 ```
 
 - Decoded video is YUV; swscale converts to RGBA at one chokepoint. The
-  whole format zoo collapses there.
+  whole format zoo collapses there. The one format that need not go through
+  it is eight-bit 4:2:0, which is most of what there is, for a reader that
+  draws from planes (M27).
 - 1080p RGBA is ~8 MB/frame, ~250 MB/s at 30 fps, trivial memcpy
   bandwidth, but **buffers must be reused** (double/triple buffering);
   allocating per frame churns the GC.
@@ -802,7 +809,7 @@ README once the library is usable.
   beyond it). Sequence: M11 GPU decode, M12 software encode + mux, M13 GPU
   encode, M14 transcode/record; CPU decode is the existing engine.
 
-- **M11 (hardware decode): DONE, 2026-06-22. Negotiation corrected 2026-08-18, decoder choice corrected 2026-09-27.**
+- **M11 (hardware decode): DONE, 2026-06-22. Negotiation corrected 2026-08-18, decoder choice corrected 2026-09-27, contexts corrected 2026-12-25.**
   VideoDecoder grew an opt-in GPU path behind `HwAccel` (OFF default / AUTO /
   REQUIRE), threaded through FrameSources and a VideoPlayer `hardware`
   parameter; `VideoPlayer.hardwareActive` (and `FrameSource.hardwareActive`)
@@ -877,6 +884,48 @@ README once the library is usable.
   The old ROADMAP line saying the native AV1 decoder was "too slow for
   1080p" was the misreading behind all of it: that decoder is not slow, it
   cannot decode without a device.
+
+  Corrected a third time 2026-12-25, twice over, both found by running files
+  nobody had tried. A device can take a stream, initialise and then refuse
+  every picture, as an Intel GPU does with a 4:4:4 JPEG over VAAPI. avcodec
+  asks for a format again only when the initialisation fails, so the error
+  came out and AUTO failed the file. The fallback built for native AV1 covers
+  every decoder now, the one software decode uses included. And `threads=auto`
+  had no business on a device. Frame threads run ahead of the frames handed
+  out, the one that meets a change of size destroys the driver's context, and
+  synchronising a frame decoded in it reads freed memory: a segfault that
+  took the process, found on a TS whose picture changes size. It hid because
+  it needs a reader slower than the decoder and a stretch longer than the
+  threads are ahead. A plain decode loop in C ran 3600 passes clean, and the
+  first test written for it passed with the defect in place. A device context
+  asks for slice threads now, and a stream that turns out to decode in
+  software is opened again with all of them. A third, smaller one: a 4:2:0
+  JPEG with an odd side came off the same driver stretched by a pixel. It was
+  first written down as the driver's own and only avoidable by decoding on the
+  CPU, because the ffmpeg CLI shows it too. Asking why VP9 at the same sizes was
+  right led to the surface, which is made a pixel larger now.
+
+  Corrected a fourth time the same day, by a tester who was handed the third
+  correction and asked to break it. The worst of what came back is FFmpeg's:
+  9.1's AV1 decoder looks at the pixel format alone when it decides whether to
+  keep its hwaccel, so a file that grows decodes into surfaces of the smaller
+  size, and the Iris Xe reset its video engine five times over one. The rest was
+  ours. Slice threads had cut the reads from a destroyed context from 63 in 160
+  pictures to 14 and not to none, since reordered pictures come out after the
+  change whatever the threads. The move to software after three lost pictures
+  put a new decoder between two keyframes, where dav1d and libvpx answer with an
+  error and the player failed. `hardwareActive` latched to false for good. And a
+  VP9 file in RGB came down as YUV. What the four share is that a context was
+  asked to outlive the pictures it was made for. So the shape of each keyframe
+  is read off its packet now, by libavcodec's parser, and a change of it ends the
+  context and starts another as an open would. A takeover goes back to the
+  keyframe before and skips what was shown.
+
+  The method is worth keeping. The tester wrote a VA driver that decodes nothing
+  and keeps books, on contexts, surfaces and what is read after what was freed,
+  and refuses calls on demand. It counts every time what a real driver answers
+  with a crash on some runs and not on others, and nothing reaches the GPU of
+  the machine.
 
 - **M12 (software encode + mux): DONE, 2026-06-22, and the bundle followed in M16/M18.**
   The push-side inverse of the decode pipeline. `MediaWriter`
@@ -1322,6 +1371,20 @@ README once the library is usable.
   lets the player notice and comes back when drawn. The frame checks apply
   pending snapshot changes first, so an invalidation made by writing state is
   seen too. The first three Compose tests fail against the polling surface.
+
+  A surface that comes back was found empty later (2026-12-25), and the
+  polling one had been too. The mailbox hands a frame out once, a surface that
+  returns to the layout is a new reader, and a player that is paused or at its
+  end publishes no other frame, so a tab switched away from and back showed
+  nothing until something played. Keeping the frame in the surface was no way
+  out, since what leaves the composition takes its state along, and neither was
+  publishing it again, which needs a copy or the slot the reader holds. That
+  slot is the answer: the producer stays out of it until the next take, so the
+  frame is whole in it, and `offerAgain` lets it be taken once more. The
+  subtitle overlay goes with it. A frame holder asks on its first take, so a
+  painter of a consumer's own has this as well. On Android the image itself is
+  lent a second time, and since two surfaces can hold it through a crossfade,
+  loans are counted where they used to be a set.
 
 - **M22: a hidden window is noticed, and the sound decides what stops
   (2026-09-28).** M21 left the case it named open: a window the platform
@@ -2147,6 +2210,82 @@ README once the library is usable.
   developer machine with a device is where it is held, which is where the
   Linux side was proven.
 
+- **M26: the file after this one (2026-12-24).** `setNextSource` hands over the
+  file that plays when the current one ends. The reason is the pause between two
+  songs. A queue that waits for `Ended` and answers with `setSource` cannot have
+  none: the end has to be noticed, the file opened and the sound started, and
+  the samples in between do not exist. Two commits before it had taken the
+  avoidable part out of that pause (the end was found by a poll of 100 ms, the
+  device was reopened for a file of the same shape, measured at 16 ms), and what
+  was left is the part only a file known in advance removes.
+
+  **The join is one line carrying two files**, not two lines faded or butted
+  together: the pump swaps decoders at the end of the stream and the device never
+  learns that anything happened. That puts the difficulty where hearing lags
+  writing, and the rule there is that the player speaks for what is heard. See
+  "Two files on one line" in docs/internal/threading-and-clocks.md. Held by tests
+  that compare every byte the sink was given with the two files decoded on their
+  own, so a sample lost, doubled or invented at the seam fails by content.
+
+  **Encoder padding needed nothing.** An mp3 or an aac codes whole blocks and
+  notes how much at either end is not the song. FFmpeg's demuxers and decoder
+  already drop it: two one-second mp3 files come out as exactly 88200 frames.
+
+  **With a picture the files meet at the last frame's end**, on the lap wait a
+  loop uses, because sound and picture of one file rarely end together and
+  joining the sound alone would pull them apart for the length of the next file.
+
+  Decided against: crossfading, which is an effect and a consumer's to want, and
+  a queue inside the player. One file ahead is all a seam needs, and the order,
+  the shuffle and what "next" means stay the consumer's.
+
+- **M27 (a frame can stay in its planes, 2026-12-25).** A 4K frame cost most of its time after the decode: swscale to
+  RGBA, 33 MB copied into a Skia raster, 33 MB uploaded. An eight-bit 4:2:0
+  picture is 12 MB as decoded, and a shader makes the colour while drawing.
+  `VideoPlayer.acquireFramePlanes` hands it out that way, `VideoPlanesImage`
+  draws it, and the desktop surface does both. Numbers and what it costs are in
+  section 13, under the interop entry this grew out of.
+
+  **A second output, not a replacement.** `acquireFrame` still promises RGBA,
+  because that is what a consumer with a texture and no shader needs, and it is
+  what everything that is not eight-bit 4:2:0 arrives as anyway. The last call
+  made decides what the decode thread makes next, so nothing is made twice, and
+  each slot carries a tag that says what its bytes are. The tag travels with
+  the array through the queue and the mailbox, since sizes alone can coincide.
+  The desktop surface takes planes by default. `-Dskinema.planes=false` is the
+  way back, for comparing the two and for a Skia backend that will not run the
+  shader.
+
+  **The buffers are reused, and that changes what a borrow means.** Memory
+  taken fresh for each frame cost more than the copy into it. So a frame's
+  planes live in one of three sets written in turn, a set being free once
+  neither the current frame nor the drawing thread's last one uses it. What
+  protects a recorded picture on the renderers that replay it on another thread
+  is that the surface lets the window draw one frame before it takes the next.
+
+  **Three planes, because Skiko's enum lags Skia's.** The two-channel type
+  exists under another name, and resting on that would break the day it is
+  corrected.
+
+  Reviewed by three readers, one of which only ran things. The reading found
+  that the two conversions disagreed on a range the format implies, that a
+  handover between the two kinds could draw nothing for a refresh, and that a
+  frame kept too long was a crash where the documentation promised a stale
+  picture. The running found that a wide-gamut surface got the colour
+  unconverted and that a copied frame was not the one drawn, and then, below
+  all of this, the two device defects M11 records.
+
+  The fixes for those were read again by someone else, since a fix is code
+  nobody has reviewed. The copy made through the shader took the frame under
+  the lock and drew it outside, so closing the holder meanwhile ended the
+  process, five runs of five. A frame's Skia objects belong to its last user
+  now, a draw as much as a copy. And the frame was drawn by scaling the canvas,
+  which rounded the rectangle's edges on the way down and up again and lost a
+  row of pixels where one lay on a half. The shader is scaled instead. The
+  colours held: every matrix and range against arithmetic of the tester's own
+  came out within a level, on the CPU and on the GPU, and so did every siting
+  at the picture's own size.
+
 Adoption bar (the primary consumer): the launcher takes skinema as a
 normal published dependency once 0.x is on Maven Central with bundled
 natives for its official platforms, the background harness has survived
@@ -2269,6 +2408,30 @@ decides a question of this magnitude, and the profiler evidence is what closes
 it instead. The machine's own instability is the reason, and it is recorded
 outside this file.
 
+### The same two runs for planes
+
+M27 put another holder of native memory on the screen, `VideoPlanesImage`, which
+writes three sets of buffers in turn where `VideoFrameImage` makes an image per
+frame, so what the runs above say of the one does not carry over. Both were run
+again on 2026-12-25, two hours each and side by side, 1080p30 decoded on the CPU,
+the heap capped at 256 MB, every frame in planes (214084 and 213367 of them),
+`pending` never above one.
+
+The verdict line said +33 MB with the sound off and +40 with it on, and both were
+wrong. After an hour the system had swapped 120 to 170 MB of each process out, so
+the resident set fell and climbed back, and the middle third's floor was the
+bottom of that fall. Resident and swapped together make a staircase: 384 MB from
+minute 25, 427 from minute 54, 431 at the end with the sound off, and 439, 476
+and 483 with it on.
+
+The steps are the Java heap. It is collected about once in half an hour here, each
+stretch without a collection ran a little longer than the one before, and a page
+the heap has grown onto stays. Taking off the largest heap reached so far, what is
+left keeps between 258 and 272 MB from minute 30 to the end with the sound off, and
+between 308 and 324 with it on, and a line fitted through either does not rise
+(-0.5 and -3.3 MB an hour). So nothing accumulates, and `SoakMain` counts this way
+now: swap included, the largest heap taken off.
+
 ## 12. Version pins (2026-12)
 
 | Component | Version         | Note                                   |
@@ -2340,7 +2503,12 @@ and a release that moves it says so in its notes, as 0.10.0 did.
   publish policy, where frames later than 250 ms drop unconverted, a
   starvation guard surfaces one per 150 ms, so a chase costs bare
   decode and an overloaded machine degrades to a slideshow instead of
-  a freeze.
+  a freeze. Refined 2026-12-24: the 250 ms rule answers a clock jump and
+  not a machine that decodes in time and cannot make every picture, which
+  sat at the threshold showing six frames a second with most conversions
+  thrown away. The fill side now leaves out a frame that would land after
+  its successor is due (`landsInTime`), and the slideshow is what is left
+  for a machine that cannot even decode in time.
 - ~~Whether Nexira's existing background "animated" path (Coil) migrates to
   skinema or stays separate until skinema proves itself~~ settled by the
   consumer rather than by this file, and settled the way it hoped: the two
@@ -2375,6 +2543,16 @@ and a release that moves it says so in its notes, as 0.10.0 did.
   state back to Skia is at least possible. Six Skia bumps (m144 to m150) moved
   none of it.
 
+  Read again on 0.156.1 (2026-12-24), which Compose 1.13.0 brings, and part of
+  the above no longer holds. `DirectContext.makeVulkan` and
+  `BackendRenderTarget.makeVulkan` are there, with a `VulkanMemoryAllocator`.
+  `BackendTexture` still has `makeGL` alone, `Image` still has no YUV factory,
+  and nothing in the jar draws a window through Vulkan: `SkikoProperties` reads
+  no such render API and on Linux the window is GLX. Upstream has since added
+  `BackendTexture.makeVulkan` in the graphite module (`skiko-graphite`, on
+  Central beside `skiko-ganesh`). So Skia can be given a Vulkan context of
+  one's own, and a Compose window still cannot be handed a Vulkan texture.
+
   Where it does move next is worth naming, since this entry gates on it: Skiko
   0.151.0 adds a graphite module, Skia's second-generation backend. Compose
   1.12.0 ships 0.150.1, so it is not here yet, but the version that brings it
@@ -2402,10 +2580,61 @@ and a release that moves it says so in its notes, as 0.10.0 did.
   parallel output from a module that deliberately has no UI dependency, since
   `skinema-core` emits RGBA bytes and a texture handle is not bytes.
 
-  The measurement that would settle whether it is worth doing at all, namely the
-  per-frame cost of the download plus the swscale pass against the frame budget
-  at 1080p and at 4K, has not been taken. Tracked in the interop issue, open
-  and marked for help.
+  The measurement that would settle whether it is worth doing at all was taken
+  on 2026-12-24, on an Intel Iris Xe over VAAPI, a 4K60 H.264 file, one thread:
+  the download with its wait for the device 16 to 20 ms a frame, the swscale
+  pass 36 ms from NV12 (9.5 since it goes through planar 4:2:0, see
+  docs/internal/decoding.md) and 7.5 ms from a software decoder's planar frame,
+  and the copy into the consumer's array a few more. Against a 16.7 ms budget
+  the round trip does not fit at 4K60 on that machine whichever way it is
+  converted, and at 1080p it is a quarter of all that. So what interop would
+  buy there is the download, and the conversion can be had without it.
+
+  That second half needs no texture handed across: Skia takes the planes as
+  they are (`ColorType.GRAY_8` and `R8G8_UNORM` are in the pinned jar) and a
+  `RuntimeEffect` shader does the matrix on the GPU, on every backend alike.
+  It moves the conversion off the CPU for software decode too, where it is the
+  larger part of what a 4K frame costs after the decode. Not built yet, and the
+  frame contract is RGBA bytes, so it is a second output beside that one. Next
+  in line as a prototype. The interop issue stays open for the download.
+
+  Built on 2026-12-25 (M27), and one line above turned out wrong. The pinned jar carries `R8G8_UNORM` by name and
+  refuses it: Skiko's colour type names past `RGBA_F16` do not mean what the
+  native side takes them for (the demo's `PlaneTypesMain` prints what each
+  becomes inside a shader), so the name that does behave as two bytes a pixel
+  is another one, and a path resting on that would break the day the names are
+  put right. So it is three planes, not two. An eight-bit 4:2:0 picture leaves
+  the decoder as it lies, NV12 repacked to planar by swscale on the way. Each
+  plane goes to Skia as an `ALPHA_8` image, and the shader does the matrix,
+  the range and the chroma upsampling at the stream's own siting.
+  `VideoPlayer.acquireFramePlanes` is the second output beside `acquireFrame`,
+  `VideoPlanesImage` draws it, and the desktop surface takes it unless told
+  otherwise. Everything that is not eight-bit 4:2:0 still arrives as RGBA.
+
+  Measured on the same machine and file as above, in a window on a 2560x1440
+  output, by Skiko's own frame counter. The runs were taken in pairs back to
+  back, planes against `-Dskinema.planes=false`, because another build loaded
+  the machine throughout (load 9 to 13 on 8 cores), so each pair is a ratio
+  and none of the figures is a benchmark. Software decode drew 26 and 30
+  frames a second from RGBA and 54 and 53 from planes. VAAPI drew 36 and 43
+  from RGBA and 56 and 59 from planes. With no window, a reader was handed 31
+  to 55 RGBA frames a second over three runs and 59 to 60 in planes. Under a
+  heavier load (11 to 20) software read 7 from RGBA against 16 and 25 from
+  planes, and the two VAAPI pairs read 30 against 30 and 45 against 56. So on
+  that machine
+  planes bring a 4K60 file to about its own rate in a window, on either
+  decoder, where RGBA does not.
+
+  What it costs. A picture drawn from planes is not the RGBA one to the pixel:
+  the shader interpolates chroma where swscale repeats each sample over the
+  four pixels it serves. Measured on a test pattern, that is a little over one
+  level of 255 on average at 1080p and at 4K, and as much as the whole step
+  on the pixel beside a hard edge of colour, which a small synthetic picture
+  is mostly made of (5.8 on average at 128x96). And a frame
+  drawn from planes is good for the draw that took it and no longer, since
+  its buffers are written again, where an RGBA image is a copy of its own.
+  The interop issue stays open for the download, which is what is left of
+  what a VAAPI frame costs.
 
 - TTML / SMPTE-TT / DFXP: **reachable, and deferred past 1.0 by scope rather
   than by cost.** FFmpeg has a TTML encoder and muxer and no decoder, which

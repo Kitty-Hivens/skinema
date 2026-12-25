@@ -46,11 +46,13 @@ fun nativesPlatform(): String {
         Os.MAC -> "macos"
         Os.WINDOWS -> "windows"
     }
-    val arch = when (System.getProperty("os.arch", "").lowercase()) {
-        "aarch64", "arm64" -> "arm64"
-        else -> "x64"
-    }
-    return "$os-$arch"
+    return "$os-${if (runsOnArm64()) "arm64" else "x64"}"
+}
+
+/** Whether this JVM runs on 64-bit ARM. Every other machine the bundles are built for is x64. */
+internal fun runsOnArm64(): Boolean = when (System.getProperty("os.arch", "").lowercase()) {
+    "aarch64", "arm64" -> true
+    else -> false
 }
 
 /**

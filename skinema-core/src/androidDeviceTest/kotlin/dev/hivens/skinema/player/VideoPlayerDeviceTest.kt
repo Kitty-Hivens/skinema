@@ -4,10 +4,12 @@ import dev.hivens.skinema.core.MediaClock
 import dev.hivens.skinema.libav.DeviceFixtures
 import dev.hivens.skinema.libav.HwAccel
 import dev.hivens.skinema.libav.MediaInput
+import dev.hivens.skinema.libav.MediaSource
 import dev.hivens.skinema.libav.hasHardwareDecoder
 import dev.hivens.skinema.libav.onEmulator
 import org.junit.Assume.assumeFalse
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -101,6 +103,25 @@ class VideoPlayerDeviceTest {
     }
 
     @Test
+    fun aPausedPlayerGivesItsPictureToASecondReaderThatAsks() {
+        val p = player("red-h264.mp4", startPaused = true)
+        awaitTrue(what = "Paused") { p.state == VideoPlayer.State.Paused }
+        var at = awaitFrame(p).ptsNanos
+        // Whatever else the open had on its way.
+        val settled = System.nanoTime() + 500_000_000L
+        while (System.nanoTime() < settled) {
+            p.acquireFrame()?.let { at = it.ptsNanos }
+            Thread.sleep(10)
+        }
+        p.offerAgain()
+        val again = assertNotNull(p.acquireFrame(), "the picture on screen was asked for again")
+        assertEquals(at, again.ptsNanos)
+        val c = centre(again)
+        assertTrue(c[0] > 230 && c[1] < 25 && c[2] < 25, "red, got ${c.toList()}")
+        assertNull(p.acquireFrame(), "asked for once, handed out once")
+    }
+
+    @Test
     fun anExactSeekLandsOnTheTargetAndAnInexactOneOnTheKeyframe() {
         val p = player("long-with-sound.mp4", startPaused = true)
         awaitTrue(what = "Paused") { p.state == VideoPlayer.State.Paused }
@@ -140,10 +161,13 @@ class VideoPlayerDeviceTest {
         p.setRate(2f)
         Thread.sleep(200)
         val start = p.positionNanos()
+        val since = System.nanoTime()
         Thread.sleep(1_000)
         val advanced = p.positionNanos() - start
+        // Timed rather than taken for a second: a busy emulator wakes late.
+        val passed = System.nanoTime() - since
         assertEquals(2f, p.rate)
-        assertTrue(advanced in 1_500_000_000L..2_500_000_000L, "advanced $advanced in a second at 2x")
+        assertTrue(abs(advanced - 2 * passed) < 500_000_000L, "advanced $advanced over $passed at 2x")
     }
 
     @Test
@@ -203,6 +227,13 @@ class VideoPlayerDeviceTest {
     fun aSoundFileWithSoundOffFails() {
         val p = player("sine-aac.m4a", audio = false)
         awaitTrue(what = "Failed") { p.state is VideoPlayer.State.Failed }
+    }
+
+    @Test
+    fun aFileWithNothingToShowAndNothingToHearFails() {
+        val p = player("only-subs.mkv", audio = true)
+        awaitTrue(what = "Failed") { p.state is VideoPlayer.State.Failed }
+        assertTrue("nothing to hear" in assertIs<VideoPlayer.State.Failed>(p.state).cause.message.orEmpty(), "${p.state}")
     }
 
     @Test
@@ -301,6 +332,204 @@ class VideoPlayerDeviceTest {
         val green = awaitFrame(p) { val c = centre(it); c[1] > 200 && c[0] < 40 }
         assertNotNull(green)
         assertNull(p.sourceFailure)
+    }
+
+    private fun file(name: String) = MediaInput.File(DeviceFixtures.path(name))
+
+    @Test
+    fun theNextClipFollowsWithItsOwnPictureAndMetadata() {
+        val p = player("red-h264.mp4")
+        awaitFrame(p)
+        p.setNextSource(file("green-vp9.webm"))
+        awaitTrue(what = "the hand-over") { p.nextSource != null || p.sourceFailure != null }
+        assertNull(p.sourceFailure)
+        assertNotNull(awaitFrame(p, 8_000) { val c = centre(it); c[1] > 200 && c[0] < 40 })
+        awaitTrue(what = "the next file named as the one playing") { p.source == file("green-vp9.webm") }
+        assertNull(p.nextSource)
+        assertNotNull(p.durationNanos)
+        awaitTrue(8_000, "Ended") { p.state == VideoPlayer.State.Ended }
+    }
+
+    @Test
+    fun aNextFileThatWillNotPlayIsRefusedAndTheEndIsAnEnd() {
+        // Nothing here reads the frames, and a silent player nobody watches
+        // stops itself unless told to keep time.
+        val p = player("long-with-sound.mp4", unwatched = WhenUnwatched.KeepTime)
+        awaitFrame(p)
+        p.setNextSource(MediaInput.File(Path.of("/nonexistent/skinema.mp4")))
+        awaitTrue(what = "the refusal") { p.sourceFailure != null }
+        assertNull(p.nextSource)
+        assertEquals(VideoPlayer.State.Playing, p.state)
+        awaitTrue(10_000, "Ended") { p.state == VideoPlayer.State.Ended }
+        // At the end it is played at once.
+        p.setNextSource(file("red-h264.mp4"))
+        awaitTrue(what = "the file handed over late") { p.source == file("red-h264.mp4") }
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+    }
+
+    @Test
+    fun loopingOutranksTheNextFileAndASwitchDropsIt() {
+        val p = player("red-h264.mp4", loop = true, unwatched = WhenUnwatched.KeepTime)
+        awaitFrame(p)
+        p.setNextSource(file("green-vp9.webm"))
+        awaitTrue(what = "the hand-over") { p.nextSource != null }
+        Thread.sleep(2_500)
+        assertEquals(file("red-h264.mp4"), p.source, "it loops")
+        p.setSource(file("long-with-sound.mp4"))
+        p.setNextSource(file("red-with-sound.mp4"))
+        awaitTrue(what = "the switch") { p.source == file("long-with-sound.mp4") }
+        awaitTrue(what = "the file asked for after it") { p.nextSource == file("red-with-sound.mp4") }
+        p.loop = false
+        awaitTrue(12_000, "the next file") { p.source == file("red-with-sound.mp4") }
+    }
+
+    /** A fixture as a stream that answers no read until [gate] opens. */
+    private class Gated(name: String) : MediaSource {
+        val gate = CountDownLatch(1)
+        private val inner = DeviceFixtures.memorySource(name)
+        override fun read(dst: ByteArray, offset: Int, length: Int): Int {
+            gate.await()
+            return inner.read(dst, offset, length)
+        }
+
+        override fun seek(position: Long): Long = inner.seek(position)
+        override fun size(): Long = inner.size()
+        override fun close() = gate.countDown()
+    }
+
+    @Test
+    fun aPlayerWaitingForItsNextFileCanBeTalkedOutOfIt() {
+        val p = player("sine-aac.m4a", audio = true)
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        p.setNextSource(MediaInput.Stream(Gated("sine-aac.m4a")))
+        awaitTrue(8_000, "the wait at the end") { p.nextSource != null && p.state == VideoPlayer.State.Opening }
+        p.setNextSource(null)
+        awaitTrue(what = "Ended") { p.state == VideoPlayer.State.Ended }
+        assertNull(p.nextSource)
+    }
+
+    @Test
+    fun aPausePressedWhileWaitingHoldsTheNextFile() {
+        val p = player("sine-aac.m4a", audio = true)
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        val slow = Gated("long-with-sound.mp4")
+        val next = MediaInput.Stream(slow)
+        p.setNextSource(next)
+        awaitTrue(8_000, "the wait at the end") { p.state == VideoPlayer.State.Opening }
+        p.pause()
+        slow.gate.countDown()
+        awaitTrue(12_000, "the next file, paused") { p.source == next && p.state == VideoPlayer.State.Paused }
+        val stood = p.positionNanos()
+        Thread.sleep(400)
+        assertTrue(abs(p.positionNanos() - stood) < 50_000_000, "time stands")
+        p.resume()
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+    }
+
+    @Test
+    fun theFileWaitingIsSwitchedToOnceAndASwitchBeforeItDoesNotComeBack() {
+        val p = player("long-with-sound.mp4", loop = true, unwatched = WhenUnwatched.KeepTime)
+        awaitFrame(p)
+        val next = MediaInput.Stream(DeviceFixtures.memorySource("red-with-sound.mp4"))
+        p.setNextSource(next)
+        awaitTrue(what = "the hand-over") { p.nextSource == next }
+        Thread.sleep(500)
+        // The first has to be checked, the second is open: it must not be the
+        // first that wins for having taken longer. And a second press is one.
+        p.setSource(file("green-vp9.webm"))
+        p.setSource(next)
+        p.setSource(next)
+        awaitTrue(what = "the file asked for last") { p.source == next }
+        Thread.sleep(1_500)
+        assertEquals<MediaInput>(next, p.source)
+        assertNull(p.sourceFailure, "nothing asked for was refused")
+        assertFalse(p.state is VideoPlayer.State.Failed, "${p.state}")
+        // The stream that plays cannot follow itself.
+        p.setNextSource(next)
+        awaitTrue(what = "the refusal") { p.sourceFailure != null }
+        assertNull(p.nextSource)
+        assertFalse(p.state is VideoPlayer.State.Failed, "and it plays on: ${p.state}")
+    }
+
+    @Test
+    fun aSeekAndAResumeWhileWaitingActOnTheRightFile() {
+        val p = player("sine-aac.m4a", audio = true)
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        val slow = Gated("long-with-sound.mp4")
+        val next = MediaInput.Stream(slow)
+        p.setNextSource(next)
+        awaitTrue(8_000, "the wait at the end") { p.state == VideoPlayer.State.Opening }
+        // Paused and taken back into the old file, it is that file that is paused.
+        p.pause()
+        p.seek(0)
+        awaitTrue(what = "the old file, paused") { p.state == VideoPlayer.State.Paused }
+        p.resume()
+        awaitTrue(8_000, "the wait again") { p.state == VideoPlayer.State.Opening }
+        p.pause()
+        p.resume()
+        slow.gate.countDown()
+        awaitTrue(12_000, "the next file, playing") { p.source == next && p.state == VideoPlayer.State.Playing }
+        assertTrue(p.positionNanos() < 2_000_000_000L)
+    }
+
+    @Test
+    fun handOversMadeOneAfterAnotherEndOnTheLast() {
+        val p = player("long-with-sound.mp4", loop = true, unwatched = WhenUnwatched.KeepTime)
+        awaitFrame(p)
+        repeat(3) {
+            p.setSource(file("red-with-sound.mp4"))
+            // Apart by less than the time each of them waits between two looks.
+            p.setNextSource(file("green-vp9.webm"))
+            Thread.sleep(15)
+            p.setNextSource(null)
+            Thread.sleep(15)
+            p.setNextSource(file("red-h264.mp4"))
+            awaitTrue(what = "the switch") { p.source == file("red-with-sound.mp4") }
+            awaitTrue(what = "the last hand-over") { p.nextSource == file("red-h264.mp4") }
+            Thread.sleep(300)
+            assertEquals(file("red-h264.mp4"), p.nextSource, "and none before it comes back")
+            p.setSource(file("long-with-sound.mp4"))
+            awaitTrue(what = "back") { p.source == file("long-with-sound.mp4") }
+            assertNull(p.nextSource, "a switch that took drops it")
+        }
+    }
+
+    @Test
+    fun aSoundPlayerGoesOnIntoAVideoWithoutItsPicture() {
+        val p = player("sine-aac.m4a", audio = true)
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        p.setNextSource(file("red-with-sound.mp4"))
+        awaitTrue(8_000, "the video") { p.source == file("red-with-sound.mp4") }
+        Thread.sleep(500)
+        assertNull(p.acquireFrame(), "a sound player plays a video frameless")
+    }
+
+    @Test
+    fun aHiddenVideoGoesOnIntoAForwardOnlyStreamAndComesBackWithItsPicture() {
+        val p = player("red-with-sound.mp4", audio = true, unwatched = WhenUnwatched.KeepTime)
+        awaitFrame(p)
+        val stream = MediaInput.Stream(DeviceFixtures.forwardOnlySource("live-with-sound.mkv"))
+        p.setNextSource(stream)
+        awaitTrue(what = "the hand-over") { p.nextSource == stream || p.sourceFailure != null }
+        assertNull(p.sourceFailure)
+        p.reportVisible(false)
+        awaitTrue(8_000, "the stream") { p.source == stream }
+        awaitTrue(what = "Playing") { p.state == VideoPlayer.State.Playing }
+        while (p.acquireFrame() != null) Thread.sleep(5)
+        p.reportVisible(true)
+        awaitFrame(p)
+    }
+
+    @Test
+    fun anImageFollowsAVideoAndAVideoAnImage() {
+        val p = player("red-h264.mp4")
+        awaitFrame(p)
+        p.setNextSource(file("rgb.gif"))
+        awaitFrame(p, 8_000) { it.width == 64 }
+        assertEquals(file("rgb.gif"), p.source)
+        p.setNextSource(file("green-vp9.webm"))
+        assertNotNull(awaitFrame(p, 8_000) { val c = centre(it); it.width != 64 && c[1] > 200 && c[0] < 40 })
+        assertEquals(file("green-vp9.webm"), p.source)
     }
 
     @Test

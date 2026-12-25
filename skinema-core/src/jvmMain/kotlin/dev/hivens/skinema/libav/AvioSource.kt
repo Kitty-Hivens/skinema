@@ -17,11 +17,22 @@ import java.lang.invoke.MethodHandles
  * synchronously by the demuxer. The avio bounce buffer is av_malloc'd
  * (FFmpeg may realloc it) and freed at [free] together with the context.
  *
- * The stubs live in the decoder's confined [Arena], so they outlive exactly
+ * The stubs live in the decoder's [Arena], so they outlive exactly
  * the decode session. skinema does no I/O of its own here -- every byte
  * comes from the consumer's [MediaSource].
  */
-internal class AvioSource(arena: Arena, private val source: MediaSource) {
+internal class AvioSource(
+    arena: Arena,
+    private val source: MediaSource,
+    /**
+     * Whether the demuxer may ask [source] to move. Installing the seek
+     * callback is what tells FFmpeg it can, and a demuxer that believes it
+     * reads ahead and goes back for what it skipped: on a source that then
+     * refuses, a WAV lost its first 8192 frames. The callback stays either way,
+     * since it is also how the size is asked.
+     */
+    seekable: Boolean = true,
+) {
 
     private val scratch = ByteArray(LibavAbi.AVIO_BUFFER_SIZE)
 
@@ -57,6 +68,13 @@ internal class AvioSource(arena: Arena, private val source: MediaSource) {
             throw LibavException("avio_alloc_context returned NULL")
         }
         context = ctx
+        if (!seekable) {
+            val field = ctx.reinterpret(LibavAbi.AvioContext.SEEKABLE + JAVA_INT.byteSize())
+            check(field.get(JAVA_INT, LibavAbi.AvioContext.SEEKABLE) == LibavAbi.AvioContext.AVIO_SEEKABLE_NORMAL) {
+                "AVIOContext.seekable is not where this build of the bindings expects it"
+            }
+            field.set(JAVA_INT, LibavAbi.AvioContext.SEEKABLE, 0)
+        }
     }
 
     /**
@@ -106,6 +124,9 @@ internal class AvioSource(arena: Arena, private val source: MediaSource) {
                 }
                 else -> return -1
             }
+            // FFmpeg asks for a place before the start where a file's sizes do
+            // not add up, and what a source makes of that is its own business.
+            if (target < 0) return -1
             val landed = source.seek(target)
             if (landed >= 0) position = landed
             return landed
@@ -122,6 +143,23 @@ internal class AvioSource(arena: Arena, private val source: MediaSource) {
      */
     fun throwIfFailed() {
         pendingError?.let { pendingError = null; throw it }
+    }
+
+    /**
+     * [t], or what the source raised where that is what [t] came of. A demuxer
+     * told that its bytes have ended says the data is invalid, which does not
+     * name the server that answered 404.
+     *
+     * That there is no picture stays the answer, with the source behind it. A
+     * player with sound goes on to play what had been read by then, and says
+     * what broke at the end of it.
+     */
+    fun behind(t: Throwable): Throwable {
+        val raised = pendingError?.takeIf { it !== t } ?: return t
+        pendingError = null
+        if (t is NoVideoStreamException) return t.apply { if (cause == null) initCause(raised) }
+        raised.addSuppressed(t)
+        return raised
     }
 
     /**

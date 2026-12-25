@@ -53,6 +53,8 @@ class ScriptedFrameSource(
      * [VideoPlayer.hardwareActive] is the only thing that can report it.
      */
     private val hardwareUntilFirstLoss: Boolean = false,
+    /** Called with the index of each frame as it is turned into a picture, which a skipped frame never is. */
+    private val onConvert: (Int) -> Unit = {},
 ) : FrameSource {
 
     /** Conversions that raised instead of producing pixels. */
@@ -106,6 +108,7 @@ class ScriptedFrameSource(
             lostPictures.incrementAndGet()
             throw LostPictureException("scripted lost picture at frame $lastIndex")
         }
+        onConvert(lastIndex)
         return fill(target, lastIndex)
     }
 

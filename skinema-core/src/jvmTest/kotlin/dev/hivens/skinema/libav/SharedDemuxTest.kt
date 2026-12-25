@@ -15,6 +15,50 @@ import kotlin.test.assertTrue
 /** The one demuxer a forward-only stream is read through, held to its read-ahead, parking and lanes. */
 class SharedDemuxTest {
 
+    /**
+     * A source that says how long it is and cannot go back. Taken for one that
+     * can, an Ogg was measured by a jump to its end, and the jump landed: forty
+     * seconds of it came out as one.
+     */
+    @Test
+    fun `a stream of known length that cannot go back gives all of itself`() {
+        Fixtures.assumeDecodeEnvironment()
+        val dir = Files.createTempDirectory("skinema-forward")
+        try {
+            for ((name, codec) in listOf("a.ogg" to "libvorbis", "a.opus" to "libopus", "a.ts" to "aac", "a.wav" to "pcm_s16le")) {
+                if (codec.startsWith("lib") && !Fixtures.hasCliEncoder(codec)) continue
+                val file = Fixtures.generate(
+                    dir.resolve(name), "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.3", "-t", "12", "-ac", "2", "-c:a", codec,
+                )
+                val bytes = Files.readAllBytes(file)
+                val source = object : MediaSource {
+                    var at = 0
+                    override fun read(dst: ByteArray, offset: Int, length: Int): Int {
+                        if (at == bytes.size) return -1
+                        val n = minOf(length, bytes.size - at)
+                        bytes.copyInto(dst, offset, at, at + n)
+                        at += n
+                        return n
+                    }
+
+                    override fun size(): Long = bytes.size.toLong()
+                }
+                SharedDemux.open(source).use { demux ->
+                    AudioDecoder.openLane(demux, null)!!.use { d ->
+                        var frames = 0L
+                        while (true) {
+                            val chunk = d.nextChunk() ?: break
+                            frames += chunk.byteCount / chunk.format.bytesPerFrame
+                        }
+                        assertTrue(frames in 575_000..579_000, "$name: twelve seconds, got $frames frames")
+                    }
+                }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
     private val dir: Path = Files.createTempDirectory("skinema-demux-test")
 
     @AfterTest

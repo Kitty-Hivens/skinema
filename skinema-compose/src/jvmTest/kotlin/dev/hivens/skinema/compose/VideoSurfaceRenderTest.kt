@@ -1,6 +1,9 @@
 package dev.hivens.skinema.compose
 
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
@@ -9,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.use
+import dev.hivens.skinema.ass.Ass
 import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.player.VideoPlayer
 import org.jetbrains.skia.Image
@@ -322,6 +326,24 @@ class VideoSurfaceRenderTest {
         return hasInvalidations()
     }
 
+    /**
+     * [asksForFrame] for a test that nothing asks. The scene answers yes for a
+     * coroutine queued or running as well as for a frame, and a surface at
+     * rest still has timers that wake it, so on a loaded machine the plain
+     * question catches one of those in passing. The two part on their own: a
+     * coroutine runs and is gone, and a frame stays asked for until somebody
+     * draws it, which nobody does here.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun ImageComposeScene.keepsAskingForFrame(): Boolean {
+        val deadline = System.currentTimeMillis() + 500
+        while (asksForFrame()) {
+            if (System.currentTimeMillis() >= deadline) return true
+            Thread.sleep(1)
+        }
+        return false
+    }
+
     private fun redAt(image: Image, x: Int, y: Int): Boolean {
         val argb = image.peekPixels()?.getColor(x, y) ?: return false
         return (argb shr 16) and 0xFF > 150 && (argb shr 8) and 0xFF < 90 && argb and 0xFF < 90
@@ -362,7 +384,7 @@ class VideoSurfaceRenderTest {
                 val settleDeadline = System.currentTimeMillis() + 2_000
                 var quietSince = System.currentTimeMillis()
                 while (System.currentTimeMillis() < settleDeadline) {
-                    if (scene.asksForFrame()) {
+                    if (scene.keepsAskingForFrame()) {
                         scene.render(frame)
                         frame += 16_000_000L
                         quietSince = System.currentTimeMillis()
@@ -401,7 +423,7 @@ class VideoSurfaceRenderTest {
                 scene.render(frame)
                 frame += 16_000_000L
                 Thread.sleep(300)
-                assertFalse(scene.asksForFrame(), "nothing changed, so nothing may ask for a frame")
+                assertFalse(scene.keepsAskingForFrame(), "nothing changed, so nothing may ask for a frame")
             }
         }
     }
@@ -448,6 +470,194 @@ class VideoSurfaceRenderTest {
                 // stays far below the several hundred refreshes on offer.
                 assertTrue(renders in 5..60, "expected about twenty frames asked for in two seconds, saw $renders")
             }
+        }
+    }
+
+    /**
+     * The first picture a surface shows was decoded before anything had asked
+     * the player for planes, and is RGBA. The ones after it arrive in planes
+     * and go through a shader, which is another draw altogether and has to
+     * put the same picture on the canvas: planes taken in the wrong order turn
+     * red into blue, and a matrix or a range read wrongly dims it.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `the picture stays the picture once its frames arrive in planes`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClipAt(fps = 10, seconds = 10)
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        fun pureRedAt(image: Image, x: Int, y: Int): Boolean {
+            val argb = image.peekPixels()?.getColor(x, y) ?: return false
+            return (argb shr 16) and 0xFF > 235 && (argb shr 8) and 0xFF < 20 && argb and 0xFF < 20
+        }
+
+        VideoPlayer(MediaInput.File(video), loop = true).use { player ->
+            ImageComposeScene(64, 64, Density(1f)) {
+                VideoSurface(player, Modifier.size(64.dp))
+            }.use { scene ->
+                var frame = 0L
+                var painted = false
+                val paintDeadline = System.currentTimeMillis() + 20_000
+                while (!painted && System.currentTimeMillis() < paintDeadline) {
+                    painted = redAt(scene.render(frame), 32, 32)
+                    frame += 16_000_000L
+                    Thread.sleep(8)
+                }
+                assertTrue(painted, "playback must reach the screen first")
+
+                // Fifteen pictures on, which at ten a second is well past
+                // anything decoded before the surface took its first.
+                var renders = 0
+                val deadline = System.currentTimeMillis() + 20_000
+                while (renders < 15 && System.currentTimeMillis() < deadline) {
+                    if (scene.asksForFrame()) {
+                        val image = scene.render(frame)
+                        assertTrue(
+                            pureRedAt(image, 32, 32) && pureRedAt(image, 1, 1) && pureRedAt(image, 62, 62),
+                            "render $renders after the first lost the picture, the centre is ${image.peekPixels()?.getColor(32, 32)?.toUInt()?.toString(16)}",
+                        )
+                        renders++
+                    }
+                    frame += 16_000_000L
+                    Thread.sleep(8)
+                }
+                assertTrue(renders >= 15, "only $renders frames were asked for, state ${player.state}")
+            }
+        }
+    }
+
+    /** Whether the surface is in the layout: what a tab, a list or a dialog switches in an application. */
+    private class Layout {
+        var shown by mutableStateOf(true)
+    }
+
+    /** Renders until [condition] holds for what was drawn, for ten seconds at most. Answers whether it did. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun ImageComposeScene.drawUntil(from: Long, condition: (Image) -> Boolean): Pair<Boolean, Long> {
+        var frame = from
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            Snapshot.sendApplyNotifications()
+            val held = condition(render(frame))
+            frame += 16_000_000L
+            if (held) return true to frame
+            Thread.sleep(8)
+        }
+        return false to frame
+    }
+
+    /**
+     * Takes the surface out of the layout and puts it back, twice, on a player
+     * that publishes nothing meanwhile. [drawn] tells the picture from an empty
+     * canvas.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun ImageComposeScene.leaveAndReturn(layout: Layout, player: VideoPlayer, drawn: (Image) -> Boolean) {
+        var (painted, frame) = drawUntil(0L, drawn)
+        assertTrue(painted, "the picture must be on screen before the surface leaves, state ${player.state}")
+        repeat(2) { round ->
+            // Everything still in the mailbox is taken by the surface that is
+            // leaving, or the one that comes back would find it there.
+            repeat(30) {
+                Snapshot.sendApplyNotifications()
+                render(frame)
+                frame += 16_000_000L
+                Thread.sleep(10)
+            }
+            layout.shown = false
+            val left = drawUntil(frame) { it.peekPixels()?.getColor(32, 32) == 0 }
+            assertTrue(left.first, "round $round: a surface that has left draws nothing")
+            layout.shown = true
+            val back = drawUntil(left.second, drawn)
+            assertTrue(back.first, "round $round: the surface came back to an empty canvas, state ${player.state}")
+            frame = back.second
+        }
+    }
+
+    /**
+     * A surface that leaves the layout while its player stays: a tab switched
+     * away from and back. The surface that comes back is a new one, the frame
+     * on screen went to the old one, and a player that stands still publishes
+     * no other. It drew nothing until something played.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `a surface that comes back to a paused player draws its picture`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClip()
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        VideoPlayer(MediaInput.File(video), startPaused = true).use { player ->
+            val layout = Layout()
+            ImageComposeScene(64, 64, Density(1f)) {
+                if (layout.shown) VideoSurface(player, Modifier.size(64.dp))
+            }.use { scene -> scene.leaveAndReturn(layout, player) { redAt(it, 32, 32) } }
+        }
+    }
+
+    /** The same at the end of a file that was played, whose last frame arrived in planes. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `a surface that comes back to an ended player draws its last picture`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClip()
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        VideoPlayer(MediaInput.File(video), loop = false).use { player ->
+            val layout = Layout()
+            ImageComposeScene(64, 64, Density(1f)) {
+                if (layout.shown) VideoSurface(player, Modifier.size(64.dp))
+            }.use { scene -> scene.leaveAndReturn(layout, player) { redAt(it, 32, 32) && player.state is VideoPlayer.State.Ended } }
+        }
+    }
+
+    /**
+     * The words on a paused picture come back with it. They are published
+     * once, like a frame, and the size the surface asks for them in is the
+     * size they are in already, so nothing else would make them again.
+     *
+     * A shape and not a word, since a shape needs no font and a runner may
+     * have none.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `a surface that comes back to a paused player draws the subtitles on it`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClip()
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+        assumeTrue(Ass.available, "no libass, so nothing renders the track")
+        val square = dir.resolve("square.ass")
+        Files.writeString(
+            square,
+            """
+            [Script Info]
+            ScriptType: v4.00+
+            PlayResX: 64
+            PlayResY: 64
+
+            [V4+ Styles]
+            Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+            Style: Default,sans-serif,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:00.00,0:00:09.00,Default,,0,0,0,,{\an7\pos(0,0)\p1}m 0 0 l 16 0 16 16 0 16{\p0}
+            """.trimIndent() + "\n",
+        )
+
+        fun whiteAt(image: Image, x: Int, y: Int): Boolean {
+            val argb = image.peekPixels()?.getColor(x, y) ?: return false
+            return (argb shr 16) and 0xFF > 200 && (argb shr 8) and 0xFF > 200 && argb and 0xFF > 200
+        }
+
+        VideoPlayer(MediaInput.File(video), startPaused = true).use { player ->
+            val track = player.addExternalSubtitles(square).single()
+            player.selectSubtitleTrack(track.id)
+            val layout = Layout()
+            ImageComposeScene(64, 64, Density(1f)) {
+                if (layout.shown) VideoSurface(player, Modifier.size(64.dp))
+            }.use { scene -> scene.leaveAndReturn(layout, player) { redAt(it, 48, 48) && whiteAt(it, 8, 8) } }
         }
     }
 

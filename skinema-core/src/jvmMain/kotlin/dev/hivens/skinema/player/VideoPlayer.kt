@@ -7,6 +7,8 @@ import dev.hivens.skinema.audio.ChannelPreference
 import dev.hivens.skinema.audio.JavaSoundSink
 import dev.hivens.skinema.audio.PcmFormat
 import dev.hivens.skinema.audio.PcmSink
+import dev.hivens.skinema.audio.PreparedSound
+import dev.hivens.skinema.audio.prepareSound
 import dev.hivens.skinema.core.AudioClock
 import dev.hivens.skinema.core.MediaClock
 import dev.hivens.skinema.core.PlaybackClock
@@ -16,6 +18,7 @@ import dev.hivens.skinema.libav.Chapter
 import dev.hivens.skinema.libav.FrameSource
 import dev.hivens.skinema.libav.FrameSources
 import dev.hivens.skinema.libav.HwAccel
+import dev.hivens.skinema.libav.LibavException
 import dev.hivens.skinema.libav.LostPictureException
 import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.libav.MediaSource
@@ -24,6 +27,7 @@ import dev.hivens.skinema.libav.ResolvedInput
 import dev.hivens.skinema.libav.SubtitleTrack
 import dev.hivens.skinema.libav.discard
 import dev.hivens.skinema.libav.VideoDecoder
+import dev.hivens.skinema.libav.YuvPlanes
 import dev.hivens.skinema.libav.openFrames
 import dev.hivens.skinema.libav.probeSubtitleFile
 import dev.hivens.skinema.libav.resolve
@@ -31,7 +35,10 @@ import dev.hivens.skinema.libav.settle
 import dev.hivens.skinema.subtitles.SubtitleOverlay
 import dev.hivens.skinema.subtitles.SubtitlePipeline
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -52,7 +59,8 @@ import kotlin.math.abs
  * reads [state] for lifecycle.
  *
  * Everything libav happens on the decode thread, open and close
- * included: the decoder's arena is confined to it (the pacer touches
+ * included, but for a file that is not playing yet, which is opened beside
+ * it (see [NextSource]) and handed over (the pacer touches
  * only heap arrays, the clock, and the mailbox). Open failures
  * therefore surface as [State.Failed] rather than a constructor throw --
  * the fail-closed path (ROADMAP.md section 2) a consumer answers with a
@@ -197,7 +205,7 @@ actual class VideoPlayer internal constructor(
     ) : this(
         input, loop, audio, explicitClock, sink, readAheadFrames, audioTrack, unwatched,
         startPaused, volume, audioChannels,
-        { it.openFrames(hardware) },
+        { it.openFrames(hardware, movable = true) },
     )
 
     actual sealed interface State {
@@ -235,6 +243,15 @@ actual class VideoPlayer internal constructor(
             internal set
         actual var rgba = ByteArray(size)
             internal set
+
+        /**
+         * What [rgba] holds when it is not RGBA: the picture in the three
+         * planes it was decoded into, which [YuvPlanes] lays out and
+         * describes. Null for RGBA, which is all [acquireFrame] hands out.
+         * Only [acquireFramePlanes] returns a slot with this set.
+         */
+        var planes: YuvPlanes? = null
+            internal set
     }
 
     private sealed interface Command {
@@ -259,6 +276,16 @@ actual class VideoPlayer internal constructor(
          */
         data object Revive : Command
         data class SetSource(val input: MediaInput) : Command
+        data class SetNext(val input: MediaInput?) : Command
+
+        /** The next file finished opening, or was refused. Which one is asked of [upcoming] itself. */
+        data object NextReady : Command
+
+        /** The sound side has gone on into the next file, whose sound [sound] is. */
+        data class SourceAdvanced(val sound: PreparedSound) : Command
+
+        /** What the sound side made of a file it was asked for back. */
+        data class NextTakenBack(val going: NextSource, val fate: AudioPipeline.NextFate) : Command
         data object Close : Command
 
         /**
@@ -278,6 +305,13 @@ actual class VideoPlayer internal constructor(
          * behind it, and the lap wait handles them as it polls.
          */
         data object RoomFreed : Command
+
+        /**
+         * The sound of a frameless player ran out. A wake like [RoomFreed],
+         * and for the same reason: found by a poll, the end of a song is late
+         * by the poll, and that lateness is silence before the next one.
+         */
+        data object SoundEnded : Command
     }
 
     @Volatile
@@ -413,7 +447,8 @@ actual class VideoPlayer internal constructor(
      * Read off the frames, not off the request: a device can open and the
      * hwaccel still fail to initialise for the stream, and until a frame has
      * come back there is nothing to read. So this can go true at the open and
-     * false again once decoding starts.
+     * false again once decoding starts, and a file that changes on the way can
+     * leave the GPU for a stretch and return to it.
      */
     @Volatile
     actual var hardwareActive: Boolean = false
@@ -517,7 +552,13 @@ actual class VideoPlayer internal constructor(
                 // queued -- the decode thread is inside the video open at that
                 // moment, released by the very clock this pipeline published.
                 startPaused = startPaused,
+                awaitPicture = !startPaused,
                 channelPreference = audioChannels,
+                // Frameless alone: a landing reads the head of the queue for
+                // the seek that supersedes it, and a wake there would hide one.
+                onEnded = { if (frameless) commands.put(Command.SoundEnded) },
+                repeats = { this.loop && seekable },
+                onAdvanced = { commands.put(Command.SourceAdvanced(it)) },
             )
         } else {
             null
@@ -601,6 +642,15 @@ actual class VideoPlayer internal constructor(
     @Volatile
     private var lastPublishGapNanos = 0L
 
+    // The pts of the frame decoded before this one, which with this one's says
+    // how long a frame stays up. Owned by the decode thread.
+    private var decodedBeforePts = Long.MIN_VALUE
+
+    // What turning a frame into a picture has been costing: the conversion, and
+    // on a GPU the wait for the device and the download before it. Smoothed.
+    // Owned by the decode thread.
+    private var pictureCostNanos = 0L
+
     // Decode ran out of stream but the pacer may still hold the tail;
     // the EOF actions (loop wrap, park, Ended) wait for that drain.
     private var eofPending = false
@@ -617,6 +667,50 @@ actual class VideoPlayer internal constructor(
      * the previous call (keep showing what you have).
      */
     actual fun acquireFrame(): FrameSlot? {
+        planesWanted = false
+        val slot = takeFreshest() ?: return null
+        val planes = slot.planes
+        if (planes != null) {
+            // Decoded while this player's frames were being taken as planes.
+            // RGBA is what this call promises, so the frame becomes that here,
+            // once: the frames decoded from now on arrive converted.
+            val rgba = ByteArray(slot.width * slot.height * 4)
+            planes.toRgba(slot.width, slot.height, slot.rgba, rgba)
+            slot.rgba = rgba
+            slot.planes = null
+            lateConversions++
+        }
+        return slot
+    }
+
+    /**
+     * [acquireFrame] for a consumer that draws on a GPU: the freshest frame,
+     * with its picture left in the planes it was decoded into wherever that
+     * can be done, or null when nothing newer arrived.
+     *
+     * [FrameSlot.planes] says which it is. Set, the slot's bytes are the
+     * planes it describes, and turning them into colour is the consumer's,
+     * which a shader does for nothing. That is the point: converting a picture
+     * to RGBA on the CPU and moving the result is most of what a large frame
+     * costs, and at 4K the planes are 12 MB where the RGBA is 33. Null, the
+     * slot holds RGBA exactly as [acquireFrame] hands it out, which is what
+     * every picture that is not eight-bit 4:2:0 still arrives as: ten bits,
+     * 4:2:2 and 4:4:4, anything with an alpha plane, HDR, a GIF.
+     *
+     * Which of the two calls was made last is what the decoder makes next, so
+     * a consumer takes its frames through one of them. The first frames after
+     * a change of mind can still be of the other kind: this call says so
+     * through [FrameSlot.planes], and [acquireFrame] converts them.
+     *
+     * Shares the mailbox with [acquireFrame]: one reader per player, either
+     * way. Desktop only.
+     */
+    fun acquireFramePlanes(): FrameSlot? {
+        planesWanted = true
+        return takeFreshest()
+    }
+
+    private fun takeFreshest(): FrameSlot? {
         // The read IS the signal, so it is taken before the frame: a consumer
         // that polls and gets null is still watching, and one that stopped
         // polling is what this notices.
@@ -625,6 +719,38 @@ actual class VideoPlayer internal constructor(
         if (!presenting && !presentingSaid && !visibilityReported) submit(Command.Revive)
         return buffer?.acquire()
     }
+
+    /**
+     * Has the next [acquireFrame] or [acquireFramePlanes] answer with the
+     * frame on screen, though it was taken before, and the next
+     * [acquireSubtitles] with the overlay on it. Anything newer comes instead.
+     *
+     * For a reader that takes over from another: a window opened anew, a
+     * surface back in the layout. Each frame is handed out once, so without
+     * this a reader new to a paused or an ended player gets nothing until
+     * something is published, which can be never. Called once, before the
+     * first take. The reader before it has to be done with its slot, which is
+     * the one handed out here.
+     *
+     * A frameless player, or one that has published nothing yet, has nothing
+     * to offer again. [changeCount] does not move: nothing has changed.
+     */
+    actual fun offerAgain() {
+        buffer?.offerAgain()
+        subtitlePipeline?.offerAgain()
+    }
+
+    // Whether the reader takes planes: what the last acquire call was. Read
+    // by the decode thread as it turns a frame into a picture.
+    @Volatile
+    private var planesWanted = false
+
+    // How many frames [acquireFrame] has had to convert itself. A few for
+    // each change of reader and none in between, which is how a test tells
+    // that a reader of RGBA is not being served the slow way.
+    @Volatile
+    internal var lateConversions = 0
+        private set
 
     // Guards [changes] for the waiters in [awaitChange]. Held only for a bump
     // or a wait, never around anything that calls out.
@@ -637,8 +763,8 @@ actual class VideoPlayer internal constructor(
     /**
      * How many times something a picture depends on has changed: a frame
      * published into the mailbox, a subtitle overlay published, a subtitle
-     * track selected or dropped, [state] moving, a [setSource] refused. Only
-     * ever grows.
+     * track selected or dropped, [state] moving, a [setSource] refused, a file
+     * starting, a next one handed over, taken back or refused. Only ever grows.
      *
      * The read half of [awaitChange], and the way to know that anything above
      * is worth looking at without looking at it on every frame of a display
@@ -949,7 +1075,49 @@ actual class VideoPlayer internal constructor(
             input.discard()
             return
         }
-        submit(Command.SetSource(input))
+        if (!accepted(Command.SetSource(input))) input.discard()
+    }
+
+    /**
+     * The file that plays when this one ends, or null when nothing was handed
+     * over. Null again once it plays, which is when [source] names it.
+     */
+    @Volatile
+    actual var nextSource: MediaInput? = null
+        private set
+
+    /**
+     * Hands over the file to go on to when this one ends, or takes it back with
+     * null. The seam a queue is built on when a pause between two files would
+     * be heard: an album mixed to run together, a set of clips.
+     *
+     * It is opened now, on a thread of its own, and refused now: one that will
+     * not play in a player of this shape puts the cause in [sourceFailure] and
+     * [nextSource] goes back to null, with this file still to run.
+     *
+     * With sound alone, the next file's first sample goes to the device right
+     * behind this one's last, wherever the line can carry both (the same rate,
+     * channels and sample format). [source], the metadata and the position turn
+     * over when the device gets there rather than when the samples were
+     * written, and [state] stays [State.Playing]. A file of another shape needs
+     * the line opened again, and with a picture the files meet at the end of
+     * the last frame: neither opens anything then, since it is open already.
+     *
+     * [loop] outranks it: a lap turns for as long as looping is on, and the
+     * next file waits for the end that comes after. A [setSource] that takes
+     * drops the one handed over before it, and a refused one leaves it. A
+     * player standing at [State.Ended] plays it at once, so handing it over a
+     * moment too late costs the pause and not the file.
+     *
+     * When it starts, [changeCount] moves and [nextSource] is null again, which
+     * is the moment to hand over the one after it.
+     */
+    actual fun setNextSource(input: MediaInput?) {
+        if (closing || !thread.isAlive) {
+            input?.discard()
+            return
+        }
+        if (!accepted(Command.SetNext(input))) input?.discard()
     }
 
     /**
@@ -959,7 +1127,7 @@ actual class VideoPlayer internal constructor(
      * refused and the current one plays on.
      */
     actual fun selectAudioTrack(streamIndex: Int) {
-        audioPipeline?.selectTrack(streamIndex)
+        audioPipeline?.selectTrack(streamIndex, advancesSeen)
     }
 
     /**
@@ -1093,8 +1261,33 @@ actual class VideoPlayer internal constructor(
      * one node, which is the difference between a leak and a straggler.
      */
     private fun submit(command: Command) {
-        if (closing || !thread.isAlive) return
+        accepted(command)
+    }
+
+    /** [submit], answering whether there was anybody to take it. */
+    private fun accepted(command: Command): Boolean {
+        if (closing || !thread.isAlive) return false
         commands.put(command)
+        // The thread drains the queue as its last act, which this can cross.
+        if (!thread.isAlive) discardQueued()
+        return true
+    }
+
+    /** Closes the streams of files asked for that nothing is going to open. */
+    private fun discardQueued() {
+        var left = commands.poll()
+        while (left != null) {
+            when (val asked = left) {
+                is Command.SetSource -> asked.input.discard()
+                is Command.SetNext -> asked.input?.discard()
+                is Command.NextTakenBack -> {
+                    takenBack -= asked.going
+                    asked.going.discard(soundTaken = asked.fate != AudioPipeline.NextFate.RETURNED)
+                }
+                else -> {}
+            }
+            left = commands.poll()
+        }
     }
 
     /**
@@ -1128,6 +1321,9 @@ actual class VideoPlayer internal constructor(
         // would sit unread behind it. Breaking the reads waits for nothing.
         resolved.interrupt()
         released.forEach { it.interrupt() }
+        upcoming?.interrupt()
+        switching?.interrupt()
+        takenBack.forEach { it.interrupt() }
         // Told from here rather than left to the decode thread, so their exits
         // overlap with its own -- and so a decode thread still inside an open
         // does not hold the announcement for the length of one.
@@ -1170,8 +1366,16 @@ actual class VideoPlayer internal constructor(
         resolved.close()
         released.forEach { it.close() }
         released.clear()
-        pendingSourceSwitch?.discard()
-        pendingSourceSwitch = null
+        // Files asked for behind the close: nothing is going to read the
+        // command, and the stream it carries is still this player's to close.
+        // First, since an answer about a file taken back says whose it is.
+        discardQueued()
+        switching?.discard()
+        switching = null
+        upcoming?.discard(soundTaken = nextOffered)
+        upcoming = null
+        takenBack.forEach { it.discard(soundTaken = true) }
+        takenBack.clear()
     }
 
     private fun joinWithin(thread: Thread?, deadlineNanos: Long) {
@@ -1185,6 +1389,16 @@ actual class VideoPlayer internal constructor(
     // -- Decode thread --------------------------------------------------------
 
     private fun run() {
+        try {
+            play()
+        } finally {
+            // Commands go on arriving until the thread is seen to have gone, a
+            // failed player's for as long as its teardown takes.
+            discardQueued()
+        }
+    }
+
+    private fun play() {
         // The audio thread reports whether this file has sound; that
         // decides whose clock rules before any pacing starts.
         val audioClock = audioPipeline?.let { pipe ->
@@ -1231,7 +1445,22 @@ actual class VideoPlayer internal constructor(
             // promises it degrades to silent playback on the wall clock and
             // runs the usual lifecycle. Asking only for audio to have been
             // REQUESTED separates the two.
-            if (audioPipeline != null && t is NoVideoStreamException) {
+            //
+            // A file that gives neither is no file to play. Ended is what it used
+            // to read, as if it had been heard to its end, and the sound side had
+            // gone with it: every file after it played on in silence, with
+            // nothing anywhere to say so.
+            val unheard = if (t is NoVideoStreamException) audioPipeline?.nothingToHear else null
+            if (closing) {
+                // What broke is the read a close broke out of.
+                Debug.trace("opening a file the player was closed during", t)
+                tearDownSides()
+                publishState(State.Closed)
+            } else if (unheard != null) {
+                val why = LibavException("${resolved.label} gives nothing to show and nothing to hear: ${unheard.message}")
+                publishState(State.Failed(why.apply { initCause(unheard) }))
+                tearDownSides()
+            } else if (audioPipeline != null && t is NoVideoStreamException) {
                 // No video stream: frameless mode, with or without sound.
                 frameless = true
                 durationNanos = audioPipeline.durationNanos
@@ -1254,18 +1483,19 @@ actual class VideoPlayer internal constructor(
                     enterFramelessStart()
                     while (true) {
                         framelessLoop()
-                        val wanted = pendingSourceSwitch ?: break
-                        pendingSourceSwitch = null
-                        // A close read at the top of the loop leaves the switch
-                        // standing behind it; going through with it here would
-                        // spend the teardown's budget opening a file nobody is
-                        // going to hear.
                         if (closing || state is State.Failed) break
-                        switchFramelessSource(wanted)
+                        if (switchIsReady()) {
+                            performSwitchFrameless()
+                        } else if (goToNext) {
+                            goToNext = false
+                            playNextFrameless()
+                        } else {
+                            break
+                        }
                     }
                     framelessReturned = true
                 } catch (framelessFailure: Throwable) {
-                    publishState(State.Failed(framelessFailure))
+                    if (closing) framelessReturned = true else publishState(State.Failed(framelessFailure))
                 }
                 tearDownSides()
                 // After the device, for the reason the framed path gives.
@@ -1305,21 +1535,28 @@ actual class VideoPlayer internal constructor(
                 isDaemon = true
                 start()
             }
-            if (ownsClock) clock.start(0)
-            if (startPaused) enterStartPaused(current) else publishState(State.Playing)
+            if (startPaused) {
+                if (ownsClock) clock.start(0)
+                enterStartPaused(current)
+            } else {
+                enterStart(current)
+            }
             while (true) {
                 decodeLoop(current)
-                val wanted = pendingSourceSwitch ?: break
-                pendingSourceSwitch = null
-                // A close read at the top of the loop leaves the switch
-                // standing behind it; going through with it here would spend
-                // the teardown's budget opening a file nobody is going to see.
                 if (closing || state is State.Failed) break
-                current = switchSource(current, wanted)
+                current = if (switchIsReady()) {
+                    performSwitch(current)
+                } else if (goToNext) {
+                    goToNext = false
+                    playNext(current)
+                } else {
+                    break
+                }
             }
             loopReturned = true
         } catch (t: Throwable) {
-            publishState(State.Failed(t))
+            // A close breaks a read that is stuck, and the read then throws.
+            if (closing) loopReturned = true else publishState(State.Failed(t))
         } finally {
             val deadline = teardownDeadline()
             queue.close()
@@ -1364,94 +1601,549 @@ actual class VideoPlayer internal constructor(
     }
 
     /**
-     * Puts another file on this player, keeping everything built around it.
+     * Asks for another file, on the decode thread. It is opened beside the one
+     * playing, which plays on until the new one has given its first picture and
+     * its first samples.
      *
-     * Open-new-before-close-old, the rule the audio side's track switch already
-     * keeps: a file that will not open leaves the one playing alone, and the
-     * consumer reads the refusal off [sourceFailure]. Nothing else is touched
-     * until the new file is in hand, the sound above all -- told first, a
-     * refusal would have taken the sound of the file still playing with it.
+     * Open-new-before-close-old, the rule the audio side's track switch keeps:
+     * a file that will not open leaves the one playing alone, and the consumer
+     * reads the refusal off [sourceFailure]. In hand means that something came
+     * out of it, not that it opened. A file can open and then refuse its first
+     * frame: a stream the decoder cannot read, a hardware policy of REQUIRE on a
+     * device that hands decoding back to the CPU, a GPU that takes AV1 at the
+     * open and refuses it at the first packet.
      *
-     * In hand means a picture came out of it, not that it opened. A file can
-     * open and then refuse its first frame: a stream the decoder cannot read, a
-     * hardware policy of REQUIRE on a device that hands decoding back to the
-     * CPU, a GPU that takes AV1 at the open and refuses it at the first packet.
-     * Decoded after the sound had been switched and the old file closed, that
-     * refusal had nothing left to fall back to, so it failed the whole player
-     * where a file that would not open costs only itself. The first frame is
-     * decoded here instead, bare, and converted once the switch has gone
-     * through. Nothing decodes between the two.
-     *
-     * The sound is then waited for, because the new file's tracks and duration
-     * are read off the audio side: published without the wait, they would be
-     * the last file's.
+     * Beside, because an open takes as long as the stream behind it. Done on
+     * this thread it left the player deaf for all of that: to a pause, to a
+     * better idea, and to a consumer that had given up on the file.
      */
-    private fun switchSource(old: FrameSource, wanted: MediaInput): FrameSource {
-        var input: ResolvedInput? = null
-        val next = try {
-            val r = wanted.resolve()
-            input = r
-            frameSourceFactory(r)
-        } catch (t: Throwable) {
-            input?.release()
-            sourceFailure = t
-            // A refusal changes no state, and a queue reads it off
-            // [sourceFailure]: without this, one waiting on the change count
-            // would not hear it.
-            noteChange()
+    private fun applySwitch(wanted: MediaInput) {
+        if (switching?.wanted == wanted) return
+        if (alreadyPlaying(wanted)) return
+        switching?.discard()
+        // What was to follow the file being left goes with it, once this takes.
+        val going = upcoming
+        if (going != null && going.wanted == wanted) {
+            // It is this request that [sourceFailure] speaks for from here on.
+            going.order = ++filesAsked
+            when (takeNextBack(going, STALLED_NEXT_BUDGET_MS)) {
+                // It was asked for as it began, and it is playing from its start.
+                AudioPipeline.NextFate.PLAYING -> {
+                    switching = null
+                    return
+                }
+                // Open already, so this is the switch without the wait.
+                AudioPipeline.NextFate.RETURNED -> {
+                    switching = going
+                    leaveNext()
+                    nextSource = null
+                }
+                AudioPipeline.NextFate.GONE -> {
+                    forgetNext()
+                    going.discard(soundTaken = true)
+                    switching = openAhead(wanted)
+                }
+                null -> {
+                    switching = null
+                    if (closing) return
+                    // The sound side is stuck reading it, a stream that gave its
+                    // start and nothing since. Waiting for that is for the
+                    // stream to end, not for this player.
+                    dropNext()
+                    reportRefusal(LibavException("the stream handed over has stalled"), going.order)
+                    return
+                }
+            }
+        } else {
+            switching = openAhead(wanted)
+        }
+        staleNext = upcoming
+        // Standing at an end this is what comes next, and it reads as an opening
+        // rather than as an end nobody has answered.
+        if (state is State.Ended) hold()
+    }
+
+    /**
+     * Refuses the stream that is playing as the one to play next. It is read as
+     * it plays and can be read once, and a second reader would take the bytes
+     * from the first and close them under it.
+     */
+    private fun alreadyPlaying(wanted: MediaInput): Boolean {
+        if (wanted !is MediaInput.Stream || wanted != source) return false
+        reportRefusal(LibavException("this stream is the one playing, and a stream plays once"), ++filesAsked)
+        return true
+    }
+
+    /** The same for a stream a switch is on its way to. */
+    private fun alreadySwitchingTo(wanted: MediaInput.Stream): Boolean {
+        if (switching?.wanted != wanted) return false
+        reportRefusal(LibavException("this stream is being switched to, and a stream plays once"), ++filesAsked)
+        return true
+    }
+
+    private fun openAhead(wanted: MediaInput) =
+        NextSource(wanted, ++filesAsked, picture = !frameless, sound = audioPipeline != null, frameSourceFactory) {
+            commands.put(Command.NextReady)
+        }
+
+    /** Whether the file a [setSource] asked for has finished opening, or refused to. */
+    private fun switchIsReady(): Boolean = switching?.ready?.isDone == true
+
+    /** Makes the switch asked for. Answers what plays from here: the new file, or [old] where it was refused. */
+    private fun performSwitch(old: FrameSource): FrameSource {
+        val going = switching ?: return old
+        openFailureOf(going)?.let {
+            refuseSwitch(it, going.order)
             return old
         }
-        // Null is a file with no pictures in it, which is not a refusal: the
-        // EOF path decides what it means once the switch has gone through.
-        val opened = checkNotNull(input)
-        val first = try {
-            next.nextFrame(convert = false)
-        } catch (t: Throwable) {
-            runCatching { next.close() }
-                .onFailure { Debug.trace("closing a source that refused its first frame", it) }
-            opened.release()
-            sourceFailure = t
-            noteChange()
-            return old
-        }
+        switching = null
+        val taken = going.take()
         // Where the player was is where it goes back to. One standing at the
         // end of a file is one a queue is handing the next item to, so it
         // plays; only a pause the consumer asked for survives the switch.
         val resumePlaying = state !is State.Paused
         publishState(State.Opening)
-        val sound = audioPipeline?.takeIf { it.alive }?.setSource(opened)
-        runCatching { sound?.get(SOURCE_SWITCH_BUDGET_MS, TimeUnit.MILLISECONDS) }
-            .onFailure { Debug.trace("waiting for the sound to change files", it) }
-        opened.settle()
-        picturesParked = false
-        runCatching { old.close() }.onFailure { Debug.trace("closing the file being switched away from", it) }
-        resetForNewSource(wanted, opened)
-        publishFileMetadata(next)
-        landFirstFrame(next, first, resumePlaying)
-        return next
+        takeSource(old, going, taken, resumePlaying)
+        return checkNotNull(taken.frames)
     }
 
-    /** The frameless half of [switchSource]: no picture to open or to land. */
-    private fun switchFramelessSource(wanted: MediaInput) {
-        val opened = try {
-            wanted.resolve()
-        } catch (t: Throwable) {
-            sourceFailure = t
-            noteChange()
+    /** The frameless half of [performSwitch]: the sound side is the one that takes the file or refuses it. */
+    private fun performSwitchFrameless() {
+        val going = switching ?: return
+        openFailureOf(going)?.let {
+            refuseSwitch(it, going.order)
             return
         }
-        val resumePlaying = state !is State.Paused
+        switching = null
+        playFrameless(going, going.take(), resumePlaying = state !is State.Paused, opening = true)
+            ?.let { refuseSwitch(it, going.order) }
+    }
+
+    /** The file asked for will not play, and the one before it stands where it was: playing, paused, or at its end. */
+    private fun refuseSwitch(failure: Throwable, order: Int) {
+        switching = null
+        if (closing) return
+        // Held since this file ran out, for the one that has just been refused.
+        // At an end with another file waiting the hold goes on, for that one.
+        if (holding && (upcoming == null || !heldFromEnd)) endHold()
+        reportRefusal(failure, order)
+        offerNext()
+    }
+
+    /**
+     * Says why the file asked for as the [order]th is not going to play.
+     *
+     * Files open beside each other, so the answers come back in any order, and
+     * [sourceFailure] speaks for the latest that was asked for: a file that
+     * turns out fine takes back the refusals before it and none after.
+     */
+    private fun reportRefusal(failure: Throwable, order: Int) {
+        if (order > failureOrder) {
+            failureOrder = order
+            sourceFailure = failure
+        }
+        noteChange()
+    }
+
+    /** See [reportRefusal]. */
+    private fun clearRefusal(order: Int) {
+        if (order > failureOrder) sourceFailure = null
+    }
+
+    /**
+     * Puts the opened file in [old]'s place: the sound, the metadata, and the
+     * first frame on screen.
+     *
+     * The sound is waited for, because the new file's tracks and duration are
+     * read off the audio side: published without the wait, they would be the
+     * last file's.
+     */
+    private fun takeSource(old: FrameSource, going: NextSource, taken: OpenedSource, resumePlaying: Boolean) {
+        val next = checkNotNull(taken.frames)
+        try {
+            audioPipeline?.let { pipe ->
+                val answer = pipe.setSource(taken.input, ahead = taken.sound, silent = taken.sound == null)
+                awaitUnlessClosing(answer, pipe, SOURCE_SWITCH_BUDGET_MS) { taken.input.interrupt() }
+                    .onFailure { Debug.trace("waiting for the sound to change files", it) }
+            }
+            picturesParked = false
+            runCatching { old.close() }.onFailure { Debug.trace("closing the file being switched away from", it) }
+            resetForNewSource(going, taken.input)
+            publishFileMetadata(next)
+            landFirstFrame(next, taken.first, resumePlaying)
+        } catch (t: Throwable) {
+            // Whoever is unwinding still holds [old], which is closed.
+            runCatching { next.close() }.onFailure { Debug.trace("closing a file the switch to it failed on", it) }
+            throw t
+        }
+        // A file with no pictures in it publishes none, and going on into it
+        // from another leaves the state where it was.
+        noteChange()
+    }
+
+    /**
+     * Has the sound side play [taken] in place of what it is on. Null once it
+     * does, or why it will not, and then nothing has changed and [taken] is
+     * closed. [opening] publishes [State.Opening] on the way, which going on
+     * from an end is not.
+     */
+    private fun playFrameless(going: NextSource, taken: OpenedSource, resumePlaying: Boolean, opening: Boolean): Throwable? {
+        val opened = taken.input
+        val sound = checkNotNull(taken.sound)
+        val pipe = audioPipeline?.takeIf { it.alive }
+        val refused = if (pipe != null) {
+            val answer = awaitUnlessClosing(pipe.setSource(opened, alone = true, ahead = sound), pipe) { opened.interrupt() }
+            answer.exceptionOrNull() ?: answer.getOrNull()
+        } else {
+            // Nothing will be heard, and the file is one that plays, or it would
+            // not have come this far. What it says about itself is what is left.
+            sound.close()
+            null
+        }
+        if (refused != null) {
+            opened.release()
+            return refused
+        }
+        if (opening) publishState(State.Opening)
+        if (pipe != null) {
+            // The sound side may have gone on into the next file while this one
+            // was on its way, and that is over too now. Presses count from here.
+            advancesSeen = pipe.advances
+            publishFramelessMetadata()
+        } else {
+            // Whatever took the sound side with it was another file's.
+            failureLeft = audioPipeline?.failure
+            durationNanos = sound.decoder.durationNanos
+            tags = sound.decoder.tags
+            chapters = sound.decoder.chapters
+            coverArt = sound.decoder.coverArt
+        }
+        resetForNewSource(going, opened)
+        reclaimNext()
+        settleAfterSwitch(atNanos = 0L, resumePlaying = resumePlaying)
+        offerNext()
+        noteChange()
+        return null
+    }
+
+    /**
+     * Waits for another side's answer for as long as it takes, or for
+     * [budgetMillis], since going on without it would publish a file that is
+     * then refused.
+     *
+     * Two things end the wait early. A close does, and has to [breakOut] of
+     * whatever read is holding the answer up: the teardown does not know of an
+     * input that has not been taken yet. And with a [pipe] to be freed for
+     * another file, a read it has been stuck in is broken: what it reads is what
+     * is being left, unless it is [sparing].
+     */
+    private fun <T> awaitUnlessClosing(
+        answer: CompletableFuture<T>,
+        pipe: AudioPipeline? = null,
+        budgetMillis: Long = Long.MAX_VALUE,
+        sparing: ResolvedInput? = null,
+        breakOut: () -> Unit,
+    ): Result<T> {
+        var left = budgetMillis
+        while (true) {
+            try {
+                return Result.success(answer.get(minOf(left, 100L), TimeUnit.MILLISECONDS))
+            } catch (e: ExecutionException) {
+                return Result.failure(e.cause ?: e)
+            } catch (e: TimeoutException) {
+                left -= 100L
+                if (closing) {
+                    breakOut()
+                    return Result.failure(LibavException("the player was closed before it changed files"))
+                }
+                if (left <= 0) return Result.failure(e)
+                pipe?.breakStuckRead(STUCK_READ_NANOS, sparing)
+            }
+        }
+    }
+
+    /**
+     * Goes on to the file handed over, at the end of [old]. Answers what plays
+     * from here: the new file, or [old] standing at its end where the new one
+     * turned out not to be playable.
+     */
+    private fun playNext(old: FrameSource): FrameSource {
+        val going = upcoming ?: return old
+        val taken = takeOpened(going) ?: return old
+        leaveNext()
+        takeSource(old, going, taken, resumePlaying = true)
+        return checkNotNull(taken.frames)
+    }
+
+    /**
+     * The same with no picture, for an end the sound side could not carry the
+     * next file over: another shape, a file still opening as this one ended,
+     * or no device at all.
+     */
+    private fun playNextFrameless() {
+        val going = upcoming ?: return
+        val taken = takeOpened(going) ?: return
+        when (takeNextBack(going)) {
+            AudioPipeline.NextFate.PLAYING -> return
+            null -> {
+                // Closing, and the sound is the audio side's to close.
+                forgetNext()
+                taken.input.release()
+                return
+            }
+            else -> {}
+        }
+        leaveNext()
+        val refused = playFrameless(going, taken, resumePlaying = true, opening = false) ?: return
+        nextSource = null
+        if (closing) return
+        enterEnded()
+        reportRefusal(refused, going.order)
+    }
+
+    /**
+     * The end of the file with no lap to turn: on to the next one, or [State.Ended]
+     * with none. True when the loop is to be left for it.
+     *
+     * One still opening is waited for on the command queue like everything else.
+     * It can take as long as a stream takes, and until it is there a seek, a
+     * switch or taking it back has to be heard. A switch asked for comes before
+     * either.
+     */
+    private fun goOnOrEnd(): Boolean {
+        if (switching != null) {
+            hold()
+            return false
+        }
+        val going = upcoming
+        if (going == null) {
+            enterEnded()
+            return false
+        }
+        if (going.ready.isDone) {
+            goToNext = true
+            return true
+        }
+        hold()
+        return false
+    }
+
+    /** Stands at the end of the file for one that is still opening. */
+    private fun hold() {
+        if (holding) return
+        holding = true
+        heldFromEnd = state is State.Ended
+        clock.pause()
         publishState(State.Opening)
-        val sound = audioPipeline?.takeIf { it.alive }?.setSource(opened)
-        runCatching { sound?.get(SOURCE_SWITCH_BUDGET_MS, TimeUnit.MILLISECONDS) }
-            .onFailure { Debug.trace("waiting for the sound to change files", it) }
-        opened.settle()
-        resetForNewSource(wanted, opened)
+    }
+
+    /**
+     * Lets go of a hold with nothing to show for it. Back to the end where that
+     * is where it began, and otherwise to the point the file ran out at, which
+     * is asked again what follows: a lap, another file, or the end.
+     */
+    private fun endHold() {
+        if (heldFromEnd) {
+            enterEnded()
+            return
+        }
+        holding = false
+        eofPending = !frameless
+        clock.resume()
+        publishState(State.Playing)
+        applyHeldPause()
+        decideUnwatched()
+    }
+
+    /** Whether the loop is to be left: for a switch that can be made, or for the next file, whose turn it is. */
+    private fun fileIsDue(): Boolean = switchIsReady() || nextIsDue()
+
+    /** Whether the next file is due: its turn came while it was opening, or after an end. */
+    private fun nextIsDue(): Boolean =
+        goToNext || (upcoming != null && switching == null && (holding || state is State.Ended) && goOnOrEnd())
+
+    /** Takes the opened file over, or reports why there is none and ends. */
+    private fun takeOpened(going: NextSource): OpenedSource? {
+        val failure = openFailureOf(going) ?: return going.take()
+        refuseNext(failure, going.order)
+        return null
+    }
+
+    private fun openFailureOf(going: NextSource): Throwable? =
+        runCatching { going.ready.join() }.exceptionOrNull()?.let { (it as? CompletionException)?.cause ?: it }
+
+    private fun refuseNext(failure: Throwable, order: Int) {
+        val waited = switching == null && (holding || goToNext || state is State.Ended)
+        forgetNext()
+        goToNext = false
+        if (waited) enterEnded()
+        reportRefusal(failure, order)
+    }
+
+    /** The next file is on its way to being the one playing, and [nextSource] names it until it is. */
+    private fun leaveNext() {
+        upcoming = null
+        nextOffered = false
+    }
+
+    private fun forgetNext() {
+        leaveNext()
+        nextSource = null
+    }
+
+    /**
+     * Lets go of the file handed over, wherever its open has got to. Waits for
+     * nothing: the sound side can be inside a read of the file playing, which
+     * this is no reason to break and no reason to stop listening for.
+     */
+    private fun dropNext() {
+        val going = upcoming ?: return
+        val pipe = audioPipeline
+        val offered = nextOffered
+        forgetNext()
+        if (!offered || pipe == null) {
+            going.discard()
+            return
+        }
+        takenBack += going
+        pipe.takeNext(checkNotNull(going.ready.join().sound)).whenComplete { fate, _ ->
+            commands.put(Command.NextTakenBack(going, fate ?: AudioPipeline.NextFate.GONE))
+        }
+    }
+
+    /** The sound side's answer about a file [dropNext] let go of. */
+    private fun noteTakenBack(going: NextSource, fate: AudioPipeline.NextFate) {
+        takenBack -= going
+        // It had begun before it was asked for. That is what plays, unless the
+        // file has been changed since the answer was given.
+        if (fate == AudioPipeline.NextFate.PLAYING && advanceIsNews()) {
+            advanceTo(going)
+        } else {
+            going.discard(soundTaken = fate != AudioPipeline.NextFate.RETURNED)
+        }
+    }
+
+    /**
+     * Whether the sound side has gone on into a file this side has not published.
+     * What it says about that waits in the queue, and a switch made in the
+     * meantime has counted it in.
+     */
+    private fun advanceIsNews(): Boolean = (audioPipeline?.advances ?: 0) > advancesSeen
+
+    /**
+     * After a switch, a file handed over that is to follow the new one: the
+     * sound side had it for the old one, and may have begun it there.
+     */
+    private fun reclaimNext() {
+        val going = upcoming ?: return
+        if (!nextOffered) return
+        if (takeNextBack(going) == AudioPipeline.NextFate.RETURNED || closing) return
+        val wanted = going.wanted
+        leaveNext()
+        going.discard(soundTaken = true)
+        if (wanted is MediaInput.Stream) {
+            nextSource = null
+            reportRefusal(LibavException("the stream was heard in part before the switch, and a stream plays once"), going.order)
+        } else {
+            upcoming = openAhead(wanted)
+        }
+    }
+
+    /**
+     * Asks the sound side for [going] back and waits for the answer, publishing
+     * it where it is what plays by now. Null when a close came first, or the
+     * answer took longer than [budgetMillis]: the audio thread may be inside the
+     * file then, and it is still that side's.
+     */
+    private fun takeNextBack(going: NextSource, budgetMillis: Long = Long.MAX_VALUE): AudioPipeline.NextFate? {
+        val pipe = audioPipeline
+        if (!nextOffered || pipe == null) return AudioPipeline.NextFate.RETURNED
+        val opened = going.ready.join()
+        val sound = checkNotNull(opened.sound)
+        val answer = pipe.takeNext(sound)
+        val fate = awaitUnlessClosing(answer, pipe, budgetMillis, sparing = opened.input) { going.interrupt() }.getOrNull()
+        if (fate == null) {
+            // Given back to nobody in the end, it is closed by whoever gave it.
+            if (closing) answer.whenComplete { late, _ -> if (late == AudioPipeline.NextFate.RETURNED) sound.close() }
+            return null
+        }
+        nextOffered = false
+        if (fate == AudioPipeline.NextFate.PLAYING) advanceTo(going)
+        return fate
+    }
+
+    /** Publishes [going] as the file playing: the sound side is in it already. */
+    private fun advanceTo(going: NextSource) {
+        val input = going.ready.join().input
+        if (upcoming === going) leaveNext()
+        advancesSeen++
+        // Before [source] names the file, since nothing else says it changed:
+        // the state stays what it was.
+        publishFramelessMetadata()
+        resetForNewSource(going, input)
+        // The sound side placed its own clock. A consumer's is placed here, as
+        // every other switch does it.
+        if (ownsClock) clock.seek(0)
+        noteChange()
+    }
+
+    private fun publishFramelessMetadata() {
         durationNanos = audioPipeline?.durationNanos
         tags = audioPipeline?.tags ?: emptyMap()
         chapters = audioPipeline?.chapters ?: emptyList()
         coverArt = audioPipeline?.coverArt
-        settleAfterSwitch(atNanos = 0L, resumePlaying = resumePlaying)
+    }
+
+    /** [SetNext][Command.SetNext], on the decode thread. */
+    private fun applyNext(wanted: MediaInput?) {
+        if (wanted != null && upcoming?.wanted == wanted) {
+            // The same file again, with its open under way or done. Asked for
+            // after a switch that has not been made, it outlives that switch.
+            staleNext = null
+            return
+        }
+        dropNext()
+        if (wanted != null && (alreadyPlaying(wanted) || wanted is MediaInput.Stream && alreadySwitchingTo(wanted))) {
+            if (holding && switching == null) enterEnded()
+            return
+        }
+        if (wanted == null) {
+            noteChange()
+            if (holding && switching == null) enterEnded()
+            return
+        }
+        nextSource = wanted
+        upcoming = openAhead(wanted)
+        noteChange()
+    }
+
+    /** The next file is open or refused: the refusal is told now, and the sound side gets what it can go on into. */
+    private fun noteNextReady() {
+        val going = upcoming ?: return
+        if (!going.ready.isDone || nextOffered) return
+        openFailureOf(going)?.let {
+            refuseNext(it, going.order)
+            return
+        }
+        // Taken, as far as anyone who hands files over is concerned.
+        clearRefusal(going.order)
+        offerNext()
+    }
+
+    /**
+     * Gives the sound side the next file to go on into, as soon as there is an
+     * end of its own to join it to.
+     *
+     * Not before a switch that was asked for has been made: the file is to
+     * follow that one, and joined to what plays now it would come first. Not
+     * with a picture either, where the two files meet at the last frame's end,
+     * which only this side knows.
+     */
+    private fun offerNext() {
+        val going = upcoming ?: return
+        if (!frameless || nextOffered || switching != null || holding || state is State.Ended) return
+        if (!going.ready.isDone || going.ready.isCompletedExceptionally) return
+        going.ready.join().sound?.let { nextOffered = audioPipeline?.setNext(it) == true }
     }
 
     /**
@@ -1464,13 +2156,21 @@ actual class VideoPlayer internal constructor(
      * to replace it. What that would cost if it were left alone is a lap end
      * measured against a pts from another file.
      */
-    private fun resetForNewSource(wanted: MediaInput, opened: ResolvedInput) {
+    private fun resetForNewSource(going: NextSource, opened: ResolvedInput) {
+        // The file that was to follow the one being left, and not one handed
+        // over since the switch was asked for.
+        if (upcoming != null && upcoming === staleNext) dropNext()
+        staleNext = null
+        holding = false
+        pausedPastEnd = false
         queue.clear()
         eofPending = false
         rejoinFloorPts = Long.MIN_VALUE
         seekInFlight = false
         stateBeforeSeek.set(null)
         lapProducedFrames = false
+        decodedBeforePts = Long.MIN_VALUE
+        pictureCostNanos = 0L
         stepBackRun = null
         landedPts = -1L
         intendedPositionNanos = 0L
@@ -1488,17 +2188,20 @@ actual class VideoPlayer internal constructor(
         resolved = opened
         // After the input it names, so a caller that sees the new source also
         // sees what goes with it ([seekable] above all).
-        source = wanted
+        source = going.wanted
+        // After it, and never before: between the two a queue would read a file
+        // with nothing to follow it, and hand over again the one that follows.
+        nextSource = upcoming?.wanted
         released += leaving
         leaving.release()
-        sourceFailure = null
+        clearRefusal(going.order)
     }
 
     /**
      * Lands the first frame of a file the way a paused start lands its poster:
      * forced, so the pacer publishes it whatever the state says and the picture
      * is up before anything decides whether to run. [first] is the frame
-     * [switchSource] already decoded from [decoder], still unconverted.
+     * [NextSource] already decoded from [decoder], still unconverted.
      */
     private fun landFirstFrame(decoder: FrameSource, first: VideoDecoder.RgbaFrame?, resumePlaying: Boolean) {
         if (first == null) {
@@ -1531,9 +2234,49 @@ actual class VideoPlayer internal constructor(
             clock.resume()
         }
         // The sound has been holding since the switch, the way it holds through
-        // a seek. This is the landing it waits for.
+        // a seek. This is the landing it waits for. A pause it still stands under
+        // is from before an end, which a seek reached while paused.
+        if (resumePlaying) audioPipeline?.resume()
         audioPipeline?.videoLanded(atNanos)
         publishState(if (resumePlaying) State.Playing else State.Paused)
+        applyHeldPause()
+        decideUnwatched()
+    }
+
+    /** What [WhenUnwatched] makes of a picture that stopped being taken while there was no file running to ask about. */
+    private fun decideUnwatched() {
+        if (!unwatchedUndecided || state !is State.Playing) return
+        unwatchedUndecided = false
+        freezeUnwatched()
+    }
+
+    /** A pause pressed while the player held for its next file, now that there is something to pause. */
+    private fun applyHeldPause() {
+        if (!pausedInHold) return
+        pausedInHold = false
+        pauseNow()
+    }
+
+    /**
+     * Starts the file with its first picture: time, sound and [State.Playing] all
+     * wait for it.
+     *
+     * A decoder can take a second and more to give one, a GPU's above all. Time
+     * that ran meanwhile put the picture that far behind before it had begun,
+     * and a machine with little to spare never made it up.
+     */
+    private fun enterStart(decoder: FrameSource) {
+        val first = decoder.nextFrame(convert = false)
+        if (first == null) {
+            refuseEmpty()
+            eofPending = true
+        } else {
+            noteCaptions(decoder, first.ptsNanos)
+            enqueue(decoder, first, forced = true)
+        }
+        if (ownsClock) clock.start(0)
+        audioPipeline?.videoLanded()
+        publishState(State.Playing)
     }
 
     /**
@@ -1561,11 +2304,22 @@ actual class VideoPlayer internal constructor(
         val first = decoder.nextFrame(convert = false)
         if (first != null) noteCaptions(decoder, first.ptsNanos)
         if (first == null) {
+            refuseEmpty()
             eofPending = true
             return
         }
         enqueue(decoder, first, forced = true)
         anchorPausedAt(first.ptsNanos)
+    }
+
+    /**
+     * Fails the player over a first file that opened and holds nothing. Read as
+     * a file at its end it said [State.Ended], as one that had been watched. An
+     * mp4 with its index at the end is such a file to a source that cannot go
+     * back for the pictures the index names. One with sound plays that.
+     */
+    private fun refuseEmpty() {
+        if (audioPipeline == null || audioPipeline.nothingToHear != null) throw givesNothing(resolved)
     }
 
     /**
@@ -1578,6 +2332,8 @@ actual class VideoPlayer internal constructor(
      * ran past its own end and never stopped.
      */
     private fun enterEnded() {
+        holding = false
+        pausedInHold = false
         // Land on the duration rather than wherever the timeline happened to
         // stop. The last frame's own display time is part of the file, so the
         // clock stops a frame period short of the end and a progress bar never
@@ -1605,7 +2361,7 @@ actual class VideoPlayer internal constructor(
      */
     private fun framelessLapDone(): Boolean {
         val pipe = audioPipeline
-        if (pipe != null && pipe.alive) return pipe.isEnded
+        if (pipe != null && pipe.alive) return pipe.hasEnded
         val end = durationNanos ?: return true
         return clock.mediaNanos() >= end
     }
@@ -1641,31 +2397,51 @@ actual class VideoPlayer internal constructor(
             clock.pause()
             publishState(State.Paused)
         } else {
+            // The sound has been holding for a picture this file does not have.
+            audioPipeline?.videoLanded()
             publishState(State.Playing)
         }
     }
 
-    /** Audio-only playback: commands and lifecycle, no frames. */
+    /**
+     * Audio-only playback: commands and lifecycle, no frames.
+     *
+     * A live audio side wakes this loop at its end, so the poll beside it is
+     * only the fallback. Without one the end is read off the clock, and the
+     * poll is what reads it.
+     */
     private fun framelessLoop() {
+        // Not a wait the first time: a sound shorter than the open of this
+        // player ended before there was a loop to wake.
+        var pollMs = 0L
         while (true) {
-            val cmd = commands.poll(100, TimeUnit.MILLISECONDS)
+            val cmd = commands.poll(pollMs, TimeUnit.MILLISECONDS)
+            pollMs = when {
+                audioPipeline?.alive != true -> FRAMELESS_CLOCK_POLL_MS
+                else -> FRAMELESS_FALLBACK_POLL_MS
+            }
             if (cmd != null && !handle(cmd, decoder = null)) return
-            if (pendingSourceSwitch != null) return
+            if (fileIsDue()) return
+            settlePausedPastEnd(decoder = null)
+            if (pausedPastEnd && soundOwesSeek()) pollMs = 5L
             if (state is State.Playing && framelessLapDone()) {
                 val pipe = audioPipeline
-                if (loop && seekable && framelessLapCanTurn()) {
+                // With another file on its way the one that broke is being left.
+                if (switching == null) pipe?.failure?.takeIf { it !== failureLeft }?.let { throw it }
+                if (switching == null && loop && seekable && framelessLapCanTurn()) {
                     // Audio-only, so there is no picture to end the lap: this
                     // side owns it. The landing handshake goes with the seek,
                     // without which the sink stays muted from here on -- and
                     // only for a side still able to answer one.
+                    intendedPositionNanos = 0L
                     if (pipe != null && pipe.alive) {
                         pipe.seek(0)
                         pipe.videoLanded()
                     }
                     clock.seek(0)
                     clock.resume()
-                } else {
-                    enterEnded()
+                } else if (goOnOrEnd()) {
+                    return
                 }
             }
         }
@@ -1683,15 +2459,17 @@ actual class VideoPlayer internal constructor(
                 if (!handle(cmd, decoder)) return
                 cmd = commands.poll()
             }
-            // Every path through this loop comes back here, so a switch asked
-            // for anywhere is noticed within one pass. The caller performs it:
+            // Every path through this loop comes back here, so a file that is
+            // ready is noticed within one pass. The caller performs the switch:
             // this function is entered with the decoder it runs on, so the way
             // to change that decoder is to leave.
-            if (pendingSourceSwitch != null) return
+            if (switchIsReady()) return
 
             noteUnwatched()
             parkPictures(decoder)
             if (state is State.Playing && !presenting) turnLapUnwatched(decoder)
+            if (fileIsDue()) return
+            settlePausedPastEnd(decoder)
             if (state !is State.Playing || !presenting) {
                 // Paused, ended, or drawing for nobody: idle until the next
                 // command. Where the policy keeps time (KeepTime, or
@@ -1707,7 +2485,7 @@ actual class VideoPlayer internal constructor(
                 // what keeps the two from drifting apart: a pacer that one day
                 // drains for a reason of its own would otherwise start this
                 // side decoding again for nobody.
-                val idle = commands.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                val idle = commands.poll(if (pausedPastEnd && soundOwesSeek()) 5L else 100L, TimeUnit.MILLISECONDS) ?: continue
                 if (!handle(idle, decoder)) return
                 continue
             }
@@ -1731,16 +2509,7 @@ actual class VideoPlayer internal constructor(
                     continue
                 }
                 eofPending = false
-                // A forward-only stream cannot be turned: its end is the end.
-                if (!loop || !seekable) {
-                    enterEnded()
-                    continue
-                }
-                if (!lapProducedFrames) {
-                    // Nothing came of this lap, so the next one has nothing to
-                    // come of either -- and turning it costs a demuxer restart
-                    // for a source that cannot seek. Spinning on that is what
-                    // this used to do.
+                if (!lapTurns() && upcoming == null && switching == null) {
                     enterEnded()
                     continue
                 }
@@ -1772,11 +2541,12 @@ actual class VideoPlayer internal constructor(
                 // thread. Asked again rather than once at the top, so a repeat
                 // button pressed off during those seconds gets the end it asked
                 // for instead of one more turn.
-                if (!loop) {
-                    enterEnded()
+                // And not one more turn either for a file that is being left.
+                if (switching == null && lapTurns()) {
+                    restartLap(decoder, resume = true)
                     continue
                 }
-                restartLap(decoder, resume = true)
+                if (goOnOrEnd()) return
                 continue
             }
 
@@ -1796,6 +2566,8 @@ actual class VideoPlayer internal constructor(
                 eofPending = true
                 continue
             }
+            val periodNanos = if (decodedBeforePts == Long.MIN_VALUE) 0L else frame.ptsNanos - decodedBeforePts
+            decodedBeforePts = frame.ptsNanos
             if (rejoinFloorPts != Long.MIN_VALUE) {
                 // Behind the picture already on screen: see [rejoinClock].
                 if (frame.ptsNanos <= rejoinFloorPts) continue
@@ -1814,9 +2586,30 @@ actual class VideoPlayer internal constructor(
                 enqueue(decoder, frame, forced = true)
                 continue
             }
+            // A machine that cannot make every picture makes the ones that
+            // still land in their own time, and leaves out the rest before
+            // paying for them. Shown late instead, each one puts the next
+            // further behind, up to the catch-up above, where most of what is
+            // converted is thrown away for being late: a 4K60 file on a GPU
+            // that needs 28 ms a picture showed six a second, a third of a
+            // second behind. The same wall-time guard keeps a picture coming
+            // where even this is too much.
+            if (!landsInTime(lateNanos, pictureCostNanos, rate, periodNanos) && !clockSettling() &&
+                System.nanoTime() - lastPublishWallNanos < CHASE_PUBLISH_INTERVAL_NANOS
+            ) {
+                continue
+            }
             enqueue(decoder, frame, forced = false)
         }
     }
+
+    /**
+     * Whether the end of this file is the start of another lap of it. A
+     * forward-only stream cannot be turned, and neither can a lap nothing came
+     * of: the next one has nothing to come of either, and turning it costs a
+     * demuxer restart for a source that cannot seek, over and over.
+     */
+    private fun lapTurns(): Boolean = loop && seekable && lapProducedFrames
 
     // What the last [parkPictures] told the decoder. Owned by the decode thread.
     private var picturesParked = false
@@ -1834,13 +2627,17 @@ actual class VideoPlayer internal constructor(
         (decoder as? VideoDecoder)?.parkLane(parked)
     }
 
+    private fun noteHardware(decoder: FrameSource) {
+        val now = decoder.hardwareActive()
+        if (hardwareActive != now) hardwareActive = now
+    }
+
     /** Converts the decoder's current frame into a queue cell. */
     private fun enqueue(decoder: FrameSource, raw: VideoDecoder.RgbaFrame, forced: Boolean) {
         // Whether the GPU took this stream is only knowable once a frame has
-        // come back from it, and the open-time reading is the request. The
-        // answer only ever goes from hardware to software (a hwaccel that
-        // could not initialise), so one comparison per frame settles it.
-        if (hardwareActive && !decoder.hardwareActive()) hardwareActive = false
+        // come back from it, and the open-time reading is the request. A
+        // stream can leave the GPU and come back, so it is asked per frame.
+        noteHardware(decoder)
         // The seek path commits a preview and a landing back to back; at
         // depth 1 the landing must wait out the pacer's pop of the
         // preview (forced frames pop within microseconds). Normal fill
@@ -1852,10 +2649,15 @@ actual class VideoPlayer internal constructor(
             queue.awaitChange(tick, PACE_RECHECK_NANOS)
         }
         val cell = queue.writeCell()
-        val bytes = raw.width * raw.height * 4
+        // A reader that takes planes gets the picture as it was decoded where
+        // the picture allows it. Only the library's own decoder knows how.
+        val keeper = if (planesWanted) decoder as? VideoDecoder else null
+        val planeBytes = keeper?.planeBytesOfLast() ?: 0
+        val bytes = if (planeBytes > 0) planeBytes else raw.width * raw.height * 4
         if (cell.rgba.size != bytes) cell.rgba = ByteArray(bytes)
+        val started = System.nanoTime()
         val converted = try {
-            decoder.convertLast(cell.rgba)
+            if (keeper != null && planeBytes > 0) keeper.convertLastToPlanes(cell.rgba) else decoder.convertLast(cell.rgba)
         } catch (_: LostPictureException) {
             // The device never finished decoding this picture, so there is no
             // picture to commit. Nothing is: the screen keeps the frame it has
@@ -1869,14 +2671,17 @@ actual class VideoPlayer internal constructor(
             // than left to the next frame, because this one may be the last:
             // a file ending on a lost picture would otherwise go on reporting
             // hardware decode that is no longer running.
-            if (hardwareActive && !decoder.hardwareActive()) hardwareActive = false
+            noteHardware(decoder)
             return
         }
+        pictureCostNanos += (System.nanoTime() - started - pictureCostNanos) / 4
         // On a size mismatch convertLast falls back to its internal reused
-        // buffer, which must never be enqueued -- the next decode would
-        // overwrite it. The pre-sizing above makes this branch dead in
-        // practice; the copy keeps it correct if a source ever disagrees.
+        // buffer, which must never be enqueued, since the next decode would
+        // overwrite it. The pre-sizing above keeps RGBA out of this branch.
+        // What reaches it is a picture promised in planes that had to become
+        // RGBA after all, once for each shape the decoder was wrong about.
         if (converted.rgba !== cell.rgba) cell.rgba = converted.rgba.copyOf()
+        cell.planes = if (planeBytes > 0) keeper?.planesOfLastConversion() else null
         cell.width = converted.width
         cell.height = converted.height
         cell.ptsNanos = converted.ptsNanos
@@ -1908,12 +2713,12 @@ actual class VideoPlayer internal constructor(
 
     private fun handle(cmd: Command, decoder: FrameSource?): Boolean = when (cmd) {
         Command.Close -> false
-        Command.RoomFreed -> true
+        Command.RoomFreed, Command.SoundEnded -> true
         Command.Pause -> {
             // A pause the consumer asked for is theirs from here: it must
             // outlive the picture being wanted again.
             pausedByUnwatch = false
-            pauseNow()
+            if (holding) pausedInHold = true else pauseNow()
             true
         }
         Command.StepForward -> {
@@ -1923,6 +2728,7 @@ actual class VideoPlayer internal constructor(
         // A stream that reads forward only cannot go back: nothing to do.
         Command.StepBackward -> if (!seekable) true else performStepBackward(decoder)
         Command.Resume -> {
+            pausedInHold = false
             resumeNow(decoder)
             true
         }
@@ -1946,14 +2752,28 @@ actual class VideoPlayer internal constructor(
             else -> applyPresenting(cmd.visible, decoder)
         }
         is Command.SetSource -> {
-            // Recorded here and acted on at the top of the loop. This handler
+            // Opened from here and made at the top of the loop. This handler
             // is also reached from inside a seek landing and from the wait at
             // the end of a lap, and both hold a decoder mid-flight: the top of
             // the loop is the one place where nothing is in the air.
-            // A newer switch replaces one not made yet, and the stream the
-            // older one carried is closed: nothing is ever going to open it.
-            pendingSourceSwitch?.takeIf { it !== cmd.input }?.discard()
-            pendingSourceSwitch = cmd.input
+            applySwitch(cmd.input)
+            true
+        }
+        is Command.SetNext -> {
+            applyNext(cmd.input)
+            true
+        }
+        Command.NextReady -> {
+            noteNextReady()
+            true
+        }
+        is Command.NextTakenBack -> {
+            noteTakenBack(cmd.going, cmd.fate)
+            true
+        }
+        is Command.SourceAdvanced -> {
+            // Not when a press that came first has asked and published it.
+            if (advanceIsNews()) upcoming?.takeIf { nextOffered && it.ready.join().sound === cmd.sound }?.let(::advanceTo)
             true
         }
         is Command.SetRate -> {
@@ -1985,18 +2805,16 @@ actual class VideoPlayer internal constructor(
         }
         is Command.Seek -> if (!seekable) true else handleSeek(cmd.ptsNanos, cmd.exact, decoder)
         is Command.SeekBy -> if (!seekable) true else {
-            // Mid-burst the accumulated target wins (the clock stands at
-            // the old anchor and must not be consulted). Outside a burst
-            // the playhead is the frame on screen OR the just-landed
-            // target, whichever is further -- a landing publishes
-            // asynchronously (and a preview publishes the keyframe first),
-            // so lastPublishedPts alone can briefly lag the intent.
-            // Frameless players never publish; their intent carries alone.
-            val base = if (seekInFlight) {
-                intendedPositionNanos
-            } else {
-                maxOf(intendedPositionNanos, lastPublishedPts)
-            }
+            // The clock is the playhead, except where it still stands at an
+            // anchor from before a seek: while a landing runs, and until the
+            // sound side has performed what it was sent. The intent is the
+            // truth then, and it is what a burst of presses adds up on.
+            //
+            // Neither the last target nor the last picture will do for it. The
+            // first is where the playhead WAS, minutes ago for someone who then
+            // listened, and the second stands still in a stretch with sound
+            // alone, behind a hidden window, and for a player with no picture.
+            val base = if (seekInFlight || clockSettling()) intendedPositionNanos else clock.mediaNanos()
             handleSeek((base + cmd.deltaNanos).coerceAtLeast(0), cmd.exact, decoder)
         }
     }
@@ -2052,10 +2870,50 @@ actual class VideoPlayer internal constructor(
     // repositions the decoder on purpose clears it. Owned by the decode thread.
     private var rejoinFloorPts = Long.MIN_VALUE
 
-    // The file a setSource asked for, from the moment the command is read to
-    // the moment the loop leaves to perform it. Owned by the decode thread.
+    // The file a [setSource] asked for, while it opens. Owned by the decode
+    // thread; a close reads it.
     @Volatile
-    private var pendingSourceSwitch: MediaInput? = null
+    private var switching: NextSource? = null
+
+    // What had broken a sound side that is gone, once another file plays on
+    // without it. Owned by the decode thread.
+    private var failureLeft: Throwable? = null
+
+    // Files asked for so far, and which of them [sourceFailure] is about. Owned
+    // by the decode thread.
+    private var filesAsked = 0
+    private var failureOrder = 0
+
+    // Files let go of that the sound side has not answered for yet.
+    private val takenBack = CopyOnWriteArrayList<NextSource>()
+
+    // The file to go on to and whether the sound side has it, the one a switch
+    // asked for since makes stale, and the end that has been reached with one
+    // waiting. Owned by the decode thread; a close reads the first.
+    @Volatile
+    private var upcoming: NextSource? = null
+    private var nextOffered = false
+    private var staleNext: NextSource? = null
+    private var goToNext = false
+
+    // The file is over and the next one still opens, and whether a pause was
+    // pressed meanwhile. Owned by the decode thread.
+    private var holding = false
+    private var heldFromEnd = false
+    private var pausedInHold = false
+
+    // The picture stopped being taken with no file running to decide about, so
+    // what [WhenUnwatched] makes of it is asked when one does.
+    private var unwatchedUndecided = false
+
+    // See [settlePausedPastEnd]. Owned by the decode thread.
+    private var pausedPastEnd = false
+
+    // How many files the sound side has gone on into, as far as this side has
+    // published. A press goes out with it, so one meant for the file that has
+    // just ended is not performed on the one after.
+    @Volatile
+    private var advancesSeen = 0
 
     // Inputs a switch moved off. Read from the caller of closeAsync too.
     private val released = CopyOnWriteArrayList<ResolvedInput>()
@@ -2077,23 +2935,39 @@ actual class VideoPlayer internal constructor(
         // publishes its frame, the state says Playing, and nothing moves ever
         // again -- a stopped clock makes no frame due. A step backward pauses
         // again on its own after landing, so this does not fight it.
-        if (state is State.Ended) clock.resume()
+        // Holding at the end for the next file is the same stop.
+        val stopped = state is State.Ended || holding
+        holding = false
+        pausedPastEnd = false
+        if (stopped) {
+            clock.resume()
+            // Paused when a seek past the end took it there, and not since.
+            audioPipeline?.resume()
+        }
         seekInFlight = true
         intendedPositionNanos = targetNanos
-        audioPipeline?.seek(targetNanos)
+        audioPipeline?.seek(targetNanos, advancesSeen)
         subtitlePipeline?.seek(targetNanos)
         landedPts = -1L
         val keepRunning = if (decoder != null) {
             performSeek(decoder, targetNanos, exact, preview)
         } else {
-            // Frameless (audio-only): no landing to wait for.
+            // Frameless (audio-only): no landing to wait for, and nobody else
+            // to move a clock the sound does not master.
             seekInFlight = false
-            if (state is State.Ended) publishState(State.Playing)
+            pausedPastEnd = state is State.Paused
+            if (ownsClock) clock.seek(durationNanos?.let { minOf(targetNanos, it) } ?: targetNanos)
+            if (stopped) {
+                publishState(State.Playing)
+                offerNext()
+            }
             true
         }
         // Sound stays frozen at the anchor until the landing is done;
         // released here even when the landing ended the stream.
         audioPipeline?.videoLanded(landedPts)
+        applyHeldPause()
+        decideUnwatched()
         return keepRunning
     }
 
@@ -2114,11 +2988,15 @@ actual class VideoPlayer internal constructor(
      * faster than it plays: a single frame, a truncated stream, a still. A
      * gap is only known once two frames have been published, and until then
      * the duration is all there is.
+     *
+     * Null is a lap with no end to wait for: a source that declares no duration
+     * turns as soon as its frames are out. Going on to another file it still
+     * owes the last of them its time, and the gap is what says how long.
      */
     private fun lapEndNanos(): Long? {
-        val declared = durationNanos ?: return null
+        val declared = durationNanos ?: if (lapTurns()) return null else Long.MAX_VALUE
         val gap = lastPublishGapNanos
-        if (gap <= 0) return declared
+        if (gap <= 0) return declared.takeIf { it != Long.MAX_VALUE }
         return minOf(declared, lastPublishedPts + gap)
     }
 
@@ -2147,7 +3025,7 @@ actual class VideoPlayer internal constructor(
             // where it went first and where it is unreachable: the flag is set
             // by a command, commands are read by the poll above, and this line
             // stands between that poll and the next turn of the loop.
-            if (pendingSourceSwitch != null) return LapWait.SUPERSEDED
+            if (switchIsReady()) return LapWait.SUPERSEDED
             // A seek that landed while we waited has already put the decoder
             // and the clock where the user asked. Wrapping on top of it would
             // throw that away and restart the lap from zero, so the wrap is
@@ -2170,7 +3048,9 @@ actual class VideoPlayer internal constructor(
      * destination. Either way the first frame out publishes immediately:
      * for inexact it IS the landing, for exact it is a preview the run
      * then refines -- the screen answers the press in milliseconds while
-     * a sparse-keyframe run costs its seconds in the background.
+     * a sparse-keyframe run costs its seconds in the background. A preview
+     * farther from the target than the picture on screen is left out: see
+     * [nearerThanShown].
      *
      * The decode-forward run can span seconds of footage, so newer seeks
      * queued meanwhile supersede the landing in progress -- rapid presses
@@ -2201,7 +3081,16 @@ actual class VideoPlayer internal constructor(
             // Room tokens carry no payload and must not hide a queued
             // seek behind them.
             if (closing) return false
-            while (commands.peek() == Command.RoomFreed) commands.poll()
+            while (true) {
+                when (commands.peek()) {
+                    Command.RoomFreed -> commands.poll()
+                    Command.NextReady -> {
+                        commands.poll()
+                        noteNextReady()
+                    }
+                    else -> break
+                }
+            }
             val next = commands.peek()
             val superseded = when (next) {
                 is Command.Seek -> next.ptsNanos
@@ -2284,33 +3173,10 @@ actual class VideoPlayer internal constructor(
                 // -- so on a PAUSED player the seek went nowhere at all: the
                 // queue was cleared, no landing replaced it, and the position
                 // still read where the press had left from. With nothing left
-                // to play, settle it here instead.
-                if (state !is State.Playing && audioPipeline?.hasSoundLeft != true) {
-                    eofPending = false
-                    if (loop) {
-                        restartLap(decoder, resume = false)
-                        // The lap turned and nothing is going to fill it: only
-                        // the Playing arm of the decode loop decodes, and this
-                        // player is paused. So the first frame of the new lap
-                        // is landed here, the way a paused start lands its
-                        // poster -- forced, so the pacer publishes it whatever
-                        // the state says. Without it the wrap moved the
-                        // timeline to zero and left the picture on whatever the
-                        // press had jumped from, and the two disagreed until
-                        // something resumed.
-                        val first = decoder.nextFrame(convert = false)
-                        if (first == null) {
-                            eofPending = true
-                        } else {
-                            noteCaptions(decoder, first.ptsNanos)
-                            enqueue(decoder, first, forced = true)
-                            landedPts = first.ptsNanos
-                            anchorPausedAt(first.ptsNanos)
-                        }
-                    } else {
-                        enterEnded()
-                    }
-                }
+                // to play it is settled here instead, or as soon as the sound
+                // side has said whether there is.
+                pausedPastEnd = state !is State.Playing
+                settlePausedPastEnd(decoder)
                 return true
             }
             if (!exactMode) {
@@ -2354,7 +3220,7 @@ actual class VideoPlayer internal constructor(
                 // the exact target. A superseding burst within one keyframe
                 // interval re-sees the same frame -- skip the re-convert.
                 atKeyframe = false
-                if (previewing && f.ptsNanos != previewedPts) {
+                if (previewing && f.ptsNanos != previewedPts && nearerThanShown(f.ptsNanos, target)) {
                     previewedPts = f.ptsNanos
                     enqueue(decoder, f, forced = true)
                 }
@@ -2362,8 +3228,17 @@ actual class VideoPlayer internal constructor(
         }
     }
 
+    /**
+     * Whether a preview at [ptsNanos] brings the screen closer to [target]. On a
+     * press near what is already shown the keyframe is the farther of the two,
+     * and showing it is a jump back and forth in answer to a small step.
+     */
+    private fun nearerThanShown(ptsNanos: Long, target: Long): Boolean =
+        buffer == null || abs(target - ptsNanos) < abs(target - lastPublishedPts)
+
     private fun resumeNow(decoder: FrameSource?) {
         if (state !is State.Paused) return
+        pausedPastEnd = false
         // The sink's buffered tail keeps sounding (and advancing the device
         // clock) for a beat after a pause lands; resuming re-anchors sound to
         // the frame actually on screen, sample-precise. Frameless players have
@@ -2372,11 +3247,17 @@ actual class VideoPlayer internal constructor(
         // and a re-anchor there drops what the line held and steps the clock on.
         if (audioPipeline != null && decoder != null && seekable) {
             val at = clock.mediaNanos()
+            // Until the sound has performed it this is where the player is.
+            intendedPositionNanos = at
             audioPipeline.seek(at)
             audioPipeline.videoLanded(at)
         }
         audioPipeline?.resume()
-        clock.resume()
+        // With sound alone the line is what a pause stops and a resume starts,
+        // and the audio thread moves the clock with it. Moved from here as well,
+        // a resume close behind its pause started the count again before the line
+        // had stopped, and what it played in between was heard and not counted.
+        if (ownsClock || decoder != null) clock.resume()
         publishState(State.Playing)
         pausedByUnwatch = false
     }
@@ -2392,17 +3273,11 @@ actual class VideoPlayer internal constructor(
             presenting = false
             // What stopping costs the timeline is the policy's to say. That the
             // pictures stop is not a policy, it is the point.
-            val freeze = when (unwatched) {
-                WhenUnwatched.Freeze -> true
-                WhenUnwatched.KeepTime -> false
-                WhenUnwatched.FollowSound -> !audible
-            }
-            if (freeze && state is State.Playing) {
-                pausedByUnwatch = true
-                pauseNow()
-            }
+            freezeUnwatched()
+            unwatchedUndecided = holding || state is State.Ended
             return true
         }
+        unwatchedUndecided = false
         unreadPublishes = 0
         if (pausedByUnwatch) {
             presenting = true
@@ -2416,6 +3291,19 @@ actual class VideoPlayer internal constructor(
         val keepRunning = if (decoder != null) rejoinClock(decoder) else true
         presenting = true
         return keepRunning
+    }
+
+    /** Pauses a player nobody watches, where [WhenUnwatched] says its time stops with the picture. */
+    private fun freezeUnwatched() {
+        val freeze = when (unwatched) {
+            WhenUnwatched.Freeze -> true
+            WhenUnwatched.KeepTime -> false
+            WhenUnwatched.FollowSound -> !audible
+        }
+        if (freeze && state is State.Playing) {
+            pausedByUnwatch = true
+            pauseNow()
+        }
     }
 
     /**
@@ -2497,6 +3385,59 @@ actual class VideoPlayer internal constructor(
     }
 
     /**
+     * Settles a player that a seek took past the last picture while it was
+     * paused: at the start of a new lap, or at the end.
+     *
+     * Asked again until the sound side has performed that seek. Until then it
+     * cannot say whether the file has sound where the picture has run out, and
+     * read before it answers the question went either way: the same press ended
+     * the file or left it paused past its end, by which thread was quicker.
+     *
+     * With a file to go on to the end stands, and whatever resumes play goes on
+     * from it.
+     */
+    private fun settlePausedPastEnd(decoder: FrameSource?) {
+        if (!pausedPastEnd || soundOwesSeek()) return
+        if (!loop && (upcoming != null || switching != null)) return
+        pausedPastEnd = false
+        if (if (decoder == null) !framelessLapDone() else audioPipeline?.hasSoundLeft == true) return
+        eofPending = false
+        if (!loop) {
+            enterEnded()
+            return
+        }
+        if (decoder == null) {
+            intendedPositionNanos = 0L
+            audioPipeline?.takeIf { it.alive }?.let {
+                it.seek(0)
+                it.videoLanded()
+            }
+            clock.seek(0)
+            return
+        }
+        restartLap(decoder, resume = false)
+        // The lap turned and nothing is going to fill it: only the Playing arm
+        // of the decode loop decodes, and this player is paused. So the first
+        // frame of the new lap is landed here, the way a paused start lands its
+        // poster -- forced, so the pacer publishes it whatever the state says.
+        // Without it the wrap moved the timeline to zero and left the picture on
+        // whatever the press had jumped from, and the two disagreed until
+        // something resumed.
+        val first = decoder.nextFrame(convert = false)
+        if (first == null) {
+            eofPending = true
+        } else {
+            noteCaptions(decoder, first.ptsNanos)
+            enqueue(decoder, first, forced = true)
+            landedPts = first.ptsNanos
+            anchorPausedAt(first.ptsNanos)
+        }
+    }
+
+    /** Whether the sound side has still to perform a seek, whoever's the clock is. */
+    private fun soundOwesSeek(): Boolean = audioPipeline?.let { it.alive && it.pendingSeeks.get() > 0 } == true
+
+    /**
      * Turns the lap for a player whose time runs on while nobody watches.
      *
      * The fill loop turns a lap when the decoder runs out, and a decoder
@@ -2516,7 +3457,10 @@ actual class VideoPlayer internal constructor(
         if (audioPipeline?.hasSoundLeft == true) return
         if (clock.mediaNanos() < end) return
         eofPending = false
-        if (loop && seekable) restartLap(decoder, resume = true) else enterEnded()
+        when {
+            switching == null && loop && seekable -> restartLap(decoder, resume = true)
+            else -> goOnOrEnd()
+        }
     }
 
     /**
@@ -2651,6 +3595,9 @@ actual class VideoPlayer internal constructor(
 
     private fun performStepForward(decoder: FrameSource?) {
         if (decoder == null) return
+        // Waiting for a file there is no frame to step to, and what is left of
+        // the press is the pause.
+        if (holding) pausedInHold = true
         pauseNow()
         if (state !is State.Paused) return
         val forcedPts = queue.forceHead()
@@ -2760,6 +3707,7 @@ actual class VideoPlayer internal constructor(
     private fun restartLap(decoder: FrameSource, resume: Boolean) {
         lapProducedFrames = false
         rejoinFloorPts = Long.MIN_VALUE
+        intendedPositionNanos = 0L
         decoder.seekTo(0)
         audioPipeline?.takeIf { it.alive }?.let {
             it.seek(0)
@@ -2962,6 +3910,7 @@ actual class VideoPlayer internal constructor(
         try {
             val frame = queue.poll(slot.rgba) ?: return false
             slot.rgba = frame.rgba
+            slot.planes = frame.planes
             slot.width = frame.width
             slot.height = frame.height
             slot.ptsNanos = frame.ptsNanos
@@ -3002,6 +3951,12 @@ actual class VideoPlayer internal constructor(
          */
         const val PACE_RECHECK_NANOS = 50_000_000L
 
+        /** How often a frameless loop reads the clock for the end of a file nothing is sounding. */
+        const val FRAMELESS_CLOCK_POLL_MS = 100L
+
+        /** How often it looks anyway while the audio side is there to say so itself. */
+        const val FRAMELESS_FALLBACK_POLL_MS = 1_000L
+
         /** The pacer's pause-hold re-check cadence. */
         const val IDLE_RECHECK_NANOS = 20_000_000L
 
@@ -3039,6 +3994,16 @@ actual class VideoPlayer internal constructor(
          * spend even this has [closeAsync].
          */
         const val CLOSE_BUDGET_NANOS = 1_000_000_000L
+
+        /**
+         * How long the audio side may sit in one read, with another file waiting
+         * for it, before that read is broken. Longer than an honest disk takes
+         * and short enough to pass for the switch taking a moment.
+         */
+        const val STUCK_READ_NANOS = 500_000_000L
+
+        /** How long a switch to the file handed over waits for a sound side that is stuck in that very file. */
+        const val STALLED_NEXT_BUDGET_MS = 2_000L
 
         /**
          * How long a source switch waits for the audio side to change files
@@ -3109,6 +4074,27 @@ internal const val CHASE_DROP_NANOS = 250_000_000L
  * overloaded machine degrades to a slideshow, not a freeze.
  */
 internal const val CHASE_PUBLISH_INTERVAL_NANOS = 150_000_000L
+
+/**
+ * The longest one frame is taken to stay up. A wider gap between two decoded
+ * frames is a seek or another file, and says nothing about the frame rate.
+ */
+internal const val LONGEST_FRAME_NANOS = 1_000_000_000L
+
+/**
+ * Whether a frame [lateNanos] past its time now, with [pictureCostNanos] still
+ * to pay for its picture, reaches the screen in its own time: before the frame
+ * after it is due, [periodNanos] later. One that does not is better left out
+ * than shown, since the next one can still be on time.
+ *
+ * Measured in frames and not in milliseconds, so that a file of ten frames a
+ * second keeps a frame that is 50 ms late, which a file of sixty has no use
+ * for. The cost is wall time, and at [rate] the clock covers that much more or
+ * less of the file while it is paid. A period that says nothing lets every
+ * frame in, which is every first frame after the decoder moved.
+ */
+internal fun landsInTime(lateNanos: Long, pictureCostNanos: Long, rate: Float, periodNanos: Long): Boolean =
+    periodNanos !in 1..LONGEST_FRAME_NANOS || lateNanos + (pictureCostNanos * rate).toLong() <= periodNanos
 
 /**
  * Whether a frame that missed its presentation time still converts and
