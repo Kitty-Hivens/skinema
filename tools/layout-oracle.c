@@ -128,6 +128,7 @@ int main(void) {
     P(offsetof(AVPacketSideData, type));
     P(sizeof(AVPacketSideData));
     P(AV_PKT_DATA_DISPLAYMATRIX);
+    P(AV_PKT_DATA_NEW_EXTRADATA);
 
     /* Frame side data: where closed captions arrive, since CEA-608 is not a
        stream but ATSC A53 payload the video decoder hangs off each frame. */
@@ -203,6 +204,7 @@ int main(void) {
     P(AVCOL_TRC_ARIB_STD_B67);
     P(SWS_BILINEAR);
     P(AVSEEK_FLAG_BACKWARD);
+    P(AV_CODEC_ID_MPEG2VIDEO);
     P(AV_CODEC_ID_MJPEG);
     P(AV_CODEC_ID_VP8);
     P(AV_CODEC_ID_VP9);
@@ -229,6 +231,15 @@ int main(void) {
     P(offsetof(AVCodecHWConfig, device_type));
     P(sizeof(AVCodecHWConfig));
     P(AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX);
+
+    /* What a packet's pictures are, read before a decoder has it. */
+    P(offsetof(AVCodecParserContext, flags));
+    P(offsetof(AVCodecParserContext, key_frame));
+    P(offsetof(AVCodecParserContext, width));
+    P(offsetof(AVCodecParserContext, height));
+    P(offsetof(AVCodecParserContext, format));
+    P(sizeof(AVCodecParserContext));
+    P(PARSER_FLAG_COMPLETE_FRAMES);
 
     P(AV_HWDEVICE_TYPE_VAAPI);
     P(AV_HWDEVICE_TYPE_CUDA);
@@ -304,6 +315,8 @@ int main(void) {
 
     P(offsetof(AVPacket, flags));
     P(offsetof(AVPacket, dts));
+    P(offsetof(AVPacket, side_data));
+    P(offsetof(AVPacket, side_data_elems));
     P(offsetof(AVPacket, pos));
 
     P(sizeof(AVRational));
@@ -327,6 +340,8 @@ int main(void) {
     P(AV_PIX_FMT_YUV422P);
     P(AV_PIX_FMT_YUV444P);
     P(AV_PIX_FMT_GBRP);
+    P(AV_PIX_FMT_GBRP10LE);
+    P(AV_PIX_FMT_GBRP12LE);
     P(AV_PIX_FMT_RGB24);
     P(AV_PIX_FMT_YUVA420P);
     P(AV_SAMPLE_FMT_FLTP);

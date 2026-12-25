@@ -107,6 +107,8 @@ object LibavAbi {
         const val SIZE = 32L
         const val STREAM_INDEX = 36L
         const val FLAGS = 40L
+        const val SIDE_DATA = 48L
+        const val SIDE_DATA_ELEMS = 56L
         const val DURATION = 64L
         const val SIZEOF = 104L
 
@@ -236,6 +238,26 @@ object LibavAbi {
         const val SIZEOF = 872L
     }
 
+    /**
+     * AVCodecParserContext: what a parser read out of the last packet it was
+     * given. [WIDTH] and [HEIGHT] are zero and [FORMAT] is
+     * [AV_PIX_FMT_NONE] where the codec's parser does not say.
+     */
+    object CodecParserContext {
+        /** PARSER_FLAG_*, written before the first packet. */
+        const val FLAGS = 184L
+
+        /** 1 for a keyframe, 0 for none, -1 where the parser does not say. */
+        const val KEY_FRAME = 232L
+        const val WIDTH = 312L
+        const val HEIGHT = 316L
+        const val FORMAT = 328L
+        const val SIZEOF = 336L
+    }
+
+    /** AVCodecParserContext.flags: every packet is a whole picture, as a demuxer hands them out. */
+    const val PARSER_FLAG_COMPLETE_FRAMES = 1
+
     /** AVCodecHWConfig, walked by avcodec_get_hw_config to find a usable hwaccel. */
     object CodecHWConfig {
         const val PIX_FMT = 0L
@@ -352,6 +374,7 @@ object LibavAbi {
     const val AV_DISPOSITION_FORCED = 64
     const val AV_DISPOSITION_ATTACHED_PIC = 1024
     const val AV_DICT_IGNORE_SUFFIX = 2
+    const val AV_PKT_DATA_NEW_EXTRADATA = 1
     const val AV_PKT_DATA_DISPLAYMATRIX = 5
     const val SUBTITLE_BITMAP = 1
     const val SUBTITLE_TEXT = 2
@@ -440,6 +463,8 @@ object LibavAbi {
     const val AV_PIX_FMT_YUV422P = 4
     const val AV_PIX_FMT_YUV444P = 5
     const val AV_PIX_FMT_GBRP = 71
+    const val AV_PIX_FMT_GBRP10LE = 75
+    const val AV_PIX_FMT_GBRP12LE = 135
     const val AV_PIX_FMT_RGB24 = 2
     const val AV_PIX_FMT_YUV420P = 0
 
@@ -502,11 +527,16 @@ object LibavAbi {
     const val SWS_CS_SMPTE240M = 7
     const val SWS_CS_BT2020 = 9
     const val AVSEEK_FLAG_BACKWARD = 1
+    const val AV_CODEC_ID_MPEG2VIDEO = 2
     const val AV_CODEC_ID_MJPEG = 7
+    const val AV_CODEC_ID_H264 = 27
     const val AV_CODEC_ID_VP8 = 139
 
     /** Was 167 on n8.1; the enum shifted under it in n9.0 (167 is now aic). */
     const val AV_CODEC_ID_VP9 = 166
+    const val AV_CODEC_ID_HEVC = 172
+    const val AV_CODEC_ID_AV1 = 222
+
     /**
      * FFmpeg's log levels. QUIET is what this library asks for by default
      * (ROADMAP trap 2), because a library must not write to a consumer's

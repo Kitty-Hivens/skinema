@@ -197,6 +197,10 @@ Useful flags and env:
   fallback is covered on every row without either switch
   (`SoftwareFallbackTest`): for a decoder with no software path of its own,
   and for one whose device takes the stream and then refuses its pictures.
+  `ShapeChangeTest` does the same for what happens later in a file. It has the
+  decoder take a software format for a device's surfaces, so pictures count as
+  the device's, a change of size gives them a new context, and bringing one down
+  fails the way a lost device does.
 
 A note on CI flakes: `taskset -c 0 ./gradlew jvmTest --no-daemon` pins the
 build to one core and reproduces runner-starvation flakes locally that

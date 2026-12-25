@@ -17,13 +17,20 @@ package dev.hivens.skinema.libav
  * there too, whichever decoder it is, and what was read is handed over
  * rather than read again.
  *
+ * A stream whose pictures change size or format on the way is offered to the
+ * device again at each change, as a file of its own would be, so it can leave
+ * the device for a stretch and come back.
+ *
  * Past the first frame the fallback happens again, for a different reason and
- * on different terms. A device can go on accepting packets and stop handing
+ * on different terms. A device that refuses a picture with others already shown
+ * hands over to software, which goes back to the keyframe before and shows
+ * nothing twice, or on a stream that reads forward only carries on from the
+ * next keyframe. A device can also go on accepting packets and stop handing
  * finished pictures back, and under [AUTO] a picture that cannot be downloaded
  * off the device costs that picture alone: the screen keeps the frame it has
  * and decoding continues (see [LostPictureException]). Three of those in a row
- * is a device that has stopped answering, and the session moves to software in
- * place, which [dev.hivens.skinema.player.VideoPlayer.hardwareActive] reports
+ * is a device that has stopped answering, and the session moves to software the
+ * same way, which [dev.hivens.skinema.player.VideoPlayer.hardwareActive] reports
  * by going false. Three
  * sessions losing a device in one process and no later decoder is offered one,
  * since by then the machine has said what it can do.

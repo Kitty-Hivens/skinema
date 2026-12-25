@@ -39,6 +39,7 @@
       { "returnType": "jint", "parameterTypes": ["void*", "void*", "jlong"] },
       { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*", "jint", "jint", "void*", "void*"] },
       { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*", "void*", "void*", "jint", "jlong", "jlong", "jlong"] },
       { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*", "void*", "void*", "void*"] },
       { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*", "void*"] },
       { "returnType": "jint", "parameterTypes": ["void*", "void*", "void*"] },

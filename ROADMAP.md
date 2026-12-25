@@ -809,7 +809,7 @@ README once the library is usable.
   beyond it). Sequence: M11 GPU decode, M12 software encode + mux, M13 GPU
   encode, M14 transcode/record; CPU decode is the existing engine.
 
-- **M11 (hardware decode): DONE, 2026-06-22. Negotiation corrected 2026-08-18, decoder choice corrected 2026-09-27.**
+- **M11 (hardware decode): DONE, 2026-06-22. Negotiation corrected 2026-08-18, decoder choice corrected 2026-09-27, contexts corrected 2026-12-25.**
   VideoDecoder grew an opt-in GPU path behind `HwAccel` (OFF default / AUTO /
   REQUIRE), threaded through FrameSources and a VideoPlayer `hardware`
   parameter; `VideoPlayer.hardwareActive` (and `FrameSource.hardwareActive`)
@@ -904,6 +904,28 @@ README once the library is usable.
   first written down as the driver's own and only avoidable by decoding on the
   CPU, because the ffmpeg CLI shows it too. Asking why VP9 at the same sizes was
   right led to the surface, which is made a pixel larger now.
+
+  Corrected a fourth time the same day, by a tester who was handed the third
+  correction and asked to break it. The worst of what came back is FFmpeg's:
+  9.1's AV1 decoder looks at the pixel format alone when it decides whether to
+  keep its hwaccel, so a file that grows decodes into surfaces of the smaller
+  size, and the Iris Xe reset its video engine five times over one. The rest was
+  ours. Slice threads had cut the reads from a destroyed context from 63 in 160
+  pictures to 14 and not to none, since reordered pictures come out after the
+  change whatever the threads. The move to software after three lost pictures
+  put a new decoder between two keyframes, where dav1d and libvpx answer with an
+  error and the player failed. `hardwareActive` latched to false for good. And a
+  VP9 file in RGB came down as YUV. What the four share is that a context was
+  asked to outlive the pictures it was made for. So the shape of each keyframe
+  is read off its packet now, by libavcodec's parser, and a change of it ends the
+  context and starts another as an open would. A takeover goes back to the
+  keyframe before and skips what was shown.
+
+  The method is worth keeping. The tester wrote a VA driver that decodes nothing
+  and keeps books, on contexts, surfaces and what is read after what was freed,
+  and refuses calls on demand. It counts every time what a real driver answers
+  with a crash on some runs and not on others, and nothing reaches the GPU of
+  the machine.
 
 - **M12 (software encode + mux): DONE, 2026-06-22, and the bundle followed in M16/M18.**
   The push-side inverse of the decode pipeline. `MediaWriter`

@@ -84,8 +84,14 @@ handed out, and at a change of size or profile they destroyed the driver's
 decoding context while pictures made in it were still to be read. The driver then
 read freed memory. A broadcast recording across a programme boundary is such a
 file, in H.264, HEVC or VP9. A decoder opened for a GPU no longer uses frame
-threads, which costs it no speed. A file the GPU declines still decodes in
-software on every thread.
+threads, which costs it no speed, and each size gets a decoding context of its
+own once the pictures of the one before are out. A file the GPU declines still
+decodes in software on every thread.
+
+**An AV1 file that grows on the way no longer resets the GPU.** FFmpeg 9.1 has the
+GPU decode a larger AV1 picture into the surfaces of the smaller one. An Intel
+GPU answered with resets of its video engine, and the file with lost and wrong
+pictures. Joined clips and streams that change their quality are such files.
 
 **`HwAccel.AUTO` plays a file the GPU takes and then cannot decode.** A device
 can accept a stream, set its decoder up and refuse every picture after that,
@@ -94,6 +100,19 @@ back to software by itself only when the setup fails, so the player ended in
 `Failed` with an I/O error where `HwAccel.OFF` played the file. Decoding now
 moves to software before the first frame, as it already did for AV1. Nothing is
 read twice, so a forward-only stream loses nothing, and `REQUIRE` still fails.
+
+**A GPU that gives up in the middle of a file no longer ends it.** Decoding moved to
+software there, but between two keyframes, where the decoders for AV1, VP9 and
+VP8 answer with an error, and the player ended in `Failed`. The others lost every
+picture up to the next keyframe. The software decoder now goes back to the
+keyframe before and carries on from the picture where the GPU stopped. A stream
+that reads forward only carries on from the next keyframe. The same holds for a
+file that turns part way into something the GPU refuses. `hardwareActive` follows
+the pictures both ways, where it used to stay false for good.
+
+**A VP9 file coded in RGB has its colours with hardware decode on.** They were off
+by up to half the range on an Intel GPU, which decodes such a picture into a
+surface that says YUV. It decodes on the CPU now.
 
 **A JPEG with an odd width or height is no longer stretched on an Intel GPU.**
 Cropped pictures and screenshots often are of such a size. The driver fitted one

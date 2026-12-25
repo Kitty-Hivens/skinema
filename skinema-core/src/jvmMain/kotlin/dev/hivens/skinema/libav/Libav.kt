@@ -314,6 +314,12 @@ object Libav {
         LibavLibrary.AVCODEC, "avcodec_get_hw_frames_parameters",
         FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS),
     )
+    private val hAvParserInit = fn(LibavLibrary.AVCODEC, "av_parser_init", FunctionDescriptor.of(ADDRESS, JAVA_INT))
+    private val hAvParserParse2 = fn(
+        LibavLibrary.AVCODEC, "av_parser_parse2",
+        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG),
+    )
+    private val hAvParserClose = fn(LibavLibrary.AVCODEC, "av_parser_close", FunctionDescriptor.ofVoid(ADDRESS))
     private val hAvFrameGetSideData = fn(
         LibavLibrary.AVUTIL, "av_frame_get_side_data",
         FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT),
@@ -584,8 +590,8 @@ object Libav {
         }
 
     private fun chooseHwFormatOrThrow(ctx: MemorySegment, formats: MemorySegment): Int {
-        val target = negotiatedHwFormat(ctx)
         val list = formats.reinterpret(Long.MAX_VALUE)
+        val target = if (endsInRgb(list)) LibavAbi.AV_PIX_FMT_NONE else negotiatedHwFormat(ctx)
         var i = 0L
         var last = LibavAbi.AV_PIX_FMT_NONE
         while (true) {
@@ -604,6 +610,28 @@ object Libav {
             i++
         }
     }
+
+    /**
+     * Whether the pictures being negotiated are planes of green, blue and red,
+     * which the software entry closing the [formats] says.
+     *
+     * A device has no surface for those. It decodes them into one that is laid
+     * out as YUV 4:4:4 and hands that back as what it is laid out as, so the
+     * three came to be converted from YUV a second time: a VP9 file in RGB was
+     * off by up to 135 levels of 255 on an Intel GPU, whose surfaces held the
+     * right samples to the last bit. So the device is not asked for them.
+     */
+    private fun endsInRgb(formats: MemorySegment): Boolean {
+        var last = LibavAbi.AV_PIX_FMT_NONE
+        var i = 0L
+        while (true) {
+            val fmt = formats.getAtIndex(JAVA_INT, i++)
+            if (fmt == LibavAbi.AV_PIX_FMT_NONE) return last in PLANAR_RGB
+            last = fmt
+        }
+    }
+
+    private val PLANAR_RGB = setOf(LibavAbi.AV_PIX_FMT_GBRP, LibavAbi.AV_PIX_FMT_GBRP10LE, LibavAbi.AV_PIX_FMT_GBRP12LE)
 
     /**
      * Has a JPEG with an odd side decoded into surfaces a pixel larger.
@@ -646,7 +674,7 @@ object Libav {
 
     /**
      * The surface format the decoder that owns [ctx] opened a device for,
-     * parked in AVCodecContext.opaque by VideoDecoder's wireHwDevice. A NULL slot is a
+     * parked in AVCodecContext.opaque by [DeviceDecoding.wire]. A NULL slot is a
      * software decoder and yields AV_PIX_FMT_NONE, which leaves
      * [chooseHwFormat] returning the software entry.
      */
@@ -723,6 +751,19 @@ object Libav {
 
     fun avPacketSideDataGet(sideData: MemorySegment, count: Int, type: Int): MemorySegment =
         hAvPacketSideDataGet.invoke(sideData, count, type) as MemorySegment
+
+    /** A parser for [codecId], or NULL where the build carries none. */
+    fun avParserInit(codecId: Int): MemorySegment = hAvParserInit.invoke(codecId) as MemorySegment
+
+    /** Has [parser] read [data]. What it learned is in the parser's own fields, and [out] points into [data]. */
+    fun avParserParse2(
+        parser: MemorySegment, ctx: MemorySegment,
+        out: MemorySegment, outSize: MemorySegment,
+        data: MemorySegment, size: Int,
+        pts: Long, dts: Long, pos: Long,
+    ): Int = hAvParserParse2.invoke(parser, ctx, out, outSize, data, size, pts, dts, pos) as Int
+
+    fun avParserClose(parser: MemorySegment) { hAvParserClose.invoke(parser) }
     fun avcodecFindDecoderByName(name: MemorySegment): MemorySegment = hAvcodecFindDecoderByName.invoke(name) as MemorySegment
     fun avcodecParametersToContext(ctx: MemorySegment, par: MemorySegment): Int = hAvcodecParametersToContext.invoke(ctx, par) as Int
     fun avcodecOpen2(ctx: MemorySegment, codec: MemorySegment): Int = hAvcodecOpen2.invoke(ctx, codec, MemorySegment.NULL) as Int

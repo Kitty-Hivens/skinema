@@ -47,7 +47,7 @@ override fun nextFrame(target: ByteArray?, convert: Boolean): RgbaFrame? {
             0 -> return if (convert) convertCurrentFrame(target) else metadataOnlyFrame()
             LibavAbi.AVERROR_EAGAIN -> feedOnePacket()
             LibavAbi.AVERROR_EOF -> return null
-            else -> if (!fellBackToSoftware(ret)) Libav.checkAv(ret, "avcodec_receive_frame")
+            else -> if (!decodesOnAfter(ret)) Libav.checkAv(ret, "avcodec_receive_frame")
         }
     }
 }
@@ -122,13 +122,14 @@ Two exceptions follow from the same facts:
   first packet fails with EIO. The JPEG decoder is the one software decode
   uses as well, so the way out is the same decoder with no device behind it.
 
-  `fellBackToSoftware` catches both the same way (a decoder opened for a
+  `decodesOnAfter` catches both the same way (a context opened for a
   device, no frame produced yet). It builds and opens a context on the
-  software decoder before letting the old one go, releases the device, and
+  software decoder before letting the old one go, and
   replays the packets the refused decoder was sent, which it has kept as
   references since the demuxer was last positioned (at most
   `HELD_PACKET_LIMIT`). Nothing is read twice, so a source that cannot seek
-  loses nothing. `REQUIRE` fails instead.
+  loses nothing. `REQUIRE` fails instead. A refusal that comes later is the
+  takeover described under Hardware decode.
 
 The fallback is covered on every CI row by `SoftwareFallbackTest`, with no
 device behind either case. The native AV1 decoder is opened as a device
@@ -159,9 +160,26 @@ it (a 4K file decodes in the same time).
 Software decode loses two to three and a half times its speed by it, and a
 decoder opened for a device can turn out to decode in software. So when its
 first frame shows that, `leftTheDevice` opens the same decoder again with no
-device and all its threads, and replays the packets it had taken. A stream the
-device lets go of later on, with frames already shown, stays in the context it
-is in, slower and whole.
+device and all its threads, and replays the packets it had taken.
+
+**Each shape of picture gets a context of its own.** Slice threads alone do not
+settle a change of size. FFmpeg 9.1's AV1 decoder keeps the surfaces it has when
+only the size changes (`get_pixel_format` in `av1dec.c` compares the pixel format
+and nothing else), and the device writes a larger picture past the end of a
+smaller surface: on an Intel Iris Xe that was five resets of the video engine in
+one file, lost pictures and wrong ones. The H.264, HEVC and MPEG-2 decoders do
+make new surfaces, but end the device's context while pictures reordered in it
+are still to be handed out, 14 of 160 in one file.
+
+So `PictureShapeReader` has libavcodec's own parser read each keyframe packet
+before the decoder gets it. Where the size or the pixel format differs from what
+the context was made for, or the packet brings new headers beside it (an mp4's
+next sample description), the packet waits, the context is flushed and gives out
+what it holds, and a new one is opened for the device. From there it is the
+start of a file: a stretch the device declines goes to software with every
+thread, a stretch it refuses is replayed, and the next shape is offered to the
+device again. VP8 and VP9 are not read, since they renegotiate between two
+pictures by themselves, nor is JPEG, which has nothing before it to lose.
 
 ### Hardware decode
 
@@ -227,6 +245,12 @@ here. Measure again when the FFmpeg pin moves. `RgbaConverterTest` holds the
 two routes to the same picture on frames built in memory, since no runner
 has a device to download one from.
 
+**A picture coded in RGB is not offered to the device.** The hardware decodes
+the planes of a VP9 file in `gbrp` exactly, into a surface laid out as YUV 4:4:4
+that says nothing about it, and what came down was converted from YUV once more:
+off by up to 135 levels. The software entry closing the list `get_format` is
+handed says what the pictures are, so the callback takes that entry for them.
+
 **A download failure costs a picture, not the session.** It was fatal by
 design, on the reasoning that decoding on the device has nothing to fall
 back to mid-stream. The first half is true and the conclusion was not. What
@@ -251,10 +275,8 @@ assumed: the surface's decode job has already failed, so asking the driver to
 synchronise it again cannot produce the picture.
 
 Three refusals in a row is a different thing from one bad surface, and
-`moveDecodingToSoftware` rebuilds the session on the CPU at that point,
-releasing the device and keeping the demuxer where it stands. That is the same
-function the pre-first-frame fallback uses, minus the packet replay, which has
-nothing to replay mid-stream. `HwDecodeHealth` then carries the verdict past
+`takeOverInSoftware` moves the session to the CPU at that point and gives the
+device up. `HwDecodeHealth` then carries the verdict past
 the file: three devices lost in one process and no further decoder is offered
 one, so `AUTO` opens as plain software and `REQUIRE` fails naming that history.
 A count rather than a latch on the first loss, because under this defect single
@@ -264,13 +286,25 @@ away from a machine whose GPU works.
 `HwAccel.REQUIRE` fails on the first refusal instead of any of this, as it
 does everywhere else: a caller who demanded the device asked to be told.
 
+**A takeover part way loses nothing it can go back for.** `takeOverInSoftware`
+answers both a device given up like that and one that refuses a picture with
+others already shown. The software decoder can only start from a keyframe, and
+libvpx and dav1d answer everything before one with an error, which used to end
+the player. A source that can seek goes back to the keyframe the last picture
+came from and decodes up to it again without handing anything out twice. The way
+back is that keyframe's own time, because MPEG-TS answers the time of a picture
+between two keyframes with the packet there. A source that reads forward only
+starts from the packet the device refused, where that was a keyframe, or else
+from the next keyframe, and the errors up to it are not raised.
+
 **A device that opened is not a stream that engaged.** The hwaccel can fail
 to initialise for a profile the device advertises, and libavcodec answers
 that by decoding in software without saying so. `noteHwEngagement` compares
-each frame's format against the negotiated surface format and latches
-`hwFellBack` when they differ -- which is why `hardwareActive` is read off
-the FRAMES rather than off the request, and why it can go true at the open
-and false once decoding starts. Under `HwAccel.AUTO` that fallback is legal
+each frame's format against the negotiated surface format, which is why
+`hardwareActive` is read off
+the FRAMES rather than off the request, why it can go true at the open
+and false once decoding starts, and why it comes back with a stream that does.
+Under `HwAccel.AUTO` that fallback is legal
 and silent; under `HwAccel.REQUIRE` it throws, because a caller who demanded
 the GPU asked to be told.
 

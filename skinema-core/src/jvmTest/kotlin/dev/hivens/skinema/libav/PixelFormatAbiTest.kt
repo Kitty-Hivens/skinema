@@ -41,6 +41,8 @@ class PixelFormatAbiTest {
             "yuv444p" to LibavAbi.AV_PIX_FMT_YUV444P,
             "yuva420p" to LibavAbi.AV_PIX_FMT_YUVA420P,
             "gbrp" to LibavAbi.AV_PIX_FMT_GBRP,
+            "gbrp10le" to LibavAbi.AV_PIX_FMT_GBRP10LE,
+            "gbrp12le" to LibavAbi.AV_PIX_FMT_GBRP12LE,
             "rgb24" to LibavAbi.AV_PIX_FMT_RGB24,
             "rgba" to LibavAbi.AV_PIX_FMT_RGBA,
             "rgba64le" to LibavAbi.AV_PIX_FMT_RGBA64LE,

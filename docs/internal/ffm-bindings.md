@@ -6,13 +6,13 @@ binding monster. The whole layer is meant to be read in one sitting.
 
 Key files, all in `skinema-core/.../libav/`:
 
-| File              | Role                                                            |
-|-------------------|----------------------------------------------------------------|
-| `Libav.kt`        | the facade: loads each library, binds ~90 downcalls and the upcalls, wraps them |
-| `LibavLibrary.kt` | the soname enum -- one entry per pinned library + filename rule |
-| `LibavAbi.kt`     | struct field offsets and enum constants for the pinned major   |
-| `NativeBundle.kt` | unpacks the classifier jar into a fingerprint-keyed cache      |
-| `AvioSource.kt`   | a custom AVIO source: two upcalls over a consumer's byte source |
+| File              | Role                                                                            |
+|-------------------|---------------------------------------------------------------------------------|
+| `Libav.kt`        | the facade: loads each library, binds ~95 downcalls and the upcalls, wraps them |
+| `LibavLibrary.kt` | the soname enum -- one entry per pinned library + filename rule                 |
+| `LibavAbi.kt`     | struct field offsets and enum constants for the pinned major                    |
+| `NativeBundle.kt` | unpacks the classifier jar into a fingerprint-keyed cache                       |
+| `AvioSource.kt`   | a custom AVIO source: two upcalls over a consumer's byte source                 |
 
 The optional capability mirrors the same shape: `ass/Ass.kt` +
 `AssAbi.kt`. There used to be a second, `webp/Webp.kt` + `WebpAbi.kt`,
@@ -53,7 +53,8 @@ side (`avcodec_find_encoder_by_name`, `avcodec_get_supported_config`,
 `avformat_alloc_output_context2`, `avformat_write_header`,
 `av_interleaved_write_frame`, `av_write_trailer`) and hardware decode
 (`av_hwdevice_ctx_create`, the `av_hwframe_*` family,
-`avcodec_get_hw_config`).
+`avcodec_get_hw_config`, and `av_parser_parse2`, which reads the size of a
+picture before the decoder has it).
 
 Struct access is minimized: anything reachable through a function goes
 through the function. Direct offset reads are limited to the
@@ -109,12 +110,12 @@ known traps below.
 Four native callbacks point back into Kotlin, and they are the sharpest
 edge in this layer:
 
-| Upcall              | Where                        | What it does                          |
-|---------------------|------------------------------|---------------------------------------|
-| libass log          | `ass/Ass.kt`                 | a `MethodHandles.empty` stub, silences libass |
-| `get_format`        | `Libav.chooseHwFormat`       | picks the hw surface during hwaccel negotiation |
-| AVIO `read_packet`  | `AvioSource.kt`              | fills a native buffer from a consumer's source |
-| AVIO `seek`         | `AvioSource.kt`              | repositions that source               |
+| Upcall             | Where                  | What it does                                    |
+|--------------------|------------------------|-------------------------------------------------|
+| libass log         | `ass/Ass.kt`           | a `MethodHandles.empty` stub, silences libass   |
+| `get_format`       | `Libav.chooseHwFormat` | picks the hw surface during hwaccel negotiation |
+| AVIO `read_packet` | `AvioSource.kt`        | fills a native buffer from a consumer's source  |
+| AVIO `seek`        | `AvioSource.kt`        | repositions that source                         |
 
 **A Throwable unwinding out of an upcall with native frames below it takes
 the JVM down without a stack trace.** Not an exception the caller sees: the
