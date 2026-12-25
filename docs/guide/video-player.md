@@ -66,9 +66,9 @@ VideoPlayer(
   per file otherwise; `HwAccel.REQUIRE` fails the player (`Failed`) when
   hardware decode cannot be set up, at the open or at the first frame,
   where a device that accepted the stream can still refuse it. Through
-  `setSource` that same refusal skips the file instead (see below). The RGBA frame contract is identical
-  on every path -- frames still come back through system memory, so this
-  buys decode cost, not a zero-copy path. One exception to "GPU when
+  `setSource` that same refusal skips the file instead (see below). The frame contract is identical
+  on every path -- frames still come back through system memory, as RGBA or
+  in planes, so this buys decode cost, not a zero-copy path. One exception to "GPU when
   present": a VP8/VP9 webm carrying alpha always decodes in software,
   because no GPU decoder keeps the alpha channel, and `REQUIRE` fails it.
 - `unwatched` -- what the timeline does while nobody is taking the
@@ -260,10 +260,83 @@ class FrameSlot {
 }
 ```
 
-`VideoSurface` calls `acquireFrame` for you: once as it starts, then whenever
+`VideoSurface` takes the frames for you: once as it starts, then whenever
 the player has a new picture and the window has drawn the last one, and once
 more after each draw even with nothing new. Drive it yourself only when you
 render outside Compose (see [compose.md](compose.md)).
+
+### Frames in planes
+
+```kotlin
+fun acquireFramePlanes(): FrameSlot?   // desktop only
+```
+
+`acquireFrame` for a consumer that draws on a GPU. It answers the same way,
+the newest frame or `null`, and leaves the picture in the three planes it was
+decoded into wherever that can be done. The slot says which it holds:
+
+```kotlin
+class FrameSlot {
+    val planes: YuvPlanes?   // null: rgba is RGBA. Set: rgba holds the planes
+}
+
+class YuvPlanes {
+    val kr: Float            // the weight of red in luma, 0.2126 for BT.709
+    val kb: Float            // the weight of blue, 0.0722 for BT.709
+    val fullRange: Boolean   // samples use 0..255, or the studio range
+    val chromaShiftX: Float  // where a chroma sample sits, see below
+    val chromaShiftY: Float
+    fun toRgba(width: Int, height: Int, planes: ByteArray, rgba: ByteArray)
+}
+```
+
+With `planes` set, the slot's `rgba` array is not RGBA. It holds luma, then
+Cb, then Cr, eight bits a sample, every plane tightly packed, and each chroma
+plane half the picture each way, rounded up (`YuvPlanes.chromaWidth`,
+`chromaHeight`, and `byteCount` for all three). Turning that into colour is
+yours, and a fragment shader does it for next to nothing, which is the point:
+a 4K picture is 12 MB this way against 33 MB of RGBA, and the conversion
+swscale would have made on the CPU does not happen at all.
+
+The rest of `YuvPlanes` is what that shader needs. With samples scaled to
+0..1:
+
+```
+y  = (luma - black) * lumaScale        black = 16/255, lumaScale = 255/219
+cb = (Cb - 128/255) * chromaScale      chromaScale = 255/224
+cr = (Cr - 128/255) * chromaScale      in full range: black 0, both scales 1
+
+R = y + 2 (1 - kr) cr
+B = y + 2 (1 - kb) cb
+G = y - (2 kb (1 - kb) cb + 2 kr (1 - kr) cr) / (1 - kr - kb)
+```
+
+The two shifts place the chroma. The chroma coordinate of the luma position
+`p` is `p / 2 + shift`, in texels of the chroma plane and both measured to
+texel centres. A quarter texel across is chroma sited beside the left luma
+sample, which is what MPEG-2 and everything after it encodes, and zero is
+chroma between the two, which is JPEG's. Sample the chroma planes with linear
+filtering at that coordinate and the colour lands where the encoder put it.
+
+Pictures that are not eight-bit 4:2:0 still arrive as RGBA, with `planes`
+null: ten bits and deeper, 4:2:2 and 4:4:4, anything with an alpha plane, HDR
+(which is tone-mapped on its way to RGBA), a GIF and the other images. So a
+consumer of this call handles both kinds, and each slot says which it is.
+
+Take your frames through one of the two calls and stay with it. Whichever was
+called last is what the decoder makes next, so the first frames after a change
+of mind can still be of the other kind. This call says so through `planes`.
+`acquireFrame` promises RGBA and keeps the promise by converting such a frame
+itself, on your thread, before it hands the slot out.
+
+`toRgba` is that conversion, for a consumer of planes that needs a frame's
+pixels on the CPU now and then, a screenshot say. It repeats each chroma
+sample over the pixels it serves rather than interpolating between two, the
+way the decoder's own RGBA is made, so it is not what a shader that filters
+the chroma draws: the two differ by a level or two along edges of colour.
+
+`VideoSurface` takes planes, and draws them through `VideoPlanesImage` from
+`skinema-skiko` (see [compose.md](compose.md)).
 
 ```kotlin
 val changeCount: Long
@@ -633,5 +706,5 @@ flight, and it waits for the audio side to change files with it. Read
 decode thread rather than on it, so nothing else waits for the open.
 
 The one rule is the ownership window: the `FrameSlot` from
-`acquireFrame` is yours only until the next `acquireFrame`, and the same
-holds for the overlay from `acquireSubtitles`.
+`acquireFrame` or `acquireFramePlanes` is yours only until the next call of
+either, and the same holds for the overlay from `acquireSubtitles`.
