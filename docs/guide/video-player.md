@@ -269,6 +269,18 @@ the player has a new picture and the window has drawn the last one, and once
 more after each draw even with nothing new. Drive it yourself only when you
 render outside Compose (see [compose.md](compose.md)).
 
+```kotlin
+fun offerAgain()
+```
+
+Has the next `acquireFrame` answer with the frame on screen though it was taken
+before, and the next `acquireSubtitles` with the overlay on it, unless something
+newer is there by then. It is for a reader that takes over from another: a frame
+is handed out once, so on a paused or an ended player the second reader would
+get nothing until something is published, which can be never. Call it once,
+before the first take, when the reader before it has let go of its slot, which
+is the one handed out again. It does not move `changeCount`.
+
 ### Frames in planes
 
 ```kotlin

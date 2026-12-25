@@ -1372,6 +1372,20 @@ README once the library is usable.
   pending snapshot changes first, so an invalidation made by writing state is
   seen too. The first three Compose tests fail against the polling surface.
 
+  A surface that comes back was found empty later (2026-12-25), and the
+  polling one had been too. The mailbox hands a frame out once, a surface that
+  returns to the layout is a new reader, and a player that is paused or at its
+  end publishes no other frame, so a tab switched away from and back showed
+  nothing until something played. Keeping the frame in the surface was no way
+  out, since what leaves the composition takes its state along, and neither was
+  publishing it again, which needs a copy or the slot the reader holds. That
+  slot is the answer: the producer stays out of it until the next take, so the
+  frame is whole in it, and `offerAgain` lets it be taken once more. The
+  subtitle overlay goes with it. A frame holder asks on its first take, so a
+  painter of a consumer's own has this as well. On Android the image itself is
+  lent a second time, and since two surfaces can hold it through a crossfade,
+  loans are counted where they used to be a set.
+
 - **M22: a hidden window is noticed, and the sound decides what stops
   (2026-09-28).** M21 left the case it named open: a window the platform
   keeps drawing slowly while nobody can see it reads the mailbox often

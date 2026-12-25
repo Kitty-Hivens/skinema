@@ -126,6 +126,16 @@ handoff (depth = inventory), the TripleBuffer is the pacer/consumer
 handoff (always three slots). The mailbox is rebuilt when frame
 geometry changes.
 
+A slot is handed out once, and a consumer can be replaced: a surface leaves
+the composition and a new one comes, on a player that stands still.
+`offerAgain` lets the next `acquire` answer with the consumer's own slot once
+more. The producer has stayed out of it all along, so nothing is copied or
+kept for the purpose. `VideoFrameHolder` asks as it makes its first take, and
+`VideoPlayer.offerAgain` asks the subtitle mailbox with it: a surface coming
+back at the size it had announces the canvas the overlay is already in, so
+nothing else would render the words again. Android's mailbox keeps its newest
+image and lends it a second time, which is why its loans are counted.
+
 ## The clock hierarchy
 
 Pacing depends only on `MediaClock`:

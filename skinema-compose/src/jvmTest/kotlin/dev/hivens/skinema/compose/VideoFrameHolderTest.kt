@@ -197,6 +197,48 @@ class VideoFrameHolderTest {
         assertFalse(fitsOneTexture(16, LARGEST_TEXTURE_SIDE + 1), "too tall")
     }
 
+    /**
+     * A holder in place of another on the same player: a painter of the
+     * consumer's own that was made anew. The frame on screen went to the one
+     * before, and neither a paused player nor one at its end has another.
+     */
+    @Test
+    fun `a holder that follows another starts with the frame on screen`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClip("yuv420p")
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        fun followOn(player: VideoPlayer, what: String, stands: () -> Boolean) {
+            VideoFrameHolder().use { first ->
+                val deadline = System.currentTimeMillis() + 20_000
+                var taken = 0
+                while (!(taken > 0 && stands()) && System.currentTimeMillis() < deadline) {
+                    if (first.update(player)) taken++
+                    Thread.sleep(5)
+                }
+                assertTrue(taken > 0 && stands(), "$what: took $taken frames, state ${player.state}")
+                // What was still on its way when it came to stand.
+                repeat(20) {
+                    first.update(player)
+                    Thread.sleep(10)
+                }
+                assertFalse(first.update(player), "$what: nothing new comes any more")
+            }
+            VideoFrameHolder().use { second ->
+                assertTrue(second.update(player), "$what: the frame on screen is one this holder has not had")
+                assertHoldsRed(second, what)
+                assertFalse(second.update(player), "$what: and it has it now")
+            }
+        }
+        VideoPlayer(MediaInput.File(video), startPaused = true).use { player ->
+            followOn(player, "a paused start") { player.state is VideoPlayer.State.Paused }
+        }
+        VideoPlayer(MediaInput.File(video), loop = false).use { player ->
+            player.seek(9_000_000_000L)
+            followOn(player, "an ended player") { player.state is VideoPlayer.State.Ended }
+        }
+    }
+
     /** 4:4:4 has no planes this path draws from, and has to come through as it always did. */
     @Test
     fun `a picture that stays RGBA is held and copied out as the picture`() {

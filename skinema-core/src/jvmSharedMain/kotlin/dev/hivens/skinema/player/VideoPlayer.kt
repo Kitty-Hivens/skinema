@@ -237,6 +237,19 @@ expect class VideoPlayer(
     fun acquireFrame(): FrameSlot?
 
     /**
+     * Has the next [acquireFrame] answer with the frame on screen, though it
+     * was taken before, and the next [acquireSubtitles] with the overlay on it.
+     * Anything newer comes instead.
+     *
+     * For a reader that takes over from another, a window opened anew or a
+     * surface back in the layout: each frame is handed out once, so on a paused
+     * or an ended player a new reader would get nothing. Call it once, before
+     * the first take, with the reader before it done. The Compose surface and
+     * its frame holder do so on their own. [changeCount] does not move.
+     */
+    fun offerAgain()
+
+    /**
      * How many times something a picture depends on has changed: a frame or a
      * subtitle overlay published, a subtitle track selected or dropped,
      * [state] moving, a [setSource] refused, a file starting, a next one handed

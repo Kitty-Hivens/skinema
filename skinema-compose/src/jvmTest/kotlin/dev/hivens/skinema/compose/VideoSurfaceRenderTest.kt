@@ -1,6 +1,9 @@
 package dev.hivens.skinema.compose
 
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
@@ -9,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.use
+import dev.hivens.skinema.ass.Ass
 import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.player.VideoPlayer
 import org.jetbrains.skia.Image
@@ -520,6 +524,140 @@ class VideoSurfaceRenderTest {
                 }
                 assertTrue(renders >= 15, "only $renders frames were asked for, state ${player.state}")
             }
+        }
+    }
+
+    /** Whether the surface is in the layout: what a tab, a list or a dialog switches in an application. */
+    private class Layout {
+        var shown by mutableStateOf(true)
+    }
+
+    /** Renders until [condition] holds for what was drawn, for ten seconds at most. Answers whether it did. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun ImageComposeScene.drawUntil(from: Long, condition: (Image) -> Boolean): Pair<Boolean, Long> {
+        var frame = from
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            Snapshot.sendApplyNotifications()
+            val held = condition(render(frame))
+            frame += 16_000_000L
+            if (held) return true to frame
+            Thread.sleep(8)
+        }
+        return false to frame
+    }
+
+    /**
+     * Takes the surface out of the layout and puts it back, twice, on a player
+     * that publishes nothing meanwhile. [drawn] tells the picture from an empty
+     * canvas.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun ImageComposeScene.leaveAndReturn(layout: Layout, player: VideoPlayer, drawn: (Image) -> Boolean) {
+        var (painted, frame) = drawUntil(0L, drawn)
+        assertTrue(painted, "the picture must be on screen before the surface leaves, state ${player.state}")
+        repeat(2) { round ->
+            // Everything still in the mailbox is taken by the surface that is
+            // leaving, or the one that comes back would find it there.
+            repeat(30) {
+                Snapshot.sendApplyNotifications()
+                render(frame)
+                frame += 16_000_000L
+                Thread.sleep(10)
+            }
+            layout.shown = false
+            val left = drawUntil(frame) { it.peekPixels()?.getColor(32, 32) == 0 }
+            assertTrue(left.first, "round $round: a surface that has left draws nothing")
+            layout.shown = true
+            val back = drawUntil(left.second, drawn)
+            assertTrue(back.first, "round $round: the surface came back to an empty canvas, state ${player.state}")
+            frame = back.second
+        }
+    }
+
+    /**
+     * A surface that leaves the layout while its player stays: a tab switched
+     * away from and back. The surface that comes back is a new one, the frame
+     * on screen went to the old one, and a player that stands still publishes
+     * no other. It drew nothing until something played.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `a surface that comes back to a paused player draws its picture`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClip()
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        VideoPlayer(MediaInput.File(video), startPaused = true).use { player ->
+            val layout = Layout()
+            ImageComposeScene(64, 64, Density(1f)) {
+                if (layout.shown) VideoSurface(player, Modifier.size(64.dp))
+            }.use { scene -> scene.leaveAndReturn(layout, player) { redAt(it, 32, 32) } }
+        }
+    }
+
+    /** The same at the end of a file that was played, whose last frame arrived in planes. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `a surface that comes back to an ended player draws its last picture`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClip()
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        VideoPlayer(MediaInput.File(video), loop = false).use { player ->
+            val layout = Layout()
+            ImageComposeScene(64, 64, Density(1f)) {
+                if (layout.shown) VideoSurface(player, Modifier.size(64.dp))
+            }.use { scene -> scene.leaveAndReturn(layout, player) { redAt(it, 32, 32) && player.state is VideoPlayer.State.Ended } }
+        }
+    }
+
+    /**
+     * The words on a paused picture come back with it. They are published
+     * once, like a frame, and the size the surface asks for them in is the
+     * size they are in already, so nothing else would make them again.
+     *
+     * A shape and not a word, since a shape needs no font and a runner may
+     * have none.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `a surface that comes back to a paused player draws the subtitles on it`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClip()
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+        assumeTrue(Ass.available, "no libass, so nothing renders the track")
+        val square = dir.resolve("square.ass")
+        Files.writeString(
+            square,
+            """
+            [Script Info]
+            ScriptType: v4.00+
+            PlayResX: 64
+            PlayResY: 64
+
+            [V4+ Styles]
+            Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+            Style: Default,sans-serif,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:00.00,0:00:09.00,Default,,0,0,0,,{\an7\pos(0,0)\p1}m 0 0 l 16 0 16 16 0 16{\p0}
+            """.trimIndent() + "\n",
+        )
+
+        fun whiteAt(image: Image, x: Int, y: Int): Boolean {
+            val argb = image.peekPixels()?.getColor(x, y) ?: return false
+            return (argb shr 16) and 0xFF > 200 && (argb shr 8) and 0xFF > 200 && argb and 0xFF > 200
+        }
+
+        VideoPlayer(MediaInput.File(video), startPaused = true).use { player ->
+            val track = player.addExternalSubtitles(square).single()
+            player.selectSubtitleTrack(track.id)
+            val layout = Layout()
+            ImageComposeScene(64, 64, Density(1f)) {
+                if (layout.shown) VideoSurface(player, Modifier.size(64.dp))
+            }.use { scene -> scene.leaveAndReturn(layout, player) { redAt(it, 48, 48) && whiteAt(it, 8, 8) } }
         }
     }
 

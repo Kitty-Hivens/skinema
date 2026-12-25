@@ -103,6 +103,25 @@ class VideoPlayerDeviceTest {
     }
 
     @Test
+    fun aPausedPlayerGivesItsPictureToASecondReaderThatAsks() {
+        val p = player("red-h264.mp4", startPaused = true)
+        awaitTrue(what = "Paused") { p.state == VideoPlayer.State.Paused }
+        var at = awaitFrame(p).ptsNanos
+        // Whatever else the open had on its way.
+        val settled = System.nanoTime() + 500_000_000L
+        while (System.nanoTime() < settled) {
+            p.acquireFrame()?.let { at = it.ptsNanos }
+            Thread.sleep(10)
+        }
+        p.offerAgain()
+        val again = assertNotNull(p.acquireFrame(), "the picture on screen was asked for again")
+        assertEquals(at, again.ptsNanos)
+        val c = centre(again)
+        assertTrue(c[0] > 230 && c[1] < 25 && c[2] < 25, "red, got ${c.toList()}")
+        assertNull(p.acquireFrame(), "asked for once, handed out once")
+    }
+
+    @Test
     fun anExactSeekLandsOnTheTargetAndAnInexactOneOnTheKeyframe() {
         val p = player("long-with-sound.mp4", startPaused = true)
         awaitTrue(what = "Paused") { p.state == VideoPlayer.State.Paused }

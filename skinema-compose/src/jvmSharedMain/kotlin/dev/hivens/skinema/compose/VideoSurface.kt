@@ -98,6 +98,10 @@ enum class VideoScale {
  * frame (and on [VideoPlayer.State.Failed]) the surface simply draws
  * nothing, leaving whatever is composed behind it visible.
  *
+ * A surface may leave the layout and come back, or a new one take the place of
+ * the old, while the player lives on: it starts with the picture on screen,
+ * and the subtitles on it, a paused or an ended player's included.
+ *
  * ONE SURFACE PER PLAYER. The mailbox hands each published frame to one
  * reader -- that is what makes the handoff copy-free -- so two surfaces on
  * one player take turns rather than both seeing everything: each draws part

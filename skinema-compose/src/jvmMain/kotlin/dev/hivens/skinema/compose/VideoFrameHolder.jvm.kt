@@ -83,6 +83,10 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
     // thread that updates.
     private var drawsFromPlanes = true
 
+    // Whether the player has been asked for what is on screen already. Read
+    // and written by the thread that updates.
+    private var askedForShown = false
+
     // The slot the last update copied from. Its array is the player's until
     // the next acquire, which only this same thread makes.
     @Volatile
@@ -93,6 +97,12 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
     private var lastShownFromPlanes = false
 
     actual fun update(player: VideoPlayer): Boolean {
+        // The frame on screen went to the holder before this one, and a player
+        // that is paused has no other to give.
+        if (!askedForShown) {
+            askedForShown = true
+            player.offerAgain()
+        }
         val slot = (if (TAKES_PLANES && drawsFromPlanes) player.acquireFramePlanes() else player.acquireFrame()) ?: return false
         // Decided by the picture in hand, for the ones after it: a stream's
         // pictures are of one size, and the first of another size is taken

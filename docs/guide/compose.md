@@ -70,6 +70,11 @@ first frame and while the player is `Failed`, it draws nothing; put your own
 loading and fallback visuals around it, driven by `rememberPlayerState`
 (below).
 
+A surface can leave the layout and come back while its player lives on: a
+tab, a page of a pager, an Android activity made anew when the phone is
+turned. The one that comes back starts with the picture on screen and the
+subtitles on it, on a paused or an ended player as well.
+
 **One surface per player.** The mailbox hands each published frame to
 whichever reader polls first -- that single-reader rule is what makes the
 handoff copy-free -- so two surfaces drawing one player take turns instead
@@ -167,6 +172,17 @@ starts, when a `setSource` is refused, and when a next file is handed over,
 taken back or refused. Read it
 before you look at the player and wait with that reading, and nothing that
 happens in between is missed.
+
+A frame is handed out once, so a loop that takes over from another, in a
+window opened anew say, finds nothing to take on a paused player. It asks for
+the picture on screen before its first take:
+
+```kotlin
+player.offerAgain()             // once, with the loop before it done
+val frame = player.acquireFrame()
+```
+
+`VideoSurface` does this on its own, and so does a new `VideoFrameHolder`.
 
 A loop like this that stops when its window stops drawing is noticed by the
 player on its own: a mailbox that was being read and is not any more. If your

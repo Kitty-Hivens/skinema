@@ -404,10 +404,12 @@ actual class VideoPlayer actual constructor(
     private var latestPremultiplied = false
     private var fresh = false
 
-    // Images handed out by acquireFrameBitmap and not yet given back. A
-    // superseded image is closed (returned to the reader) only once nothing
-    // borrows it, so a frame being drawn is never recycled under the draw.
-    private val borrowed = HashSet<Image>()
+    // Images handed out by acquireFrameBitmap and not yet given back, with how
+    // many times each is out: [offerAgain] lends one a second time, to a reader
+    // that can arrive before the one it follows has let go. A superseded image
+    // is closed (returned to the reader) only once nothing borrows it, so a
+    // frame being drawn is never recycled under the draw.
+    private val borrowed = HashMap<Image, Int>()
 
     @Volatile
     private var lastPublishedPts = 0L
@@ -509,13 +511,24 @@ actual class VideoPlayer actual constructor(
             fresh = false
             val buffer = image.hardwareBuffer ?: return null
             val bitmap = buffer.use { Bitmap.wrapHardwareBuffer(it, ColorSpace.get(ColorSpace.Named.SRGB)) } ?: return null
-            borrowed += image
+            borrowed[image] = (borrowed[image] ?: 0) + 1
             return FrameBitmap(image, bitmap, latestPts, ::giveBack, latestPremultiplied)
         }
     }
 
+    actual fun offerAgain() {
+        synchronized(mailbox) { if (latest != null) fresh = true }
+        synchronized(overlayLock) { if (overlay != null) overlayFresh = true }
+    }
+
     private fun giveBack(image: Image) {
         synchronized(mailbox) {
+            // Not there once the player has closed, which closed the image too.
+            val out = (borrowed[image] ?: return) - 1
+            if (out > 0) {
+                borrowed[image] = out
+                return
+            }
             borrowed -= image
             if (image !== latest) release(image)
         }
@@ -2258,7 +2271,7 @@ actual class VideoPlayer actual constructor(
             synchronized(mailbox) {
                 latest?.close()
                 latest = null
-                borrowed.forEach(Image::close)
+                borrowed.keys.forEach(Image::close)
                 borrowed.clear()
             }
             decodeWork.shutdownNow()

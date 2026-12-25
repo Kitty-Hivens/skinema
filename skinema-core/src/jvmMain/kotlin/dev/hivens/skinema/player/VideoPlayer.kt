@@ -720,6 +720,26 @@ actual class VideoPlayer internal constructor(
         return buffer?.acquire()
     }
 
+    /**
+     * Has the next [acquireFrame] or [acquireFramePlanes] answer with the
+     * frame on screen, though it was taken before, and the next
+     * [acquireSubtitles] with the overlay on it. Anything newer comes instead.
+     *
+     * For a reader that takes over from another: a window opened anew, a
+     * surface back in the layout. Each frame is handed out once, so without
+     * this a reader new to a paused or an ended player gets nothing until
+     * something is published, which can be never. Called once, before the
+     * first take. The reader before it has to be done with its slot, which is
+     * the one handed out here.
+     *
+     * A frameless player, or one that has published nothing yet, has nothing
+     * to offer again. [changeCount] does not move: nothing has changed.
+     */
+    actual fun offerAgain() {
+        buffer?.offerAgain()
+        subtitlePipeline?.offerAgain()
+    }
+
     // Whether the reader takes planes: what the last acquire call was. Read
     // by the decode thread as it turns a frame into a picture.
     @Volatile

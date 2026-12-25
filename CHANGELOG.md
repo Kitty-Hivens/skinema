@@ -145,6 +145,12 @@ milliseconds there, and the refusal ended the player.
 **The last pictures of an MPEG program stream and of some AVI files are shown.**
 They carry no time of their own and were taken for the first of the file.
 
+**A `VideoSurface` that comes back to a paused player shows its picture.** One
+that left the layout and returned, as a tab does, drew nothing until the player
+played or was seeked, subtitles included, and the same at the end of a file. It
+starts with what is on screen now, on the desktop and on Android. A renderer of
+your own that takes over from another asks for it with `offerAgain`.
+
 **A short exact seek no longer jumps back first.** The keyframe shown while the
 seek decodes was shown even when the picture on screen was nearer to the target,
 so pressing one spot of a paused timeline again and again blinked between two

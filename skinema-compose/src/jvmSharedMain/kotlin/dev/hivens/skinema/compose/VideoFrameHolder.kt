@@ -35,11 +35,13 @@ class RgbaPixels(val width: Int, val height: Int, val rgba: ByteArray)
  * Android it is the hardware image the GPU drew, wrapped with no copy.
  *
  * One holder per player, as one surface per player: the player's mailbox has
- * one reader.
+ * one reader. One can follow another, though: the first [update] of a new
+ * holder takes the frame already on screen where there is no newer one
+ * ([VideoPlayer.offerAgain]), so a paused player has its picture in it too.
  */
 expect class VideoFrameHolder() : AutoCloseable {
 
-    /** Takes [player]'s freshest frame; true when there was one newer than the last. */
+    /** Takes [player]'s freshest frame; true when there was one this holder has not had. */
     fun update(player: VideoPlayer): Boolean
 
     /** The frame to draw now, or null before the first. On the drawing thread. */

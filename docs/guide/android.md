@@ -75,7 +75,8 @@ Android adds `acquireFrameBitmap`, which wraps the same image as a hardware
 `Bitmap` with no copy. The frame is borrowed until you close it: a consumer
 that keeps one past the next frame holds a buffer the player cannot reuse,
 and one that never closes them stops the picture once the player's five
-images are out. `VideoFrameHolder` in `skinema-compose` is the shared way to
+images are out. After `offerAgain` the same image can be out twice, and stays
+readable until both are closed. `VideoFrameHolder` in `skinema-compose` is the shared way to
 hold frames for drawing, and on Android it holds these.
 
 `rotationDegrees` is always zero, because the platform applies the file's
