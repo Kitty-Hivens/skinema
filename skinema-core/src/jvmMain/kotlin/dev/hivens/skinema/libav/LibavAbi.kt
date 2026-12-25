@@ -172,6 +172,8 @@ object LibavAbi {
      * hw_device_ctx hands the decoder its device.
      */
     object CodecContext {
+        const val CODEC_ID = 24L
+
         // -- M12 encode write fields --
         const val BIT_RATE = 56L
 
@@ -500,6 +502,7 @@ object LibavAbi {
     const val SWS_CS_SMPTE240M = 7
     const val SWS_CS_BT2020 = 9
     const val AVSEEK_FLAG_BACKWARD = 1
+    const val AV_CODEC_ID_MJPEG = 7
     const val AV_CODEC_ID_VP8 = 139
 
     /** Was 167 on n8.1; the enum shifted under it in n9.0 (167 is now aic). */

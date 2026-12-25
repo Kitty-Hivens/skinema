@@ -195,6 +195,16 @@ cannot map, and VideoToolbox's transfer is a mapping and a copy already. A
 mapped frame holds its surface until it is unreferenced, which
 `convertCurrentFrame` does as soon as the picture is converted.
 
+**An odd-sized JPEG gets a surface a pixel larger.** avcodec makes surfaces the
+size of the picture, and an Intel driver over VAAPI fits a 4:2:0 JPEG into one
+with an odd side by stretching it: up to 200 levels of 255 off along every edge,
+and no picture at all where a side is a single sample. Two such files were
+enough for `HwDecodeHealth` to give the device up for the process. So for a JPEG
+over VAAPI the get_format callback makes the surface pool itself, with both
+sides rounded up to even. The frame keeps the picture's own size, and the result
+is the software picture to a level. VP8, VP9 and AV1 at odd sizes come back
+right from surfaces of their own size and are left alone.
+
 **NV12 goes to RGBA through planar 4:2:0 on x86.** A device hands an
 eight-bit picture down as NV12, and swscale on x86 has no converter written
 for NV12 to RGBA: it takes its general path, which is five times the cost

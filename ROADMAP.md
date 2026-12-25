@@ -899,7 +899,11 @@ README once the library is usable.
   threads are ahead. A plain decode loop in C ran 3600 passes clean, and the
   first test written for it passed with the defect in place. A device context
   asks for slice threads now, and a stream that turns out to decode in
-  software is opened again with all of them.
+  software is opened again with all of them. A third, smaller one: a 4:2:0
+  JPEG with an odd side came off the same driver stretched by a pixel. It was
+  first written down as the driver's own and only avoidable by decoding on the
+  CPU, because the ffmpeg CLI shows it too. Asking why VP9 at the same sizes was
+  right led to the surface, which is made a pixel larger now.
 
 - **M12 (software encode + mux): DONE, 2026-06-22, and the bundle followed in M16/M18.**
   The push-side inverse of the decode pipeline. `MediaWriter`

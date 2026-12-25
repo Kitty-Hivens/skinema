@@ -3,6 +3,7 @@ package dev.hivens.skinema.libav
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -296,6 +297,46 @@ class VideoDecoderHwTest {
             }
         } finally {
             demuxes.forEach { it.close() }
+        }
+    }
+
+    /** A decode of [video]: whether the frames came off a device, and the samples of each picture in its planes. */
+    private fun planes(video: Path, hardware: HwAccel): Pair<Boolean, List<ByteArray>> =
+        VideoDecoder.open(video, hardware).use { d ->
+            val pictures = generateSequence { d.nextFrame(convert = false) }.map { d.convertLastToPlanes(ByteArray(d.planeBytesOfLast())).rgba }.toList()
+            d.hardwareActive() to pictures
+        }
+
+    /**
+     * Ungated like the JPEG above it. An Intel driver over VAAPI stretches a
+     * 4:2:0 JPEG with an odd side by a pixel to fit a surface of the picture's
+     * own size, off by up to 200 levels along every edge, and gives back nothing
+     * for one a single sample wide or tall. It is given a surface with even
+     * sides. The even size at the head of the list says what this machine's
+     * device does with a JPEG at all, and the odd ones have to stay on it:
+     * sending them to the CPU would make every picture right as well.
+     */
+    @Test
+    fun `a JPEG with an odd side is the software picture and stays on the device`() {
+        Fixtures.assumeDecodeEnvironment()
+        var evenOnDevice: Boolean? = null
+        for ((width, height) in listOf(128 to 96, 127 to 96, 128 to 95, 127 to 95, 333 to 187, 3 to 3, 2 to 1, 1 to 1)) {
+            val video = Fixtures.generate(
+                dir.resolve("odd-${width}x$height.mov"),
+                "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=10", "-frames:v", "4",
+                "-vf", "crop=$width:$height:0:0:exact=1", "-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", "2",
+            )
+            val software = planes(video, HwAccel.OFF).second
+            assertEquals(4, software.size, "the fixture is four pictures")
+            val (onDevice, pictures) = planes(video, HwAccel.AUTO)
+            assertEquals(evenOnDevice ?: onDevice.also { evenOnDevice = it }, onDevice, "${width}x$height decodes where an even size does")
+            assertEquals(software.size, pictures.size, "${width}x$height lost a picture")
+            for ((expected, actual) in software.zip(pictures)) {
+                assertEquals(expected.size, actual.size, "${width}x$height")
+                val worst = expected.indices.maxOf { abs((expected[it].toInt() and 0xFF) - (actual[it].toInt() and 0xFF)) }
+                // Two decoders may round the same transform a level apart.
+                assertTrue(worst <= 2, "${width}x$height is off by $worst of 255 somewhere")
+            }
         }
     }
 

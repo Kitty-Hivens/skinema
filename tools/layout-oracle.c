@@ -203,6 +203,7 @@ int main(void) {
     P(AVCOL_TRC_ARIB_STD_B67);
     P(SWS_BILINEAR);
     P(AVSEEK_FLAG_BACKWARD);
+    P(AV_CODEC_ID_MJPEG);
     P(AV_CODEC_ID_VP8);
     P(AV_CODEC_ID_VP9);
     P(AV_LOG_QUIET);

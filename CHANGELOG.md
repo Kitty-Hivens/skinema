@@ -95,6 +95,12 @@ back to software by itself only when the setup fails, so the player ended in
 moves to software before the first frame, as it already did for AV1. Nothing is
 read twice, so a forward-only stream loses nothing, and `REQUIRE` still fails.
 
+**A JPEG with an odd width or height is no longer stretched on an Intel GPU.**
+Cropped pictures and screenshots often are of such a size. The driver fitted one
+into a surface of its own size by stretching it a pixel, which blurred its edges,
+and gave back nothing for a picture one pixel wide or tall. It decodes into a
+slightly larger surface now and matches the CPU's picture.
+
 **A file starts with its first picture.** Time and sound used to start as soon
 as the file was open, ahead of the first picture by as long as the decoder took
 to give it: a fifth of a second on the CPU and a second and more on a GPU. The
