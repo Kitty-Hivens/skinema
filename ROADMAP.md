@@ -2261,6 +2261,16 @@ README once the library is usable.
   unconverted and that a copied frame was not the one drawn, and then, below
   all of this, the two device defects M11 records.
 
+  The fixes for those were read again by someone else, since a fix is code
+  nobody has reviewed. The copy made through the shader took the frame under
+  the lock and drew it outside, so closing the holder meanwhile ended the
+  process, five runs of five. A frame's Skia objects belong to its last user
+  now, a draw as much as a copy. And the frame was drawn by scaling the canvas,
+  which rounded the rectangle's edges on the way down and up again and lost a
+  row of pixels where one lay on a half. The shader is scaled instead. The
+  colours held: every matrix, range and siting against arithmetic of the
+  tester's own came out within half a level.
+
 Adoption bar (the primary consumer): the launcher takes skinema as a
 normal published dependency once 0.x is on Maven Central with bundled
 natives for its official platforms, the background harness has survived

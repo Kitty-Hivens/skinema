@@ -24,7 +24,10 @@ import org.jetbrains.skia.ImageInfo
  * - [reclaim] hands that borrow back a frame early. Call it at the start of a
  *   draw or not at all; nothing leaks either way.
  * - [close] may come from either, and shuts the door: an [update] racing it
- *   returns null rather than publishing into a closed session.
+ *   returns null rather than publishing into a closed session. It closes the
+ *   image last taken as well, so not while the other thread is drawing that:
+ *   what is handed out here is Skia's own image, and this class cannot see
+ *   when a draw with it is over.
  *
  * ## One live borrow per side
  *

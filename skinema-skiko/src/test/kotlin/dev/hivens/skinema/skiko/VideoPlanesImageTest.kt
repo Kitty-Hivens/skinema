@@ -8,11 +8,13 @@ import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -381,6 +383,97 @@ class VideoPlanesImageTest {
             assertFailsWith<IllegalStateException> { drawn(kept) }
         }
     }
+
+    /**
+     * Runs [work] over a fresh holder on one thread and closes the holder from
+     * this one while it does. The picture is large, so that the work takes far
+     * longer than the wait before the close, and the wait moves so that the
+     * close lands in different places of it.
+     */
+    private fun <T> closedDuring(work: (VideoPlanesImage) -> T): List<T> = List(8) { round ->
+        val holder = VideoPlanesImage()
+        holder.updateSolid(0, 255, 0, width = 1280, height = 720)
+        val started = CountDownLatch(1)
+        val outcome = AtomicReference<Result<T>>()
+        val worker = thread(name = "worker") {
+            started.countDown()
+            outcome.set(runCatching { work(holder) })
+        }
+        started.await()
+        Thread.sleep(round * 3L)
+        holder.close()
+        worker.join()
+        outcome.get().getOrThrow()
+    }
+
+    /**
+     * Skia takes a closed object for a null pointer, so what a defect here does
+     * is end the test process rather than fail the test.
+     */
+    @Test
+    fun `a close during a copy lets the copy finish`() {
+        val copies = closedDuring { it.copyRgba() }
+        assertTrue(copies.any { it != null }, "no copy was under way when its holder closed")
+        for (copy in copies.filterNotNull()) {
+            val last = copy.size - 4
+            val corners = listOf(0, last).map { Triple(copy[it].toInt() and 0xFF, copy[it + 1].toInt() and 0xFF, copy[it + 2].toInt() and 0xFF) }
+            for (corner in corners) assertNear(Triple(0, 255, 0), corner, "the copy")
+        }
+    }
+
+    @Test
+    fun `a close during a draw lets the draw finish`() {
+        val draws = closedDuring { holder ->
+            val frame = holder.frame ?: return@closedDuring null
+            try {
+                drawn(frame)
+            } catch (refused: IllegalStateException) {
+                null
+            }
+        }
+        assertTrue(draws.any { it != null }, "no draw was under way when its holder closed")
+        for (picture in draws.filterNotNull()) assertTrue(picture.uniform && picture.isGreen())
+    }
+
+    /**
+     * Whether a pixel is covered is decided by its middle, and a rectangle may
+     * end exactly there. Then the picture has to cover what the same picture as
+     * an image would, or a row of what lies behind shows at its edge.
+     */
+    @Test
+    fun `the picture covers the pixels an image drawn into the same rectangle does`() {
+        val random = Random(20261225)
+        fun half() = random.nextInt(0, 120) / 2f
+        val cases = listOf((12 to 158) to Rect.makeLTRB(24.5f, 18.5f, 35f, 103.5f), (13 to 150) to Rect.makeLTRB(12.5f, 0.5f, 73.5f, 89.5f)) +
+            List(300) {
+                val left = half()
+                val top = half()
+                (random.nextInt(1, 200) to random.nextInt(1, 200)) to Rect.makeLTRB(left, top, left + 0.5f + half(), top + 0.5f + half())
+            }
+        VideoPlanesImage().use { holder ->
+            for ((size, dst) in cases) {
+                val (width, height) = size
+                val fromPlanes = drawn(holder.updateSolid(0, 255, 0, width, height)!!, 122, 122, dst)
+                val fromImage = Image.makeRaster(
+                    ImageInfo(width, height, ColorType.RGBA_8888, ColorAlphaType.OPAQUE), ByteArray(width * height * 4) { -1 }, width * 4,
+                ).use { image -> covered(122, 122) { it.drawImageRect(image, dst) } }
+                for (y in 0 until 122) {
+                    for (x in 0 until 122) {
+                        assertEquals(fromImage[y * 122 + x], fromPlanes.at(x, y) != 0, "${width}x$height into $dst at ($x, $y)")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun covered(width: Int, height: Int, draw: (Canvas) -> Unit): List<Boolean> =
+        Surface.makeRasterN32Premul(width, height).use { surface ->
+            draw(surface.canvas)
+            surface.makeImageSnapshot().use { image ->
+                val pixels = assertNotNull(image.peekPixels())
+                List(width * height) { pixels.getColor(it % width, it / width) != 0 }
+            }
+        }
 
     @Test
     fun `reclaim frees the borrow without waiting for a publish`() {

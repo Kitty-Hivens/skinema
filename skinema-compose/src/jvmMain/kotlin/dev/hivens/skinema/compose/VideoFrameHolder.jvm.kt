@@ -94,14 +94,22 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
 
     actual fun update(player: VideoPlayer): Boolean {
         val slot = (if (TAKES_PLANES && drawsFromPlanes) player.acquireFramePlanes() else player.acquireFrame()) ?: return false
-        last = slot
         // Decided by the picture in hand, for the ones after it: a stream's
         // pictures are of one size, and the first of another size is taken
         // the way the last one was.
         drawsFromPlanes = fitsOneTexture(slot.width, slot.height)
-        val layout = slot.planes
-        lastShownFromPlanes = layout != null && drawsFromPlanes
-        if (layout == null) return showRgba(slot.width, slot.height, slot.rgba)
+        val shown = show(slot)
+        // After it is up, so that a copy never puts this slot's size to the
+        // picture before it.
+        if (shown) {
+            last = slot
+            lastShownFromPlanes = slot.planes != null && drawsFromPlanes
+        }
+        return shown
+    }
+
+    private fun show(slot: VideoPlayer.FrameSlot): Boolean {
+        val layout = slot.planes ?: return showRgba(slot.width, slot.height, slot.rgba)
         if (!drawsFromPlanes) {
             val rgba = ByteArray(slot.width * slot.height * 4)
             layout.toRgba(slot.width, slot.height, slot.rgba, rgba)

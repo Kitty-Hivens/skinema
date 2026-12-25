@@ -6,13 +6,13 @@ binding monster. The whole layer is meant to be read in one sitting.
 
 Key files, all in `skinema-core/.../libav/`:
 
-| File              | Role                                                                            |
-|-------------------|---------------------------------------------------------------------------------|
-| `Libav.kt`        | the facade: loads each library, binds ~95 downcalls and the upcalls, wraps them |
-| `LibavLibrary.kt` | the soname enum -- one entry per pinned library + filename rule                 |
-| `LibavAbi.kt`     | struct field offsets and enum constants for the pinned major                    |
-| `NativeBundle.kt` | unpacks the classifier jar into a fingerprint-keyed cache                       |
-| `AvioSource.kt`   | a custom AVIO source: two upcalls over a consumer's byte source                 |
+| File              | Role                                                                             |
+|-------------------|----------------------------------------------------------------------------------|
+| `Libav.kt`        | the facade: loads each library, binds ~100 downcalls and the upcalls, wraps them |
+| `LibavLibrary.kt` | the soname enum -- one entry per pinned library + filename rule                  |
+| `LibavAbi.kt`     | struct field offsets and enum constants for the pinned major                     |
+| `NativeBundle.kt` | unpacks the classifier jar into a fingerprint-keyed cache                        |
+| `AvioSource.kt`   | a custom AVIO source: two upcalls over a consumer's byte source                  |
 
 The optional capability mirrors the same shape: `ass/Ass.kt` +
 `AssAbi.kt`. There used to be a second, `webp/Webp.kt` + `WebpAbi.kt`,

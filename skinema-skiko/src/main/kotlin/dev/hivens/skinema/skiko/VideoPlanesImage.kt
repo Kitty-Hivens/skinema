@@ -8,6 +8,7 @@ import org.jetbrains.skia.Data
 import org.jetbrains.skia.FilterTileMode
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.Matrix33
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.RuntimeEffect
@@ -32,7 +33,9 @@ import java.lang.foreign.ValueLayout.JAVA_BYTE
  *
  * As in [VideoFrameImage]: [update] runs on whatever thread rasters, [frame]
  * is how the drawing thread takes the current picture, [reclaim] hands that
- * borrow back a frame early, and [close] may come from either.
+ * borrow back a frame early, and [close] may come from either. A draw or a
+ * copy that is under way when the frame is given up finishes, and the frame
+ * goes after it.
  *
  * ## The memory is reused
  *
@@ -54,9 +57,10 @@ import java.lang.foreign.ValueLayout.JAVA_BYTE
  *
  * The picture is taken for sRGB, as an untagged RGBA image is, and the shader
  * brings it into the colour space the destination names, so the two draw
- * alike on a Display P3 surface as on an sRGB one. One destination it cannot
- * tell: a surface in linear sRGB reads to a shader as one that names no space
- * at all, and is handed the colour as it is, which is too bright there.
+ * alike on a Display P3 surface as on an sRGB one. One destination it does not
+ * tell apart: what it asks a surface in linear sRGB answers as one that names
+ * no space at all does, so that is handed the colour as it is, which is too
+ * bright there.
  *
  * A picture has to fit one texture of whatever draws it, since a shader does
  * not tile the way an image drawn on its own does.
@@ -74,25 +78,66 @@ class VideoPlanesImage : AutoCloseable {
         private val images: List<Image>,
         private val samplers: List<Shader>,
         private val shader: Shader,
-        private val paint: Paint,
     ) {
+
+        // A frame is given up by whichever thread takes the next one or closes
+        // the holder, and Skia takes a closed object for a null pointer: using
+        // one ends the process. So its objects go with its last user.
+        private var users = 0
+        private var givenUp = false
+
+        /** Keeps the frame's objects until [letGo]. False for a frame already given up. */
+        @Synchronized
+        internal fun hold(): Boolean {
+            if (givenUp) return false
+            users++
+            return true
+        }
+
+        @Synchronized
+        internal fun letGo() {
+            if (--users == 0 && givenUp) free()
+        }
 
         /**
          * Draws the whole picture into [dst], under whatever transform [canvas]
-         * carries. Refused for a frame that has been superseded and given up,
-         * whose Skia objects are closed: drawing with those is a native crash.
+         * carries. Refused for a frame that has been superseded and given up.
          */
         fun draw(canvas: Canvas, dst: Rect) {
-            check(!paint.isClosed) { "this frame was given up when a newer one was taken, read frame once per draw" }
-            canvas.save()
-            canvas.translate(dst.left, dst.top)
-            canvas.scale(dst.width / width, dst.height / height)
-            canvas.drawRect(Rect.makeWH(width.toFloat(), height.toFloat()), paint)
-            canvas.restore()
+            check(hold()) { "this frame was given up when a newer one was taken or its holder closed, read frame once per draw" }
+            try {
+                drawHeld(canvas, dst)
+            } finally {
+                letGo()
+            }
         }
 
+        /** [draw] for a caller that holds the frame already. */
+        internal fun drawHeld(canvas: Canvas, dst: Rect) {
+            // It is the shader that is scaled and not the canvas. The rectangle
+            // then reaches Skia as it was given, and covers the pixels an image
+            // drawn into it would. Scaled down and up again its edges round,
+            // which costs a row where one lies on the middle of a pixel.
+            val placed = Matrix33.makeTranslate(dst.left, dst.top)
+                .makeConcat(Matrix33.makeScale(dst.width / width, dst.height / height))
+            shader.makeWithLocalMatrix(placed).use { scaled ->
+                Paint().use { paint ->
+                    // An image drawn into a rect has hard edges. So does this.
+                    paint.isAntiAlias = false
+                    paint.shader = scaled
+                    canvas.drawRect(dst, paint)
+                }
+            }
+        }
+
+        @Synchronized
         internal fun close() {
-            paint.close()
+            if (givenUp) return
+            givenUp = true
+            if (users == 0) free()
+        }
+
+        private fun free() {
             shader.close()
             samplers.forEach { it.close() }
             images.forEach { it.close() }
@@ -137,17 +182,28 @@ class VideoPlanesImage : AutoCloseable {
      *
      * From the thread that calls [update], which is what keeps the picture
      * from being replaced under it. The shader runs on the CPU here, over the
-     * whole picture, so this is for a snapshot and not for every frame.
+     * whole picture, a quarter of a second at 1080p on a laptop, so this is
+     * for a snapshot and not for every frame.
      */
     fun copyRgba(): ByteArray? {
-        val frame = synchronized(lock) { current } ?: return null
+        // Held from under the lock, so that a close on the other thread comes
+        // before the copy or waits with the frame until after it.
+        val frame = synchronized(lock) { current?.takeIf { it.hold() } } ?: return null
+        try {
+            return copyOf(frame)
+        } finally {
+            frame.letGo()
+        }
+    }
+
+    private fun copyOf(frame: Frame): ByteArray? {
         val info = ImageInfo(frame.width, frame.height, ColorType.RGBA_8888, ColorAlphaType.PREMUL)
-        Surface.makeRaster(info).use { surface ->
-            frame.draw(surface.canvas, Rect.makeWH(frame.width.toFloat(), frame.height.toFloat()))
+        return Surface.makeRaster(info).use { surface ->
+            frame.drawHeld(surface.canvas, Rect.makeWH(frame.width.toFloat(), frame.height.toFloat()))
             Bitmap().use { bitmap ->
                 check(bitmap.allocPixels(info)) { "no memory for a ${frame.width}x${frame.height} copy" }
                 check(surface.readPixels(bitmap, 0, 0)) { "the drawn picture could not be read back" }
-                return bitmap.readPixels(info, frame.width * 4, 0, 0)
+                bitmap.readPixels(info, frame.width * 4, 0, 0)
             }
         }
     }
@@ -320,12 +376,7 @@ class VideoPlanesImage : AutoCloseable {
                 builder.uniform("chromaShift", chromaShiftX, chromaShiftY)
                 builder.makeShader()
             }.also(made::add)
-            val paint = Paint().also(made::add).apply {
-                // An image drawn into a rect has hard edges. So does this.
-                isAntiAlias = false
-                this.shader = shader
-            }
-            return Frame(buffers.width, buffers.height, buffers, images, samplers, shader, paint)
+            return Frame(buffers.width, buffers.height, buffers, images, samplers, shader)
         } catch (t: Throwable) {
             for (thing in made.asReversed()) {
                 try {
