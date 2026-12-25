@@ -96,6 +96,10 @@ actual class VideoDecoder private constructor(
      * it is hardware is not, and a report derived from the REQUEST rather
      * than from a frame is how a negotiation that never chose the GPU went
      * unnoticed for two months.
+     *
+     * Set as well when this decoder moves to software itself, because the
+     * device refused the pictures or stopped handing them back. See
+     * [moveDecodingToSoftware].
      */
     @Volatile
     private var hwFellBack = false
