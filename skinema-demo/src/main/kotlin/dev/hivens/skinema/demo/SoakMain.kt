@@ -4,9 +4,14 @@ import dev.hivens.skinema.libav.HwAccel
 import dev.hivens.skinema.libav.MediaInput
 import dev.hivens.skinema.player.VideoPlayer
 import dev.hivens.skinema.skiko.VideoFrameImage
+import dev.hivens.skinema.skiko.VideoPlanesImage
+import org.jetbrains.skia.Canvas
+import org.jetbrains.skia.Rect
+import org.jetbrains.skia.Surface
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Headless soak: loops a video through the full decode/pace/mailbox pipeline
@@ -17,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   ./gradlew :skinema-demo:soak -Pvideo=<file> [-Pminutes=N] [-PreadAhead=N]
  *                                 [-PsoakAudio=true] [-Phardware=AUTO]
  *                                 [-Pheap=256m] [-PsoakImages=true]
+ *                                 [-Pplanes=false]
  *
  * ## Why it reports a floor and not just a reading
  *
@@ -42,18 +48,27 @@ import java.util.concurrent.atomic.AtomicBoolean
  * ## Why -PsoakImages exists
  *
  * Without it this measures the pipeline and stops at the mailbox: the only
- * consumer-side call is [VideoPlayer.acquireFrame], so nothing here ever built
+ * consumer-side call is the acquire, so nothing here ever built
  * a Skia image. That left the component whose entire job is holding native
  * memory outside the run that exists to prove native memory does not grow --
  * and a heap profiler cannot see what a Skia image holds, which is the whole
  * reason [VideoFrameImage] is shaped the way it is.
  *
- * Turned on, the run carries a real [VideoFrameImage] in the shape a consumer
- * uses it: this loop rasters, because it is the side holding the frames, and a
- * second thread draws -- reclaiming and reading at a screen's cadence. That is
- * the Compose surface's split with the roles named the other way round, and it
- * is what puts the borrow across a thread boundary rather than leaving it a
+ * Turned on, the run carries the real image holders in the shape a consumer
+ * uses them: this loop rasters, because it is the side holding the frames, and
+ * a second thread draws, reclaiming and reading at a screen's cadence. That
+ * is the Compose surface's split with the roles named the other way round, and
+ * it is what puts the borrow across a thread boundary rather than leaving it a
  * single-threaded exercise.
+ *
+ * ## Which holder
+ *
+ * Frames are taken the way the Compose surface takes them: in planes where the
+ * stream has them, through [VideoPlanesImage], and as RGBA otherwise, through
+ * [VideoFrameImage]. The two hold native memory differently, buffers written in
+ * turn against a fresh image per frame, so a run speaks for the one it used and
+ * the last line says how many frames came in planes. `-Pplanes=false` takes
+ * every frame as RGBA, which is what the runs before planes measured.
  */
 fun main(args: Array<String>) {
     val video = Path.of(requireNotNull(args.firstOrNull()) { "usage: soak <video> [minutes]" })
@@ -67,10 +82,13 @@ fun main(args: Array<String>) {
     val hardware = System.getProperty("skinema.demo.hardware")
         ?.let { HwAccel.valueOf(it.uppercase()) }
         ?: HwAccel.OFF
-    // Off by default so a run stays comparable with every earlier one; on, it
-    // adds the half the mailbox is not: eight megabytes of Skia raster per
-    // frame, held and freed by a class no heap profiler can account for.
+    // Off by default so a run can measure the pipeline alone. On, it adds the
+    // half the mailbox is not: megabytes of Skia memory per frame, held and
+    // freed by classes no heap profiler can account for.
     val images = System.getProperty("skinema.demo.soakImages") == "true"
+    // The library's own switch, so one flag means the same thing here and in
+    // the windowed tasks.
+    val planes = System.getProperty("skinema.planes") != "false"
     // Gain, not routing: at zero the audio path is entirely intact -- its
     // thread, a real device handle held for the whole run, the watchdog and the
     // clock that masters pacing -- and only the amplitude on the line is gone.
@@ -86,9 +104,9 @@ fun main(args: Array<String>) {
 
     println(
         "soak: minutes=$minutes readAhead=$readAhead audio=$audio hardware=$hardware" +
-            " images=$images volume=$volume",
+            " images=$images planes=$planes volume=$volume",
     )
-    val frameImage = if (images) VideoFrameImage() else null
+    val shown = if (images) ShownFrame() else null
     VideoPlayer(
         MediaInput.File(video),
         loop = true,
@@ -102,6 +120,7 @@ fun main(args: Array<String>) {
         val firstThird = started + minutes * 20_000_000_000L
         val secondThird = started + minutes * 40_000_000_000L
         var frames = 0L
+        var framesInPlanes = 0L
         var nextSample = started
         var nextReport = started
         val reportNanos = reportSeconds * 1_000_000_000L
@@ -118,29 +137,38 @@ fun main(args: Array<String>) {
         // two against each other.
         val thirds = LongArray(3) { Long.MAX_VALUE }
 
-        // The drawing side, when images are on: reclaim and read at a screen's
-        // cadence, which is what makes the borrow cross a thread boundary. It
-        // reads the image and touches it, because a reference that survives
-        // while its pixels do not is the same defect one step later.
+        // The drawing side, when images are on: reclaim, read and draw at a
+        // screen's cadence, which is what makes the borrow cross a thread
+        // boundary. The picture really is drawn, because a reference that
+        // survives while its pixels do not is the same defect one step later,
+        // and small, because the shader runs on the CPU here.
         val stop = AtomicBoolean(false)
-        val drawer = frameImage?.let { holder ->
+        val drawFailure = AtomicReference<Throwable>()
+        val drawer = shown?.let { frame ->
             Thread({
                 var drawn = 0L
-                while (!stop.get()) {
-                    holder.reclaim()
-                    holder.image?.let { if (it.width > 0) drawn++ }
-                    Thread.sleep(16)
+                Surface.makeRasterN32Premul(DRAW_WIDTH, DRAW_HEIGHT).use { surface ->
+                    while (!stop.get()) {
+                        if (frame.draw(surface.canvas)) drawn++
+                        Thread.sleep(16)
+                    }
                 }
                 println("soak drawer: $drawn draws")
-            }, "soak-draw").apply { isDaemon = true; start() }
+            }, "soak-draw").apply {
+                isDaemon = true
+                setUncaughtExceptionHandler { _, thrown -> drawFailure.set(thrown) }
+                start()
+            }
         }
 
         while (System.nanoTime() < deadline) {
             val state = player.state
             if (state is VideoPlayer.State.Failed) error("player failed during soak: ${state.cause}")
-            player.acquireFrame()?.let { slot ->
+            drawFailure.get()?.let { throw IllegalStateException("the drawing thread failed during soak", it) }
+            (if (planes) player.acquireFramePlanes() else player.acquireFrame())?.let { slot ->
                 frames++
-                frameImage?.update(slot.width, slot.height, slot.rgba)
+                if (slot.planes != null) framesInPlanes++
+                shown?.update(slot)
             }
 
             val now = System.nanoTime()
@@ -166,7 +194,7 @@ fun main(args: Array<String>) {
                         // at teardown. It is the one number here that names a
                         // cause instead of a symptom: RSS says memory is held,
                         // this says whether the holder is the borrow queue.
-                        frameImage?.let { " pending=${it.pending}" } ?: "",
+                        shown?.let { " pending=${it.pending}" } ?: "",
                     ),
                 )
                 windowRss = Long.MAX_VALUE
@@ -176,15 +204,15 @@ fun main(args: Array<String>) {
             Thread.sleep(5)
         }
 
-        // Joined before the holder is closed, so the teardown cannot free a
+        // Joined before the holders are closed, so the teardown cannot free a
         // session out from under a draw in flight -- the rule the Compose
         // surface keeps for the same pair of threads.
         stop.set(true)
         drawer?.join(2_000)
-        frameImage?.let { println("soak images: pending=${it.pending} at teardown"); it.close() }
+        shown?.let { println("soak images: pending=${it.pending} at teardown"); it.close() }
 
         println(
-            "soak done: $frames frames over $minutes min, audio=$audio hardware=$hardware" +
+            "soak done: $frames frames over $minutes min, $framesInPlanes in planes, audio=$audio hardware=$hardware" +
                 " images=$images hardwareActive=${player.hardwareActive} final rssMb=${rssMb() ?: "n/a"}",
         )
         // The verdict, stated rather than left to whoever reads the series. A
@@ -203,6 +231,54 @@ fun main(args: Array<String>) {
         check(frames > 0) { "soak decoded nothing" }
     }
 }
+
+/**
+ * The picture on show, held the way the Compose surface holds it: [update] on
+ * the thread that takes the frames, [draw] on the one that draws. A stream does
+ * not change kind here, so the holder it does not use stays empty.
+ */
+private class ShownFrame : AutoCloseable {
+
+    private val rgba = VideoFrameImage()
+    private val planes = VideoPlanesImage()
+
+    /** Pictures superseded and not yet freed, in both holders. */
+    val pending: Int get() = rgba.pending + planes.pending
+
+    fun update(slot: VideoPlayer.FrameSlot) {
+        val layout = slot.planes
+        if (layout == null) {
+            rgba.update(slot.width, slot.height, slot.rgba)
+        } else {
+            planes.update(
+                slot.width, slot.height, slot.rgba,
+                layout.kr, layout.kb, layout.fullRange, layout.chromaShiftX, layout.chromaShiftY,
+            )
+        }
+    }
+
+    /** False before the first frame. */
+    fun draw(canvas: Canvas): Boolean {
+        rgba.reclaim()
+        planes.reclaim()
+        val target = Rect.makeWH(DRAW_WIDTH.toFloat(), DRAW_HEIGHT.toFloat())
+        planes.frame?.let {
+            it.draw(canvas, target)
+            return true
+        }
+        val image = rgba.image ?: return false
+        canvas.drawImageRect(image, target)
+        return true
+    }
+
+    override fun close() {
+        rgba.close()
+        planes.close()
+    }
+}
+
+private const val DRAW_WIDTH = 320
+private const val DRAW_HEIGHT = 180
 
 /** Often enough that a collection cannot hide between two samples. */
 private const val SAMPLE_NANOS = 2_000_000_000L

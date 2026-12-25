@@ -162,10 +162,16 @@ Useful flags and env:
   the ones with
   reasoning behind them: capping the heap makes collections frequent, so the
   floor is sampled many times rather than once, and `soakImages` puts frames
-  through a real `VideoFrameImage` on the two threads a consumer uses it
+  through the real image holders on the two threads a consumer uses them
   from. Without it the run stops at the mailbox and never builds a Skia
   image, which is how a two-hour run once proved nothing about the one
   component whose job is holding native memory.
+- `-Pplanes=false`: every frame as RGBA, in the soak and in the windowed
+  tasks alike (it sets `skinema.planes`). Without it the soak takes frames as
+  the Compose surface does, in planes where the stream has them, through
+  `VideoPlanesImage`. The two holders keep native memory differently, so a
+  soak speaks for the one it used, and its last line says how many frames came
+  in planes.
 - `SKINEMA_DEBUG_SEEK=1` -- print sink position at flush/anchor/start
   and the `[pace]` starvation diagnostic; the way seek bugs get
   reproduced headlessly with data.

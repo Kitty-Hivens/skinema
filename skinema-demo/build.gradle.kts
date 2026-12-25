@@ -22,7 +22,7 @@ dependencies {
     // Declared rather than taken transitively, because skinema-compose keeps
     // skiko off its consumers' compile classpath on purpose: a Compose
     // consumer needs VideoSurface and not the image holders. The soak uses
-    // VideoFrameImage directly, which is exactly the shape of a consumer that
+    // those directly, which is exactly the shape of a consumer that
     // renders through Skia without Compose -- so it depends on it the same way
     // that consumer would.
     implementation(project(":skinema-skiko"))
@@ -65,7 +65,7 @@ val demoReadAhead = providers.gradleProperty("readAhead")
 // device handles or the downloaded frames live.
 val demoSoakAudio = providers.gradleProperty("soakAudio")
 val demoSoakHardware = providers.gradleProperty("hardware")
-// Frames through a real VideoFrameImage, on the two threads a consumer uses.
+// Frames through the real image holders, on the two threads a consumer uses.
 // Without it the soak stops at the mailbox and never builds a Skia image --
 // which left the one component whose job IS native memory outside the run
 // that exists to prove native memory does not grow.
@@ -76,6 +76,8 @@ val demoSoakVolume = providers.gradleProperty("soakVolume")
 // Seconds between report lines. A minute suits a two-hour run; a short
 // diagnostic one needs the shape, which three lines cannot show.
 val demoSoakReport = providers.gradleProperty("soakReport")
+// -Pplanes=false: every frame as RGBA, in the soak and in the windows alike.
+val demoPlanes = providers.gradleProperty("planes")
 tasks.withType<JavaExec>().configureEach {
     demoReadAhead.orNull?.let { systemProperty("skinema.demo.readAhead", it) }
     demoVolume.orNull?.let { systemProperty("skinema.demo.volume", it) }
@@ -84,6 +86,7 @@ tasks.withType<JavaExec>().configureEach {
     demoSoakImages.orNull?.let { systemProperty("skinema.demo.soakImages", it) }
     demoSoakVolume.orNull?.let { systemProperty("skinema.demo.soakVolume", it) }
     demoSoakReport.orNull?.let { systemProperty("skinema.demo.soakReport", it) }
+    demoPlanes.orNull?.let { systemProperty("skinema.planes", it) }
 }
 tasks.withType<JavaExec>().configureEach {
     if (name == "run") {
@@ -167,7 +170,7 @@ val soakMinutes = providers.gradleProperty("minutes")
 val soakHeap = providers.gradleProperty("heap")
 tasks.register<JavaExec>("soak") {
     group = "skinema"
-    description = "Long looping decode run with RSS reporting: -Pvideo=<file> [-Pminutes=N] [-PreadAhead=N] [-PsoakAudio=true] [-Phardware=AUTO] [-Pheap=256m] [-PsoakImages=true] [-PsoakVolume=0] [-PsoakReport=10]"
+    description = "Long looping decode run with RSS reporting: -Pvideo=<file> [-Pminutes=N] [-PreadAhead=N] [-PsoakAudio=true] [-Phardware=AUTO] [-Pheap=256m] [-PsoakImages=true] [-PsoakVolume=0] [-PsoakReport=10] [-Pplanes=false]"
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("dev.hivens.skinema.demo.SoakMainKt")
     jvmArgs("--enable-native-access=ALL-UNNAMED")
