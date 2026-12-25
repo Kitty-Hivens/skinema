@@ -447,7 +447,8 @@ actual class VideoPlayer internal constructor(
      * Read off the frames, not off the request: a device can open and the
      * hwaccel still fail to initialise for the stream, and until a frame has
      * come back there is nothing to read. So this can go true at the open and
-     * false again once decoding starts.
+     * false again once decoding starts, and a file that changes on the way can
+     * leave the GPU for a stretch and return to it.
      */
     @Volatile
     actual var hardwareActive: Boolean = false
@@ -1430,7 +1431,12 @@ actual class VideoPlayer internal constructor(
             // gone with it: every file after it played on in silence, with
             // nothing anywhere to say so.
             val unheard = if (t is NoVideoStreamException) audioPipeline?.nothingToHear else null
-            if (unheard != null) {
+            if (closing) {
+                // What broke is the read a close broke out of.
+                Debug.trace("opening a file the player was closed during", t)
+                tearDownSides()
+                publishState(State.Closed)
+            } else if (unheard != null) {
                 val why = LibavException("${resolved.label} gives nothing to show and nothing to hear: ${unheard.message}")
                 publishState(State.Failed(why.apply { initCause(unheard) }))
                 tearDownSides()
@@ -1469,7 +1475,7 @@ actual class VideoPlayer internal constructor(
                     }
                     framelessReturned = true
                 } catch (framelessFailure: Throwable) {
-                    publishState(State.Failed(framelessFailure))
+                    if (closing) framelessReturned = true else publishState(State.Failed(framelessFailure))
                 }
                 tearDownSides()
                 // After the device, for the reason the framed path gives.
@@ -1529,7 +1535,8 @@ actual class VideoPlayer internal constructor(
             }
             loopReturned = true
         } catch (t: Throwable) {
-            publishState(State.Failed(t))
+            // A close breaks a read that is stuck, and the read then throws.
+            if (closing) loopReturned = true else publishState(State.Failed(t))
         } finally {
             val deadline = teardownDeadline()
             queue.close()
@@ -2241,6 +2248,7 @@ actual class VideoPlayer internal constructor(
     private fun enterStart(decoder: FrameSource) {
         val first = decoder.nextFrame(convert = false)
         if (first == null) {
+            refuseEmpty()
             eofPending = true
         } else {
             noteCaptions(decoder, first.ptsNanos)
@@ -2276,11 +2284,22 @@ actual class VideoPlayer internal constructor(
         val first = decoder.nextFrame(convert = false)
         if (first != null) noteCaptions(decoder, first.ptsNanos)
         if (first == null) {
+            refuseEmpty()
             eofPending = true
             return
         }
         enqueue(decoder, first, forced = true)
         anchorPausedAt(first.ptsNanos)
+    }
+
+    /**
+     * Fails the player over a first file that opened and holds nothing. Read as
+     * a file at its end it said [State.Ended], as one that had been watched. An
+     * mp4 with its index at the end is such a file to a source that cannot go
+     * back for the pictures the index names. One with sound plays that.
+     */
+    private fun refuseEmpty() {
+        if (audioPipeline == null || audioPipeline.nothingToHear != null) throw givesNothing(resolved)
     }
 
     /**
@@ -2588,13 +2607,17 @@ actual class VideoPlayer internal constructor(
         (decoder as? VideoDecoder)?.parkLane(parked)
     }
 
+    private fun noteHardware(decoder: FrameSource) {
+        val now = decoder.hardwareActive()
+        if (hardwareActive != now) hardwareActive = now
+    }
+
     /** Converts the decoder's current frame into a queue cell. */
     private fun enqueue(decoder: FrameSource, raw: VideoDecoder.RgbaFrame, forced: Boolean) {
         // Whether the GPU took this stream is only knowable once a frame has
-        // come back from it, and the open-time reading is the request. The
-        // answer only ever goes from hardware to software (a hwaccel that
-        // could not initialise), so one comparison per frame settles it.
-        if (hardwareActive && !decoder.hardwareActive()) hardwareActive = false
+        // come back from it, and the open-time reading is the request. A
+        // stream can leave the GPU and come back, so it is asked per frame.
+        noteHardware(decoder)
         // The seek path commits a preview and a landing back to back; at
         // depth 1 the landing must wait out the pacer's pop of the
         // preview (forced frames pop within microseconds). Normal fill
@@ -2628,7 +2651,7 @@ actual class VideoPlayer internal constructor(
             // than left to the next frame, because this one may be the last:
             // a file ending on a lost picture would otherwise go on reporting
             // hardware decode that is no longer running.
-            if (hardwareActive && !decoder.hardwareActive()) hardwareActive = false
+            noteHardware(decoder)
             return
         }
         pictureCostNanos += (System.nanoTime() - started - pictureCostNanos) / 4

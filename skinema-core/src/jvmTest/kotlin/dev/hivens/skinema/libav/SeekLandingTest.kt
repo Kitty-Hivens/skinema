@@ -93,6 +93,10 @@ class SeekLandingTest {
         }
     }
 
+    // Noise substitution off: an encoder that uses it leaves the decoder to make
+    // the noise up, and no two decodes of one file are then the same.
+    private val aac = arrayOf("-c:a", "aac", "-aac_pns", "0")
+
     /** Six seconds that never repeat, so that a sound off by a sample is another sound. */
     private fun sound(name: String, vararg codec: String): Path = Fixtures.generate(
         dir.resolve(name),
@@ -155,7 +159,7 @@ class SeekLandingTest {
     @Test
     fun `the sound after a seek is the sound of the file from its first sample`() {
         Fixtures.assumeDecodeEnvironment()
-        assertSoundsAsDecoded(sound("aac.m4a", "-c:a", "aac"))
+        assertSoundsAsDecoded(sound("aac.m4a", *aac))
         assertSoundsAsDecoded(sound("plain.wav", "-c:a", "pcm_s16le"))
         assertSoundsAsDecoded(sound("flac.flac", "-c:a", "flac"))
         if (Fixtures.hasCliEncoder("libmp3lame")) assertSoundsAsDecoded(sound("mp3.mp3", "-c:a", "libmp3lame", "-b:a", "128k"))
@@ -194,7 +198,7 @@ class SeekLandingTest {
     @Test
     fun `a seek to the start leaves out what the open does`() {
         Fixtures.assumeDecodeEnvironment()
-        val files = listOf(sound("lead-in.mkv", "-c:a", "aac")) +
+        val files = listOf(sound("lead-in.mkv", *aac)) +
             if (Fixtures.hasCliEncoder("libmp3lame")) listOf(sound("lead-in-mp3.mkv", "-c:a", "libmp3lame")) else emptyList()
         for (file in files) {
             val opened = AudioDecoder.openOrNull(file)!!.use { d -> rest(d, assertNotNull(cropFrom(d, 0L))) }

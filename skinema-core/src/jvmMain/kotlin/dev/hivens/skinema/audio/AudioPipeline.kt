@@ -872,6 +872,7 @@ internal class AudioPipeline(
                     // seconds to run. The player owns the lap and restarts this
                     // side with the other one.
                     TailWait.PLAYED_OUT -> {
+                        if (join != null && pressWaits()) continue
                         // A file shorter than the line ends before the device
                         // has been seen to reach it.
                         join?.let { advance(it, placed = false) }
@@ -934,9 +935,19 @@ internal class AudioPipeline(
     /** Lets the old file go once the device has played the last of it. */
     private fun crossJoin() {
         val j = join ?: return
-        if (deviceLost || sink.framePosition() < j.atFrame) return
+        if (deviceLost || pressWaits() || sink.framePosition() < j.atFrame) return
         advance(j, placed = true)
     }
+
+    /**
+     * Whether a press meant for the file still published is on its way. It was
+     * made while that file was what the player said it was playing, and it can
+     * wait here for as long as a write takes, with the line crossing into the
+     * next file meanwhile. Crossed first, the press would find its file over and
+     * be dropped, so it is heard first.
+     */
+    private fun pressWaits(): Boolean =
+        commands.any { (it is Command.Seek && it.advancesSeen == advances) || (it is Command.SwitchTrack && it.advancesSeen == advances) }
 
     /**
      * The next file is the one being heard. [placed] when the line says where:
@@ -1046,6 +1057,8 @@ internal class AudioPipeline(
             val n = minOf(step, length - at)
             if (!writeSlice(data, at, n)) return
             at += n
+            // Going back to the old file drops what is on the line.
+            if (join != null && pressWaits()) return
             crossJoin()
         }
     }
@@ -1460,7 +1473,6 @@ internal class AudioPipeline(
                     else -> break
                 }
             }
-            crossJoin()
             val current = seen == advances
             if (current) performSeek(target)
             pendingSeeks.addAndGet(-consumed)
@@ -1468,7 +1480,6 @@ internal class AudioPipeline(
             true
         }
         is Command.SwitchTrack -> {
-            crossJoin()
             if (cmd.advancesSeen == advances) switchTrack(cmd.streamIndex)
             true
         }

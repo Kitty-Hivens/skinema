@@ -150,7 +150,8 @@ fun reportVisible(visible: Boolean?)
 ```
 
 `pause` freezes on the current frame; `resume` continues without a
-jump. The other two say whether anyone is taking the picture: a window
+jump. A player that has `Ended` has nothing to pause and stays `Ended`, so a
+seek from there plays, whatever was pressed before it. The other two say whether anyone is taking the picture: a window
 minimised, a tab switched away from, a wallpaper behind a maximised app.
 A player nobody reads is not free. It decodes, converts and paces
 pictures into a mailbox nothing empties.
@@ -238,7 +239,10 @@ fun closeAsync()
 The same teardown without the wait, for a caller that cannot block at
 all -- a dispose on a UI thread. It tells every side to go and returns.
 The sink comes back on the same terms as `close()`; what is given up is
-only the certainty that the native memory went with it.
+only the certainty that the native memory went with it. One call it does make
+on your thread is the `close()` of a stream you handed over, since that is what
+breaks a read that is stuck, so a `MediaSource` should let go there and leave
+anything slow to a thread of its own.
 
 ## Frames
 
@@ -332,8 +336,9 @@ itself, on your thread, before it hands the slot out.
 `toRgba` is that conversion, for a consumer of planes that needs a frame's
 pixels on the CPU now and then, a screenshot say. It repeats each chroma
 sample over the pixels it serves rather than interpolating between two, the
-way the decoder's own RGBA is made, so it is not what a shader that filters
-the chroma draws. On a 1080p test pattern the two differ by a little over
+way the decoder's own RGBA is made for a picture of even height, so it is not
+what a shader that filters the chroma draws. (For an odd height the decoder
+interpolates too, and the two differ along edges of colour.) On a 1080p test pattern the two differ by a little over
 one level of 255 on average, and on the pixel beside a hard edge of colour
 by as much as the whole step.
 
@@ -370,7 +375,10 @@ fun seekBy(deltaNanos: Long, exact: Boolean = true)
   target keyframe as a preview immediately, then lands on the exact
   frame as it decodes forward. A keyframe farther from the target than the
   picture already on screen is not shown, so a short step does not jump back
-  first. Use this for timeline scrubbing.
+  first. A target between two frames lands on the later one, and the position
+  goes there with it. One past the last frame has nothing to land on: the sound
+  plays out if there is any left, and then the file is at its end. Use this for
+  timeline scrubbing.
 - `exact = false` lands directly on the keyframe at or before the
   target -- picture and sound together, position as coarse as the
   file's keyframe spacing. Use this for skip buttons.
@@ -485,12 +493,23 @@ on screen, the way a paused start shows its poster. A player that had
 ```kotlin
 // A queue, in full. The player is built once.
 var index = 0
-fun play(at: Int) { index = at; player.setSource(MediaInput.File(queue[at])) }
+var failureBefore: Throwable? = null
 
-// ... and "next", from wherever you watch for the end. The end is the end of
-// the file that is playing, and asking which one that is answers it once.
-val over = player.state is VideoPlayer.State.Ended
-if (over && player.source == MediaInput.File(queue[index])) play((index + 1) % queue.size)
+fun play(at: Int) {
+    index = at
+    failureBefore = player.sourceFailure
+    player.setSource(MediaInput.File(queue[at]))
+}
+
+// ... and "next", from wherever changeCount is watched. The end is the end of
+// the file that is playing, and asking which one that is answers it once. A
+// file that will not play never gets there, so its refusal counts as well.
+fun onChange() {
+    val failure = player.sourceFailure
+    val refused = failure != null && failure !== failureBefore
+    val over = player.state is VideoPlayer.State.Ended && player.source == MediaInput.File(queue[index])
+    if (over || refused) play((index + 1) % queue.size)
+}
 ```
 
 The file is opened beside the one playing, which plays on meanwhile, and the

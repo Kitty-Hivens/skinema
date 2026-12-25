@@ -539,7 +539,7 @@ internal class SharedDemux private constructor(
                     avio.free(ptrPtr)
                 }
                 arena.close()
-                throw t
+                throw avio.behind(t)
             }
             try {
                 demux.start()

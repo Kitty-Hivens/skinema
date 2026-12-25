@@ -48,11 +48,21 @@ read-ahead depth and whether or not audio is enabled.
 
 A file the pipeline cannot handle becomes
 `VideoPlayer.State.Failed(cause)` -- never a thrown constructor, never a
-half-decoded garbage frame, never a hang. There is one error path and
+hang. There is one error path and
 no partial recovery. Your job is to show a fallback (a static image, a
-placeholder) when the state turns `Failed`. Damaged, exotic or
+placeholder) when the state turns `Failed`. Exotic or
 adversarial files are expected to land here; that is the design, not a
 bug.
+
+A file that opens and then gives not one picture, with no sound to play
+either, fails as well. An mp4 with its index at the end is one when it comes
+from a source that reads forward only: by the time the index names the
+pictures, they have gone by.
+
+What this does not promise is a clean picture out of damaged bytes. A file
+with a few of them changed usually still decodes, FFmpeg conceals what it
+can, and the pictures up to the next keyframe can show blocks and smears, on a
+GPU more of them than on the CPU. Nothing says so through `state`.
 
 ### Drop late
 

@@ -21,6 +21,10 @@ internal class OpenedSource(
     val sound: PreparedSound?,
 )
 
+/** Why a file that opened is no file to play: it names a picture and holds none, and there is no sound to play without it. */
+internal fun givesNothing(input: ResolvedInput) =
+    LibavException("${input.label} opens, and gives not one picture and nothing to hear")
+
 /**
  * The file a player goes on to when the one playing ends.
  *
@@ -77,6 +81,7 @@ internal class NextSource(
                     prepareSound(r) ?: throw LibavException("${r.label} carries no sound this build can play")
                 }
             }
+            if (picture && first == null && prepared == null) throw givesNothing(r)
             r.settle()
             val result = OpenedSource(r, frames, first, prepared)
             synchronized(lock) {

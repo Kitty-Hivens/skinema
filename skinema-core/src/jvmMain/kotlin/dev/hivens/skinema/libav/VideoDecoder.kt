@@ -1964,7 +1964,7 @@ actual class VideoDecoder private constructor(
                 }
                 avioSource?.free(ptrPtr)
                 arena.close()
-                throw t
+                throw avioSource?.behind(t) ?: t
             }
         }
     }
@@ -2072,7 +2072,7 @@ internal fun openInput(
     } catch (t: Throwable) {
         avioSource?.free(arena.allocate(ADDRESS))
         if (closeArenaOnFailure) arena.close()
-        throw t
+        throw avioSource?.behind(t) ?: t
     }
     return OpenedInput(fmtCtx, avioSource)
 }

@@ -124,6 +124,9 @@ internal class AvioSource(
                 }
                 else -> return -1
             }
+            // FFmpeg asks for a place before the start where a file's sizes do
+            // not add up, and what a source makes of that is its own business.
+            if (target < 0) return -1
             val landed = source.seek(target)
             if (landed >= 0) position = landed
             return landed
@@ -140,6 +143,23 @@ internal class AvioSource(
      */
     fun throwIfFailed() {
         pendingError?.let { pendingError = null; throw it }
+    }
+
+    /**
+     * [t], or what the source raised where that is what [t] came of. A demuxer
+     * told that its bytes have ended says the data is invalid, which does not
+     * name the server that answered 404.
+     *
+     * That there is no picture stays the answer, with the source behind it. A
+     * player with sound goes on to play what had been read by then, and says
+     * what broke at the end of it.
+     */
+    fun behind(t: Throwable): Throwable {
+        val raised = pendingError?.takeIf { it !== t } ?: return t
+        pendingError = null
+        if (t is NoVideoStreamException) return t.apply { if (cause == null) initCause(raised) }
+        raised.addSuppressed(t)
+        return raised
     }
 
     /**

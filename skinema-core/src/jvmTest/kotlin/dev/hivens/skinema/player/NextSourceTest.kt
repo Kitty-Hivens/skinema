@@ -160,6 +160,41 @@ class NextSourceTest {
         assertEquals(listOf(0, 1, 4, 5).map { MediaInput.File(queue[it]) }, heard.toList())
     }
 
+    /** The other queue of the same page, built on setSource. */
+    @Test
+    fun `the guide's queue of switches goes past a file that will not play`() {
+        Fixtures.assumeDecodeEnvironment()
+        val broken = Files.write(dir.resolve("broken.flac"), ByteArray(4_096) { it.toByte() })
+        val queue = listOf(tone("first.flac", "0.3"), broken, tone("last.flac", "0.3"))
+        val started = mutableListOf<Path>()
+        player(queue[0], RecordingSink()).use { player ->
+            var index = 0
+            var failureBefore: Throwable? = null
+
+            fun play(at: Int) {
+                index = at
+                failureBefore = player.sourceFailure
+                started.add(queue[at])
+                player.setSource(MediaInput.File(queue[at]))
+            }
+
+            fun onChange() {
+                val failure = player.sourceFailure
+                val refused = failure != null && failure !== failureBefore
+                val over = player.state is VideoPlayer.State.Ended && player.source == MediaInput.File(queue[index])
+                if (over || refused) play((index + 1) % queue.size)
+            }
+
+            var seen = player.changeCount
+            val until = System.nanoTime() + 20_000_000_000L
+            while (started.size < 5 && System.nanoTime() < until) {
+                onChange()
+                seen = player.awaitChange(seen, 50_000_000L)
+            }
+        }
+        assertEquals(listOf(queue[1], queue[2], queue[0], queue[1], queue[2]), started, "round and round, with the broken one asked for each time")
+    }
+
     @Test
     fun `a file of another rate starts at the end without an opening in between`() {
         Fixtures.assumeDecodeEnvironment()

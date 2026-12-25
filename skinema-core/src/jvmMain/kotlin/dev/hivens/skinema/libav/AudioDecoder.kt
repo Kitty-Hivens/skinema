@@ -557,6 +557,8 @@ actual class AudioDecoder private constructor(
                     val decoderOut = arena.allocate(ADDRESS)
                     val best = Libav.avFindBestStream(fmtCtx, LibavAbi.AVMEDIA_TYPE_AUDIO, decoderOut)
                     if (best < 0) {
+                        // Nothing found in what a source broke off is no answer.
+                        avioSource?.throwIfFailed()
                         // No audio stream (or no decoder for it): a silent
                         // file, not a failure.
                         val ptrPtr = arena.allocate(ADDRESS)
@@ -632,7 +634,7 @@ actual class AudioDecoder private constructor(
                 }
                 avioSource?.free(ptrPtr)
                 arena.close()
-                throw t
+                throw avioSource?.behind(t) ?: t
             }
         }
 

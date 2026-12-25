@@ -157,6 +157,18 @@ reads `Opening` until the new file starts, and `Ended` again if it is refused: a
 queue that counts on `Ended` standing still until then has to look at `source`,
 as the guide's does. A stream asked for just before a close is closed.
 
+**A file that opens and holds nothing fails, and a queue skips it.** One that
+names a picture and gives none, with no sound to play instead, read `Ended` as if
+it had been watched, and a `setSource` to it lost the file that was playing. An
+mp4 with its index at the end is such a file over a connection without ranges.
+
+**A close of a player whose stream has stalled reads `Closed`.** The close breaks
+the read, and the read's failure was reported as the player's.
+
+**A stream that throws while it is being opened is named by the failure.** The
+cause was FFmpeg's word for the data it did not get, and your exception was
+nowhere in it.
+
 **A source that breaks fails a sound-only player with the cause**, once what was
 read of it has been heard, as the guide always said. It used to end. A damaged
 packet costs itself and not the rest of the sound.

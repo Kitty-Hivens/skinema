@@ -294,7 +294,8 @@ quietly falling back to software. See [the encoding guide](docs/guide/encoding.m
 
 - **Fail closed.** A file the pipeline cannot handle surfaces as
   `VideoPlayer.State.Failed`, so show your fallback. No partial recovery,
-  no garbage frames, no hangs.
+  no hangs. Bytes damaged inside a file that still decodes are another matter:
+  FFmpeg conceals them, and the pictures they belong to show it.
 - **Drop late.** A slow consumer skips frames; the clock never lags.
 - **It stops for a consumer that stops looking.** A window nobody can
   see is noticed, and the player stops decoding and converting for it.
