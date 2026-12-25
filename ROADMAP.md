@@ -38,15 +38,19 @@ editor may not. We are the former.
   system one. Development on Linux may use the system FFmpeg if it matches
   the pinned major.
 - **Boring beats clever.** Software decode, one memcpy per frame, no GPU
-  interop until a consumer actually needs it.
+  interop until a consumer actually needs it. (Since M27 a GPU does turn a
+  frame's planes into colour as it draws them. No texture crosses for that, so
+  the rule stands.)
 
 ## 3. Architecture
 
 ```
 skinema-core      FFM bindings + demux/decode loop + pacing primitives
-                  emits VideoFrame(buffer RGBA, width, height, ptsNanos)
+                  emits frames as RGBA, or in their planes for a reader that
+                  asks (M27), with width, height and ptsNanos
                   zero UI dependencies, usable from any frontend
-skinema-skiko     VideoFrame -> org.jetbrains.skia.Image (one memcpy)
+skinema-skiko     RGBA -> org.jetbrains.skia.Image (one memcpy), and planes ->
+                  three images under a shader
 skinema-compose   VideoSurface composable, redraws on the player's changes
 ```
 
@@ -259,14 +263,17 @@ Known traps (each verified the hard way elsewhere; do not rediscover):
 
 ```
 decode thread:  av_read_frame -> send_packet -> receive_frame (YUV)
-                -> sws_scale into a queue cell (RGBA, reused)
+                -> sws_scale into a queue cell (RGBA, reused), or the planes
+                   copied into it as they lie (M27)
 pacer thread:   wait until the head cell's pts is due -> swap its array
                 into the mailbox's writing slot -> publish
 UI side:        latest-frame mailbox; acquire the freshest; drop late
 ```
 
 - Decoded video is YUV; swscale converts to RGBA at one chokepoint. The
-  whole format zoo collapses there.
+  whole format zoo collapses there. The one format that need not go through
+  it is eight-bit 4:2:0, which is most of what there is, for a reader that
+  draws from planes (M27).
 - 1080p RGBA is ~8 MB/frame, ~250 MB/s at 30 fps, trivial memcpy
   bandwidth, but **buffers must be reused** (double/triple buffering);
   allocating per frame churns the GC.
@@ -877,6 +884,22 @@ README once the library is usable.
   The old ROADMAP line saying the native AV1 decoder was "too slow for
   1080p" was the misreading behind all of it: that decoder is not slow, it
   cannot decode without a device.
+
+  Corrected a third time 2026-12-25, twice over, both found by running files
+  nobody had tried. A device can take a stream, initialise and then refuse
+  every picture, as an Intel GPU does with a 4:4:4 JPEG over VAAPI. avcodec
+  asks for a format again only when the initialisation fails, so the error
+  came out and AUTO failed the file. The fallback built for native AV1 covers
+  every decoder now, the one software decode uses included. And `threads=auto`
+  had no business on a device. Frame threads run ahead of the frames handed
+  out, the one that meets a change of size destroys the driver's context, and
+  synchronising a frame decoded in it reads freed memory: a segfault that
+  took the process, found on a TS whose picture changes size. It hid because
+  it needs a reader slower than the decoder and a stretch longer than the
+  threads are ahead. A plain decode loop in C ran 3600 passes clean, and the
+  first test written for it passed with the defect in place. A device context
+  asks for slice threads now, and a stream that turns out to decode in
+  software is opened again with all of them.
 
 - **M12 (software encode + mux): DONE, 2026-06-22, and the bundle followed in M16/M18.**
   The push-side inverse of the decode pipeline. `MediaWriter`
@@ -2175,6 +2198,40 @@ README once the library is usable.
   Decided against: crossfading, which is an effect and a consumer's to want, and
   a queue inside the player. One file ahead is all a seam needs, and the order,
   the shuffle and what "next" means stay the consumer's.
+
+- **M27 (a frame can stay in its planes, 2026-12-25; the names of the API are
+  not settled).** A 4K frame cost most of its time after the decode: swscale to
+  RGBA, 33 MB copied into a Skia raster, 33 MB uploaded. An eight-bit 4:2:0
+  picture is 12 MB as decoded, and a shader makes the colour while drawing.
+  `VideoPlayer.acquireFramePlanes` hands it out that way, `VideoPlanesImage`
+  draws it, and the desktop surface does both. Numbers and what it costs are in
+  section 13, under the interop entry this grew out of.
+
+  **A second output, not a replacement.** `acquireFrame` still promises RGBA,
+  because that is what a consumer with a texture and no shader needs, and it is
+  what everything that is not eight-bit 4:2:0 arrives as anyway. The last call
+  made decides what the decode thread makes next, so nothing is made twice, and
+  each slot carries a tag that says what its bytes are. The tag travels with
+  the array through the queue and the mailbox, since sizes alone can coincide.
+
+  **The buffers are reused, and that changes what a borrow means.** Memory
+  taken fresh for each frame cost more than the copy into it. So a frame's
+  planes live in one of three sets written in turn, a set being free once
+  neither the current frame nor the drawing thread's last one uses it. What
+  protects a recorded picture on the renderers that replay it on another thread
+  is that the surface lets the window draw one frame before it takes the next.
+
+  **Three planes, because Skiko's enum lags Skia's.** The two-channel type
+  exists under another name, and resting on that would break the day it is
+  corrected.
+
+  Reviewed by three readers, one of which only ran things. The reading found
+  that the two conversions disagreed on a range the format implies, that a
+  handover between the two kinds could draw nothing for a refresh, and that a
+  frame kept too long was a crash where the documentation promised a stale
+  picture. The running found that a wide-gamut surface got the colour
+  unconverted and that a copied frame was not the one drawn, and then, below
+  all of this, the two device defects M11 records.
 
 Adoption bar (the primary consumer): the launcher takes skinema as a
 normal published dependency once 0.x is on Maven Central with bundled
