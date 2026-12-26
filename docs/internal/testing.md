@@ -169,10 +169,9 @@ Useful flags and env:
   and swapped together, and the closing verdict takes off the largest heap so
   far: a desktop in use swaps a long run out and back, and a heap keeps every
   page it has once grown onto, and both move a floor with nothing leaking.
-- `-Pplanes=false`: every frame as RGBA, in the soak and in the windowed
-  tasks alike (it sets `skinema.planes`). Without it the soak takes frames as
-  the Compose surface does, in planes where the stream has them, through
-  `VideoPlanesImage`. The two holders keep native memory differently, so a
+- `-Pplanes=true`: frames drawn from their planes where the stream has them, in
+  the soak and in the windowed tasks alike (it sets `skinema.planes`). Without it
+  every frame is RGBA, as the Compose surface has it by default. The two holders keep native memory differently, so a
   soak speaks for the one it used, and its last line says how many frames came
   in planes.
 - `SKINEMA_DEBUG_SEEK=1` -- print sink position at flush/anchor/start

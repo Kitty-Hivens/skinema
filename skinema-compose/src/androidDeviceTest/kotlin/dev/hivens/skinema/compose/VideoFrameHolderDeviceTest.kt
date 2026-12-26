@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -47,6 +48,8 @@ class VideoFrameHolderDeviceTest {
             val r = pixels.rgba[i].toInt() and 255
             val g = pixels.rgba[i + 1].toInt() and 255
             assertTrue(r > 230 && g < 25, "red, got $r,$g")
+            assertNull(holder.drawnFrom, "a frame taken is not yet a frame drawn")
+            assertNull(holder.planesFailure)
             holder.close()
         }
     }

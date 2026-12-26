@@ -24,21 +24,27 @@ over, so one that will not play is refused then, through `sourceFailure`.
 the picture over. A stream that reads forward only starts there when the file
 before it ends.
 
-**4K60 on the desktop draws at about its own rate.** Most of what a large frame
-cost was turning it into RGBA on the CPU and moving the result: 33 MB a picture
-at 4K. An eight-bit 4:2:0 picture, which is nearly every video file, now goes to
-the screen in the three planes it was decoded into, 12 MB, and a shader makes
-the colour as it draws. In a window on an Intel Iris Xe, with other work running
-beside it, a 4K60 file decoded on the CPU drew 26 to 30 frames a second before
-and 53 to 54 now, and one decoded on the GPU 36 to 43 before and 56 to 59 now.
-`VideoSurface` does this on its own.
+**`planes = true`: 4K60 on the desktop at about its own rate, where you ask for
+it.** Most of what a large frame costs is turning it into RGBA on the CPU and
+moving the result: 33 MB a picture at 4K. With this parameter `VideoSurface` and
+`VideoFrameHolder` take an eight-bit 4:2:0 picture, which is nearly every video
+file, to the screen in the three planes it was decoded into, 12 MB, and a shader
+makes the colour as it draws. In a window on an Intel Iris Xe, with other work
+running beside it, a 4K60 file decoded on the CPU drew 53 to 54 frames a second
+against 26 to 30, and one decoded on the GPU 56 to 59 against 36 to 43.
 
-The picture is not the same to the pixel. Chroma is interpolated where it used to
-be repeated, a little over one level of 255 on average at 1080p, and more on the
-pixel beside a hard edge of colour. `-Dskinema.planes=false` brings the old path
-back, for telling the two apart. Everything that is not eight-bit 4:2:0 is drawn
-as before: ten bits, 4:2:2 and 4:4:4, alpha, HDR, GIF, and pictures more than
-8192 on a side.
+It is off unless asked for, and without it everything is drawn as it was. It has
+been seen in a window on one GPU, on Linux. A holder goes back to RGBA by itself
+when drawing from planes fails with an error, and says so in `planesFailure`. A
+graphics driver that cannot build the shader raises none and draws nothing, so
+give your users a way to turn it off. `drawnFrom` says what is on screen.
+
+The picture is not the same to the pixel. Chroma is interpolated where RGBA
+repeats it, a little over one level of 255 on average at 1080p, and more on the
+pixel beside a hard edge of colour. Everything that is not eight-bit 4:2:0 is
+drawn from RGBA either way: ten bits, 4:2:2 and 4:4:4, alpha, HDR, GIF, and
+pictures more than 8192 on a side. Android draws hardware images and ignores the
+parameter. `-Dskinema.planes=true` or `false` outranks it.
 
 **`acquireFramePlanes`: frames in planes for a renderer of your own.**
 `FrameSlot.planes` says what a slot holds and carries what a shader needs: the

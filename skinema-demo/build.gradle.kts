@@ -76,7 +76,7 @@ val demoSoakVolume = providers.gradleProperty("soakVolume")
 // Seconds between report lines. A minute suits a two-hour run; a short
 // diagnostic one needs the shape, which three lines cannot show.
 val demoSoakReport = providers.gradleProperty("soakReport")
-// -Pplanes=false: every frame as RGBA, in the soak and in the windows alike.
+// -Pplanes=true: frames drawn from their planes, in the soak and in the windows alike.
 val demoPlanes = providers.gradleProperty("planes")
 tasks.withType<JavaExec>().configureEach {
     demoReadAhead.orNull?.let { systemProperty("skinema.demo.readAhead", it) }
@@ -170,7 +170,7 @@ val soakMinutes = providers.gradleProperty("minutes")
 val soakHeap = providers.gradleProperty("heap")
 tasks.register<JavaExec>("soak") {
     group = "skinema"
-    description = "Long looping decode run with RSS reporting: -Pvideo=<file> [-Pminutes=N] [-PreadAhead=N] [-PsoakAudio=true] [-Phardware=AUTO] [-Pheap=256m] [-PsoakImages=true] [-PsoakVolume=0] [-PsoakReport=10] [-Pplanes=false]"
+    description = "Long looping decode run with RSS reporting: -Pvideo=<file> [-Pminutes=N] [-PreadAhead=N] [-PsoakAudio=true] [-Phardware=AUTO] [-Pheap=256m] [-PsoakImages=true] [-PsoakVolume=0] [-PsoakReport=10] [-Pplanes=true]"
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("dev.hivens.skinema.demo.SoakMainKt")
     jvmArgs("--enable-native-access=ALL-UNNAMED")

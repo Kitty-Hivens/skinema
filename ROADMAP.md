@@ -2252,9 +2252,17 @@ README once the library is usable.
   made decides what the decode thread makes next, so nothing is made twice, and
   each slot carries a tag that says what its bytes are. The tag travels with
   the array through the queue and the mailbox, since sizes alone can coincide.
-  The desktop surface takes planes by default. `-Dskinema.planes=false` is the
-  way back, for comparing the two and for a Skia backend that will not run the
-  shader.
+  The desktop surface took planes by default at first. Since 2026-12-26 they are
+  a parameter, `planes`, of `VideoSurface` and `VideoFrameHolder`, and off:
+  nobody has seen them in a window on Windows or macOS, and the failure to fear
+  there cannot be seen from the JVM. A driver that will not build the shader has
+  Skia log a line and draw nothing (Skiko passes on no such error, and what it
+  hands a component is the canvas of a recording, with no GPU behind it to try
+  the shader on). So a consumer offers the switch and a person throws it. What
+  does raise is caught: `planesFailure` keeps it and the holder goes on from
+  RGBA, taking the picture a failed draw left out from the player again, through
+  `offerAgain`. `drawnFrom` counts a frame when the draw after it begins, since
+  the recording comes before the drawing.
 
   **The buffers are reused, and that changes what a borrow means.** Memory
   taken fresh for each frame cost more than the copy into it. So a frame's
@@ -2608,8 +2616,8 @@ and a release that moves it says so in its notes, as 0.10.0 did.
   plane goes to Skia as an `ALPHA_8` image, and the shader does the matrix,
   the range and the chroma upsampling at the stream's own siting.
   `VideoPlayer.acquireFramePlanes` is the second output beside `acquireFrame`,
-  `VideoPlanesImage` draws it, and the desktop surface takes it unless told
-  otherwise. Everything that is not eight-bit 4:2:0 still arrives as RGBA.
+  `VideoPlanesImage` draws it, and the desktop surface takes it where it is asked
+  to. Everything that is not eight-bit 4:2:0 still arrives as RGBA.
 
   Measured on the same machine and file as above, in a window on a 2560x1440
   output, by Skiko's own frame counter. The runs were taken in pairs back to

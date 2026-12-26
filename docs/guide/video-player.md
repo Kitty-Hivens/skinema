@@ -354,8 +354,9 @@ interpolates too, and the two differ along edges of colour.) On a 1080p test pat
 one level of 255 on average, and on the pixel beside a hard edge of colour
 by as much as the whole step.
 
-`VideoSurface` takes planes, and draws them through `VideoPlanesImage` from
-`skinema-skiko` (see [compose.md](compose.md)).
+`VideoSurface` takes planes where you ask for it with `planes = true`, and draws
+them through `VideoPlanesImage` from `skinema-skiko` (see
+[compose.md](compose.md)).
 
 ```kotlin
 val changeCount: Long

@@ -1,5 +1,6 @@
 package dev.hivens.skinema.compose
 
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,6 +22,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -300,11 +302,13 @@ class VideoSurfaceRenderTest {
     }
 
     /** A solid red clip at [fps], [seconds] long. */
-    private fun redClipAt(fps: Int, seconds: Int): Path {
-        val out = dir.resolve("red-$fps.mp4")
+    private fun redClipAt(fps: Int, seconds: Int): Path = clipAt("red", fps, seconds)
+
+    private fun clipAt(colour: String, fps: Int, seconds: Int): Path {
+        val out = dir.resolve("$colour-$fps.mp4")
         val p = ProcessBuilder(
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "lavfi", "-i", "color=c=red:size=64x64:rate=$fps", "-t", "$seconds",
+            "-f", "lavfi", "-i", "color=c=$colour:size=64x64:rate=$fps", "-t", "$seconds",
             "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
             out.toString(),
         ).redirectErrorStream(true).start()
@@ -494,7 +498,7 @@ class VideoSurfaceRenderTest {
 
         VideoPlayer(MediaInput.File(video), loop = true).use { player ->
             ImageComposeScene(64, 64, Density(1f)) {
-                VideoSurface(player, Modifier.size(64.dp))
+                VideoSurface(player, Modifier.size(64.dp), planes = true)
             }.use { scene ->
                 var frame = 0L
                 var painted = false
@@ -596,7 +600,7 @@ class VideoSurfaceRenderTest {
         }
     }
 
-    /** The same at the end of a file that was played, whose last frame arrived in planes. */
+    /** The same at the end of a file that was played, with planes and without. */
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
     fun `a surface that comes back to an ended player draws its last picture`() {
@@ -604,11 +608,209 @@ class VideoSurfaceRenderTest {
         val video = redClip()
         assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
 
-        VideoPlayer(MediaInput.File(video), loop = false).use { player ->
+        for (planes in listOf(false, true)) {
+            VideoPlayer(MediaInput.File(video), loop = false).use { player ->
+                val layout = Layout()
+                ImageComposeScene(64, 64, Density(1f)) {
+                    if (layout.shown) VideoSurface(player, Modifier.size(64.dp), planes = planes)
+                }.use { scene -> scene.leaveAndReturn(layout, player) { redAt(it, 32, 32) && player.state is VideoPlayer.State.Ended } }
+            }
+        }
+    }
+
+    /** Plays [player] through a surface until its picture is known to have been drawn from planes, then pauses it. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun ImageComposeScene.playIntoPlanes(player: VideoPlayer, holder: () -> VideoFrameHolder): Long {
+        val (reached, at) = drawUntil(0L) { holder().drawnFrom == DrawnFrom.Planes }
+        assertTrue(reached, "no picture was drawn from planes, state ${player.state}")
+        player.pause()
+        val (stands, after) = drawUntil(at) { player.state is VideoPlayer.State.Paused }
+        assertTrue(stands, "state ${player.state}")
+        var frame = after
+        repeat(20) {
+            render(frame)
+            frame += 16_000_000L
+            Thread.sleep(10)
+        }
+        return frame
+    }
+
+    /**
+     * A draw that fails on a paused player. The loop hands out a take when the
+     * player changes or a picture has been drawn, and here neither happens
+     * after the failure, so the draw has to ask for the take itself. A surface
+     * new to the player, so that its first draw is the one that fails.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `a paused surface whose draw from planes fails draws its picture from RGBA`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClipAt(fps = 10, seconds = 10)
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        VideoPlayer(MediaInput.File(video), loop = true).use { player ->
             val layout = Layout()
+            var holder = VideoFrameHolder(planes = true)
             ImageComposeScene(64, 64, Density(1f)) {
-                if (layout.shown) VideoSurface(player, Modifier.size(64.dp))
-            }.use { scene -> scene.leaveAndReturn(layout, player) { redAt(it, 32, 32) && player.state is VideoPlayer.State.Ended } }
+                if (layout.shown) VideoSurfaceOver(player, Modifier.size(64.dp), VideoScale.Cover, null, planes = true) { holder }
+            }.use { scene ->
+                val paused = scene.playIntoPlanes(player) { holder }
+                layout.shown = false
+                val (left, at) = scene.drawUntil(paused) { it.peekPixels()?.getColor(32, 32) == 0 }
+                assertTrue(left, "a surface that has left draws nothing")
+
+                var tries = 0
+                holder = VideoFrameHolder(planes = true).also {
+                    it.beforePlanes = { step ->
+                        if (step == PlanesStep.DRAW) {
+                            tries++
+                            error("not drawn")
+                        }
+                    }
+                }
+                layout.shown = true
+                val (back, _) = scene.drawUntil(at) { redAt(it, 32, 32) }
+                assertTrue(back, "the picture did not come back, $tries tries, failure ${holder.planesFailure}, state ${player.state}")
+                assertEquals(1, tries, "the draw that failed was from planes, and was the only one")
+                assertEquals("not drawn", holder.planesFailure?.message)
+            }
+        }
+    }
+
+    /** The switch a consumer gives its user, thrown while the player stands still: another holder, and the same picture. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `planes can be turned on and off under a paused picture`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val video = redClipAt(fps = 10, seconds = 10)
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        VideoPlayer(MediaInput.File(video), startPaused = true).use { player ->
+            var planes by mutableStateOf(false)
+            val asked = mutableListOf<Boolean>()
+            ImageComposeScene(64, 64, Density(1f)) {
+                VideoSurfaceOver(player, Modifier.size(64.dp), VideoScale.Cover, null, planes) {
+                    asked += it
+                    VideoFrameHolder(it)
+                }
+            }.use { scene ->
+                var (painted, frame) = scene.drawUntil(0L) { redAt(it, 32, 32) }
+                assertTrue(painted, "the poster must be drawn first, state ${player.state}")
+                for (next in listOf(true, false, true)) {
+                    repeat(20) {
+                        scene.render(frame)
+                        frame += 16_000_000L
+                        Thread.sleep(10)
+                    }
+                    planes = next
+                    Snapshot.sendApplyNotifications()
+                    scene.render(frame)
+                    frame += 16_000_000L
+                    val (back, at) = scene.drawUntil(frame) { redAt(it, 32, 32) }
+                    assertTrue(back, "turned to planes=$next, the picture did not come back")
+                    frame = at
+                }
+                assertEquals(listOf(false, true, false, true), asked, "each turn is a holder of its own kind")
+            }
+        }
+    }
+
+    /**
+     * A video over a moving background, both from planes, in one frame of one
+     * window. Each holder writes buffers of its own, and a mix-up of the two
+     * would show one player's colour on the other's side.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `two holders draw from planes in one frame, each its own picture`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val red = clipAt("red", fps = 25, seconds = 4)
+        val blue = clipAt("blue", fps = 30, seconds = 4)
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(red), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        fun blueAt(image: Image, x: Int, y: Int): Boolean {
+            val argb = image.peekPixels()?.getColor(x, y) ?: return false
+            return (argb shr 16) and 0xFF < 60 && (argb shr 8) and 0xFF < 60 && argb and 0xFF > 200
+        }
+
+        VideoPlayer(MediaInput.File(red), loop = true).use { left ->
+            VideoPlayer(MediaInput.File(blue), loop = true).use { right ->
+                val holders = List(2) { VideoFrameHolder(planes = true) }
+                ImageComposeScene(128, 64, Density(1f)) {
+                    Row {
+                        VideoSurfaceOver(left, Modifier.size(64.dp), VideoScale.Cover, null, planes = true) { holders[0] }
+                        VideoSurfaceOver(right, Modifier.size(64.dp), VideoScale.Cover, null, planes = true) { holders[1] }
+                    }
+                }.use { scene ->
+                    var (both, frame) = scene.drawUntil(0L) { holders.all { it.drawnFrom == DrawnFrom.Planes } }
+                    assertTrue(both, "drawn from ${holders.map { it.drawnFrom }}, states ${left.state} and ${right.state}")
+                    repeat(150) { i ->
+                        Snapshot.sendApplyNotifications()
+                        val image = scene.render(frame)
+                        frame += 16_000_000L
+                        for ((x, y) in listOf(2 to 2, 32 to 32, 61 to 61)) {
+                            assertTrue(redAt(image, x, y), "render $i: the left picture lost its colour at $x,$y")
+                            assertTrue(blueAt(image, 64 + x, y), "render $i: the right picture lost its colour at $x,$y")
+                        }
+                        Thread.sleep(8)
+                    }
+                    assertEquals(listOf(null, null), holders.map { it.planesFailure })
+                }
+            }
+        }
+    }
+
+    /**
+     * Phone footage, which is stored on its side with the turn beside it. The
+     * turn is the surface's to make, whatever the frame under it is drawn from.
+     * Red on the left as stored goes to the top at a quarter turn clockwise and
+     * to the bottom at three.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `a turned picture is turned from RGBA and from planes alike`() {
+        assumeTrue(ffmpegAvailable(), "no ffmpeg CLI, so the fixture cannot be built")
+        val stored = dir.resolve("stored.mp4")
+        fun ffmpeg(vararg args: String) {
+            val p = ProcessBuilder("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *args).redirectErrorStream(true).start()
+            val log = p.inputStream.readAllBytes().decodeToString()
+            check(p.waitFor() == 0) { "ffmpeg failed: $log" }
+        }
+        ffmpeg(
+            "-filter_complex", "color=c=red:s=32x48:r=10[l];color=c=blue:s=32x48:r=10[r];[l][r]hstack",
+            "-t", "10", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", stored.toString(),
+        )
+        assumeTrue(runCatching { VideoPlayer(MediaInput.File(stored), loop = true).close(); true }.getOrDefault(false), "no natives")
+
+        fun isRed(image: Image, y: Int) = redAt(image, 24, y)
+        fun isBlue(image: Image, y: Int): Boolean {
+            val argb = image.peekPixels()?.getColor(24, y) ?: return false
+            return (argb shr 16) and 0xFF < 60 && argb and 0xFF > 200
+        }
+        // Counterclockwise is what ffmpeg is told, clockwise what the player says.
+        for ((told, turn) in listOf("270" to 90, "90" to 270)) {
+            val turned = dir.resolve("turned-$turn.mp4")
+            ffmpeg("-display_rotation", told, "-i", stored.toString(), "-c", "copy", turned.toString())
+            for (planes in listOf(false, true)) {
+                VideoPlayer(MediaInput.File(turned), loop = true).use { player ->
+                    val holder = VideoFrameHolder(planes)
+                    ImageComposeScene(48, 64, Density(1f)) {
+                        VideoSurfaceOver(player, Modifier.size(48.dp, 64.dp), VideoScale.Fit, null, planes) { holder }
+                    }.use { scene ->
+                        val from = if (planes) DrawnFrom.Planes else DrawnFrom.Rgba
+                        var last: Image? = null
+                        val (drawn, _) = scene.drawUntil(0L) {
+                            last = it
+                            holder.drawnFrom == from && if (turn == 90) isRed(it, 8) && isBlue(it, 56) else isBlue(it, 8) && isRed(it, 56)
+                        }
+                        assertEquals(turn, player.rotationDegrees)
+                        assertTrue(
+                            drawn,
+                            "turned $turn, planes=$planes: drawn from ${holder.drawnFrom}, top ${last?.peekPixels()?.getColor(24, 8)?.toUInt()?.toString(16)}",
+                        )
+                    }
+                }
+            }
         }
     }
 

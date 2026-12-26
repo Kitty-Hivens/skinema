@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -128,8 +129,41 @@ fun VideoSurface(
      * appeared first would cover it.
      */
     background: Color? = null,
+    /**
+     * Draws eight-bit 4:2:0 pictures from the planes they were decoded into, on
+     * the desktop: a 4K60 file keeps up where it otherwise drops frames. Off
+     * unless asked for, for the reasons [VideoFrameHolder] gives. Can be changed
+     * while the surface is on screen, a paused player's included.
+     */
+    planes: Boolean = false,
 ) {
-    val frames = remember(player) { VideoFrameHolder() }
+    VideoSurfaceOver(player, modifier, scale, background, planes) { VideoFrameHolder(it) }
+}
+
+/** [VideoSurface] over holders that [makeHolder] gives it, which is how a test looks into one. */
+@Composable
+internal fun VideoSurfaceOver(
+    player: VideoPlayer,
+    modifier: Modifier,
+    scale: VideoScale,
+    background: Color?,
+    planes: Boolean,
+    makeHolder: (planes: Boolean) -> VideoFrameHolder,
+) {
+    // The other way of drawing is another holder, so the surface starts over
+    // with it, on the picture already on screen.
+    key(planes) { DrawnSurface(player, modifier, scale, background) { makeHolder(planes) } }
+}
+
+@Composable
+private fun DrawnSurface(
+    player: VideoPlayer,
+    modifier: Modifier,
+    scale: VideoScale,
+    background: Color?,
+    makeHolder: () -> VideoFrameHolder,
+) {
+    val frames = remember(player) { makeHolder() }
     val subtitles = remember(player) { SubtitleOverlayHolder() }
     var frameStamp by remember(player) { mutableLongStateOf(0L) }
     var subtitleCanvas by remember(player) { mutableStateOf(0 to 0) }
@@ -212,6 +246,7 @@ fun VideoSurface(
         var subtitled = player.activeSubtitleTrack != null
         // The raster the draw scope was last handed.
         var presentedRaster = 0L
+        var saidPlanesFailed = false
         // The change count a permit was last given against. A permit is only
         // worth giving when the player has moved since, or when the window has
         // just drawn. Without the rule, every empty take would wake this loop
@@ -275,6 +310,15 @@ fun VideoSurface(
                     subtitles.close()
                     return@LaunchedEffect
                 }
+                if (!saidPlanesFailed) {
+                    frames.planesFailure?.let {
+                        saidPlanesFailed = true
+                        System.err.println("skinema: the video surface draws from RGBA, since drawing from planes failed: $it")
+                    }
+                }
+                // A draw that was left empty asks for a take, on a player that
+                // may have nothing new to be woken by.
+                if (frames.owesPicture) permittedAt = Long.MIN_VALUE
                 // A track turned off publishes nothing, so nothing invalidates
                 // the draw and the last cue stays painted -- on a paused player
                 // indefinitely, which is exactly where a viewer toggles them.
@@ -429,6 +473,7 @@ fun VideoSurface(
         clipRect {
             rotate(rotation.toFloat(), dst.center) {
                 with(frame) { drawInto(imageRect) }
+                if (frames.owesPicture) wakes.trySend(Unit)
                 // Subtitles live in the video's own coordinate space: drawn
                 // inside the SAME rotation transform and mapped onto the
                 // pre-rotation rect, so positioned ASS and bitmap planes stay

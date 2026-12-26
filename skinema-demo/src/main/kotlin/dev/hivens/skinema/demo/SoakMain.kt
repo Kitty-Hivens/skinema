@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicReference
  *   ./gradlew :skinema-demo:soak -Pvideo=<file> [-Pminutes=N] [-PreadAhead=N]
  *                                 [-PsoakAudio=true] [-Phardware=AUTO]
  *                                 [-Pheap=256m] [-PsoakImages=true]
- *                                 [-Pplanes=false]
+ *                                 [-Pplanes=true]
  *
  * ## Why it reports a floor and not just a reading
  *
@@ -74,12 +74,11 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * ## Which holder
  *
- * Frames are taken the way the Compose surface takes them: in planes where the
- * stream has them, through [VideoPlanesImage], and as RGBA otherwise, through
- * [VideoFrameImage]. The two hold native memory differently, buffers written in
- * turn against a fresh image per frame, so a run speaks for the one it used and
- * the last line says how many frames came in planes. `-Pplanes=false` takes
- * every frame as RGBA, which is what the runs before planes measured.
+ * Frames are taken the way the Compose surface takes them: as RGBA, through
+ * [VideoFrameImage], and with `-Pplanes=true` in planes where the stream has
+ * them, through [VideoPlanesImage]. The two hold native memory differently, a
+ * fresh image per frame against buffers written in turn, so a run speaks for the
+ * one it used and the last line says how many frames came in planes.
  */
 fun main(args: Array<String>) {
     val video = Path.of(requireNotNull(args.firstOrNull()) { "usage: soak <video> [minutes]" })
@@ -99,7 +98,7 @@ fun main(args: Array<String>) {
     val images = System.getProperty("skinema.demo.soakImages") == "true"
     // The library's own switch, so one flag means the same thing here and in
     // the windowed tasks.
-    val planes = System.getProperty("skinema.planes") != "false"
+    val planes = System.getProperty("skinema.planes") == "true"
     // Gain, not routing: at zero the audio path is entirely intact -- its
     // thread, a real device handle held for the whole run, the watchdog and the
     // clock that masters pacing -- and only the amplitude on the line is gone.

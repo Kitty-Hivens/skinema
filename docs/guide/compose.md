@@ -6,9 +6,9 @@
 Compose layout, on the desktop and on Android. It is the same code on both,
 visibility rules included. What differs is the frame it draws: on Android
 the player's hardware frames with no copy, through the shared
-`VideoFrameHolder`, where the desktop draws Skia images: from the planes a
-picture was decoded into where it can stay in them, and from RGBA where not
-(see [Drawing from planes](#drawing-from-planes) below). See
+`VideoFrameHolder`, where the desktop draws a Skia image of the frame's RGBA,
+or the planes it was decoded into if you ask for that (see
+[Drawing from planes](#drawing-from-planes) below). See
 [android.md](android.md).
 
 ```kotlin
@@ -18,6 +18,7 @@ fun VideoSurface(
     modifier: Modifier = Modifier,
     scale: VideoScale = VideoScale.Cover,
     background: Color? = null,
+    planes: Boolean = false,
 )
 ```
 
@@ -247,7 +248,48 @@ already in flight when the surface goes away comes back with.
 
 ### Drawing from planes
 
-`VideoPlanesImage` is the same holder for a frame taken with
+```kotlin
+VideoSurface(player, planes = true)
+val frames = VideoFrameHolder(planes = true)   // for a painter of your own
+```
+
+On the desktop this takes a picture to the screen in the planes it was decoded
+into, and a shader makes the colour. A 4K60 file that drops frames as RGBA keeps
+up this way. It is off unless you ask, since it leans on the graphics driver more
+than an image does and has been seen on few of them. The surface's can be changed
+at any time, under a paused player too: it starts over with the picture on screen,
+and may miss a draw doing so. A holder keeps what it was made with. To change it
+under your own painter, stop updating the old one, make the new one and `update`
+it, which gives it the picture on screen, draw from it, and close the old one
+last. The player goes on as it was. A paused picture that is in RGBA already stays
+so until the player decodes another.
+
+A holder tells you how it is going:
+
+```kotlin
+frames.drawnFrom       // Rgba, Planes, or HardwareImage on Android, and null before the first draw
+frames.planesFailure   // what ended drawing from planes, null while nothing has
+```
+
+`Rgba` with no failure is ordinary: the first frames arrive that way, and so does
+every picture that is not eight-bit 4:2:0. After a failure the holder draws from
+RGBA for the rest of its life. One on the way in costs no picture. One in the draw
+itself leaves that draw empty, and your next `update` brings the picture back,
+which matters on a paused player: look at `planesFailure` after a draw, and call
+`update` if it has just appeared. `VideoSurface` does that itself.
+
+**What no holder can see is a driver that fails to build the shader.** Skia
+raises nothing for it and the picture is blank. So leave your users a switch.
+
+`drawnFrom` is one draw behind on purpose. A window records a drawing and hands
+it to the GPU after, so a frame counts as drawn once the next one begins.
+
+Any number of holders draw in one frame of a window. One holder is drawn in one
+place at a time, since a second `frameForDraw` in the same frame gives up what
+the first returned, and the memory behind it can be written again before the
+window gets to it.
+
+Without Compose, `VideoPlanesImage` is `VideoFrameImage` for a frame taken with
 `acquireFramePlanes` (see [video-player.md](video-player.md)). Each plane goes
 to Skia as a one-channel image and a shader turns the three into colour as it
 draws, so nothing converts the picture on the CPU and less than half the bytes
@@ -297,14 +339,14 @@ itself. A renderer that draws at once, straight to a surface, has nothing to
 arrange.
 
 Two limits. A picture has to fit one texture of the GPU, since a shader does
-not tile the way a plain image draw does: `VideoSurface` takes a picture more
+not tile the way a plain image draw does: `VideoFrameHolder` takes a picture more
 than 8192 on a side as RGBA for that reason, and a consumer of its own does
 the same by calling `acquireFrame` for such a file. And the shader's colour
 goes to the destination as it is, where an RGBA image is converted from sRGB.
 The two agree on an sRGB destination, which every Compose window is.
 
-`-Dskinema.planes=false` makes `VideoSurface` take every frame as RGBA, for
-telling the two paths apart when a picture looks wrong.
+`-Dskinema.planes=true` or `false` outranks the parameter everywhere, for telling
+the two paths apart without a build.
 
 For subtitle overlays drawn this way, `SubtitleOverlayImage` turns the
 positioned patches from `player.acquireSubtitles()` into placed images, and it

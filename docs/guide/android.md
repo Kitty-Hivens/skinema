@@ -77,7 +77,8 @@ that keeps one past the next frame holds a buffer the player cannot reuse,
 and one that never closes them stops the picture once the player's five
 images are out. After `offerAgain` the same image can be out twice, and stays
 readable until both are closed. `VideoFrameHolder` in `skinema-compose` is the shared way to
-hold frames for drawing, and on Android it holds these.
+hold frames for drawing, and on Android it holds these. Its `planes` parameter is
+the desktop's and changes nothing here, and `drawnFrom` reads `HardwareImage`.
 
 `rotationDegrees` is always zero, because the platform applies the file's
 orientation as it renders. The frames arrive already turned.

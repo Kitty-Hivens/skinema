@@ -86,6 +86,9 @@ class VideoPlanesImage : AutoCloseable {
         private var users = 0
         private var givenUp = false
 
+        /** Whether [draw] refuses this frame: a newer one was taken, or its holder closed. */
+        val isGivenUp: Boolean @Synchronized get() = givenUp
+
         /** Keeps the frame's objects until [letGo]. False for a frame already given up. */
         @Synchronized
         internal fun hold(): Boolean {
