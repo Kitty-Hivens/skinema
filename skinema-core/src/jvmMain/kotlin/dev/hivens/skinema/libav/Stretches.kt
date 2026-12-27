@@ -60,7 +60,8 @@ internal class Stretches {
         val moved = offsetNanos - stretch.offsetNanos
         all = now.take(index + 1) + Stretch(from, offsetNanos, beginsNanos) +
             now.drop(index + 1).map { Stretch(it.from, it.offsetNanos + moved, it.beginsNanos + moved) }
-        reachedNanos = reachedNanos?.plus(moved)
+        // Only where it is in one of those: whoever finds a seam has read up to it.
+        if (following != null) reachedNanos = reachedNanos?.let { if (it >= following.beginsNanos) it + moved else it }
         return true
     }
 
@@ -81,6 +82,7 @@ internal class PacketTime(
     val stream: Int,
     /** Of a picture or a sound. Anything else comes seconds apart and says nothing about the clock. */
     val steady: Boolean,
+    val sound: Boolean,
     val decodedAt: Long,
     val shownAt: Long,
     val lasts: Long,
@@ -106,8 +108,6 @@ internal class StretchWalk(private val stretches: Stretches) {
 
     /** Forgets where the streams stood: the demuxer is somewhere else now. */
     fun moved() = streams.clear()
-
-    private fun lastEnd(): Long? = streams.values.maxOfOrNull { it.endNanos }
 
     /** The stretch [packet] is in, or null where the times start over with it. */
     fun stretchOf(packet: PacketTime): Stretch? {
@@ -140,17 +140,22 @@ internal class StretchWalk(private val stretches: Stretches) {
     }
 
     /**
-     * Whether [packet] is past the seam at [first]. By its byte where that is
-     * behind, and by its time where it is ahead: what was read last of the
-     * stretch before is ahead of the seam too.
+     * Whether [packet], read after [first], is of the stretch [first] starts.
+     * Its byte says so where that is behind the seam. Ahead of the seam it is
+     * told by whether it goes on from what came before: the last packet of the
+     * old stretch is there, and so is one of the new that ended later.
      */
-    fun isPast(first: PacketTime, packet: PacketTime): Boolean =
+    private fun isPast(first: PacketTime, packet: PacketTime): Boolean =
         packet.pos >= first.pos || !follows(packet, stretches.at(packet.pos))
+
+    /** Whether [packet], read after [first], is the sound the stretch [first] starts is placed by. */
+    fun places(first: PacketTime, packet: PacketTime): Boolean =
+        packet.sound && isPast(first, packet) && abs(packet.decodedAt - first.decodedAt) < OVERLAP_NANOS
 
     /**
      * Starts a stretch at [first], a packet [stretchOf] had no answer for.
-     * [sound] is the first packet of a sound in the new stretch, where there
-     * is one.
+     * [behind] is what was read after it, up to the first sound of the new
+     * stretch where there is one.
      *
      * The sound decides, because it is played without a look at its times and
      * everything else is shown by it: a stretch placed by the picture would
@@ -158,11 +163,18 @@ internal class StretchWalk(private val stretches: Stretches) {
      * at every seam. Where a sound is long over when the picture ends, or there
      * is none, whatever ends last decides.
      */
-    fun startOver(first: PacketTime, sound: PacketTime?) {
+    fun startOver(first: PacketTime, behind: List<PacketTime>) {
         val here = stretches.at(first.pos)
         val following = stretches.after(here)
-        val last = lastEnd() ?: return
-        val soundEnd = sound?.let { streams[it.stream]?.endNanos }?.takeIf { last - it <= OVERLAP_NANOS }
+        val ends = HashMap<Int, Long>()
+        for ((stream, progress) in streams) ends[stream] = progress.endNanos
+        // The rest of the old stretch, handed out by the demuxer after the seam.
+        for (late in behind) {
+            if (late.steady && !isPast(first, late)) ends.merge(late.stream, late.shownAt + late.lasts + here.offsetNanos, ::maxOf)
+        }
+        val last = ends.values.maxOrNull() ?: return
+        val sound = if (first.sound) first else behind.firstOrNull { places(first, it) }
+        val soundEnd = sound?.let { ends[it.stream] }?.takeIf { last - it <= OVERLAP_NANOS }
         val offset = if (sound != null && soundEnd != null) soundEnd - sound.shownAt else last - first.shownAt
         val begins = minOf(first.shownAt, sound?.shownAt ?: first.shownAt) + offset
         stretches.split(here, following, minOf(first.pos, sound?.pos ?: first.pos), offset, begins)

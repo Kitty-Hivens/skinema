@@ -7,7 +7,6 @@ import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.ADDRESS
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
-import kotlin.math.abs
 
 /**
  * Reads the packets of one demuxer and puts them on one timeline.
@@ -58,7 +57,7 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
         // what it settled is then what counts.
         repeat(2) {
             if (stretch == null) {
-                walk.startOver(time, soundFrom(time))
+                walk.startOver(time, behind(time))
                 stretch = walk.stretchOf(time)
             }
         }
@@ -168,12 +167,14 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
         }
     }
 
-    /** The first packet of a sound from the seam at [first] on, read ahead for. Null where none comes. */
-    private fun soundFrom(first: PacketTime): PacketTime? {
-        if (isSound(first)) return first
-        fun isIt(time: PacketTime) =
-            isSound(time) && walk.isPast(first, time) && abs(time.decodedAt - first.decodedAt) < StretchWalk.OVERLAP_NANOS
-        ahead.forEach { waiting -> timeOf(waiting)?.takeIf(::isIt)?.let { return it } }
+    /** What comes after the seam at [first], up to the sound that places the new stretch. Read ahead for, and kept. */
+    private fun behind(first: PacketTime): List<PacketTime> {
+        if (first.sound) return emptyList()
+        val times = ArrayList<PacketTime>()
+        for (waiting in ahead) {
+            times += timeOf(waiting) ?: continue
+            if (walk.places(first, times.last())) return times
+        }
         while (ahead.size < AHEAD_PACKETS) {
             val packet = Libav.avPacketAlloc()
             if (packet == MemorySegment.NULL) throw LibavException("av_packet_alloc(ahead) returned NULL")
@@ -181,12 +182,13 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
             // An error comes again at the next read, which is whose it is.
             if (Libav.avReadFrame(fmtCtx, sized) < 0) {
                 free(sized)
-                return null
+                return times
             }
             ahead.addLast(sized)
-            timeOf(sized)?.takeIf(::isIt)?.let { return it }
+            times += timeOf(sized) ?: continue
+            if (walk.places(first, times.last())) return times
         }
-        return null
+        return times
     }
 
     /**
@@ -233,14 +235,13 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
         return PacketTime(
             stream,
             steady = unit.isSteady,
+            sound = unit.type == LibavAbi.AVMEDIA_TYPE_AUDIO,
             decodedAt = ptsToNanos(decoded, unit.num, unit.den),
             shownAt = ptsToNanos(if (pts != LibavAbi.AV_NOPTS_VALUE) pts else decoded, unit.num, unit.den),
             lasts = ptsToNanos(packet.get(JAVA_LONG, LibavAbi.Packet.DURATION).coerceAtLeast(0L), unit.num, unit.den),
             pos = lastPos,
         )
     }
-
-    private fun isSound(time: PacketTime): Boolean = trackOf(time.stream).type == LibavAbi.AVMEDIA_TYPE_AUDIO
 
     // A transport stream may get streams as it goes, so they are looked up as they come.
     private fun trackOf(stream: Int): Track = tracks.getOrPut(stream) {
