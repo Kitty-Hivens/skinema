@@ -124,6 +124,31 @@ cover, and the run must fail by name. A test that stays green against a
 broken implementation is not evidence, and a surviving mutation means the
 SCENARIO is weak rather than that the threshold needs loosening.
 
+## A graphics card none of us has
+
+Hardware decode is tried here on one Intel GPU over VAAPI, and the hosted
+runners have no card that decodes. For the rest there is a program to hand to
+somebody: `:skinema-core:gpuCheckZip` packs `GpuCheck` as a native image with ten
+clips, the natives as they are on Central and a page in Russian and English. Its
+user unpacks it, starts it and sends back `gpu-report.txt`. The `native` job in
+CI builds it on Windows and keeps the zip as an artifact for ninety days.
+
+It decodes each clip on the card and on the CPU, compares every picture, does it
+again after four seeks, and opens the clip twenty times more. Each clip has a
+process of its own, so a driver that ends one is a line in the report rather than
+the end of it. The report names the cards and their driver versions, leaves out
+every folder, and goes nowhere by itself.
+
+What to read in it: `BAD` is a crash, a hang or a picture that is not the CPU's.
+The Intel GPU here gives every picture the same to the last bit, so any
+difference is worth a look even where it is too small to be called `BAD`.
+`decoded on the CPU` is a card that declined the clip, which for `08-h264-444` is
+every card. What it does not try is drawing, planes included, and hours of
+playing.
+
+`java -cp <classes> dev.hivens.skinema.check.GpuCheckKt <folder with clips/>` is
+the same on a JVM, with the FFmpeg of the machine.
+
 ## Diagnostic commands
 
 `skinema-demo` is the in-repo harness. The commands double as
