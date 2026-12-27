@@ -14,7 +14,8 @@
 3. Подождите. Обычно хватает пары минут. На это время лучше закрыть игры.
    Экран может мигнуть, если драйвер видеокарты споткнётся. Это и ищем.
 4. Рядом появится файл gpu-report.txt. Откройте его, посмотрите и отправьте
-   тому, кто дал вам программу.
+   тому, кто дал вам программу. Если вы скачали её с GitHub, там же сказано,
+   куда приложить отчёт. На GitHub его увидят все.
 
 Что попадает в отчёт
 
@@ -40,7 +41,9 @@ How to run it
 3. Wait. A couple of minutes is usual. Close any game first. The screen may
    blink if the graphics driver stumbles, and that is what this looks for.
 4. A file named gpu-report.txt appears next to the program. Open it, read it,
-   and send it to whoever gave you the program.
+   and send it to whoever gave you the program. If you downloaded it from
+   GitHub, the page there says where to attach the report. Everyone can see
+   what is attached on GitHub.
 
 What the report holds
 
@@ -53,5 +56,12 @@ nothing in the system. To remove it, delete the folder.
 
 
 skinema: https://github.com/Kitty-Hivens/skinema
-The video libraries are FFmpeg and others, under the licences in the licenses
-folder.
+
+The licences are in the licenses folder. The program itself is under the Apache
+License 2.0 (skinema-LICENSE), and so is the Kotlin library in it. GraalVM
+Community Edition built it, and the parts of Java it carries are under the GNU
+GPL version 2 with the Classpath Exception (the java folder). The video
+libraries in libs are FFmpeg and others, each with a text of its own.
+
+Sources: the address above for the program and for how the video libraries are
+built, https://github.com/graalvm for GraalVM and its Java.

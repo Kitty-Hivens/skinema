@@ -131,7 +131,11 @@ runners have no card that decodes. For the rest there is a program to hand to
 somebody: `:skinema-core:gpuCheckZip` packs `GpuCheck` as a native image with ten
 clips, the natives as they are on Central and a page in Russian and English. Its
 user unpacks it, starts it and sends back `gpu-report.txt`. The `native` job in
-CI builds it on Windows and keeps the zip as an artifact for ninety days.
+CI builds it on Windows and keeps the zip as an artifact for ninety days. An
+artifact takes a GitHub account to download, so a zip meant for anyone goes out
+as a prerelease of its own, `gpu-check-<n>`, a tag no workflow runs on. The
+licences of everything in it are in its `licenses` folder, those of the JDK's
+own code among them, taken from the GraalVM that built the image.
 
 It decodes each clip on the card and on the CPU, compares every picture, does it
 again after four seeks, and opens the clip twenty times more. Each clip has a
