@@ -636,10 +636,12 @@ class VideoSurfaceRenderTest {
     }
 
     /**
-     * A draw that fails on a paused player. The loop hands out a take when the
-     * player changes or a picture has been drawn, and here neither happens
-     * after the failure, so the draw has to ask for the take itself. A surface
-     * new to the player, so that its first draw is the one that fails.
+     * A draw that fails on a paused player, long after its picture went up: the
+     * window is resized, and the driver has had enough. The loop gives out a
+     * take when the player changes or a picture has been drawn, and here
+     * neither happens after the failure, so the draw has to ask for the take
+     * itself. Left to rest first, or a take already on its way would bring the
+     * picture back and hide that.
      */
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
@@ -649,29 +651,26 @@ class VideoSurfaceRenderTest {
         assumeTrue(runCatching { VideoPlayer(MediaInput.File(video), loop = true).close(); true }.getOrDefault(false), "no natives")
 
         VideoPlayer(MediaInput.File(video), loop = true).use { player ->
-            val layout = Layout()
-            var holder = VideoFrameHolder(planes = true)
-            ImageComposeScene(64, 64, Density(1f)) {
-                if (layout.shown) VideoSurfaceOver(player, Modifier.size(64.dp), VideoScale.Cover, null, planes = true) { holder }
-            }.use { scene ->
-                val paused = scene.playIntoPlanes(player) { holder }
-                layout.shown = false
-                val (left, at) = scene.drawUntil(paused) { it.peekPixels()?.getColor(32, 32) == 0 }
-                assertTrue(left, "a surface that has left draws nothing")
-
-                var tries = 0
-                holder = VideoFrameHolder(planes = true).also {
-                    it.beforePlanes = { step ->
-                        if (step == PlanesStep.DRAW) {
-                            tries++
-                            error("not drawn")
-                        }
+            var side by mutableStateOf(64)
+            var fails = false
+            var tries = 0
+            val holder = VideoFrameHolder(planes = true).also {
+                it.beforePlanes = { step ->
+                    if (fails && step == PlanesStep.DRAW) {
+                        tries++
+                        error("not drawn")
                     }
                 }
-                layout.shown = true
-                val (back, _) = scene.drawUntil(at) { redAt(it, 32, 32) }
+            }
+            ImageComposeScene(64, 64, Density(1f)) {
+                VideoSurfaceOver(player, Modifier.size(side.dp), VideoScale.Cover, null, planes = true) { holder }
+            }.use { scene ->
+                val rested = scene.playIntoPlanes(player) { holder }
+                fails = true
+                side = 60
+                val (back, _) = scene.drawUntil(rested) { tries > 0 && redAt(it, 32, 32) }
                 assertTrue(back, "the picture did not come back, $tries tries, failure ${holder.planesFailure}, state ${player.state}")
-                assertEquals(1, tries, "the draw that failed was from planes, and was the only one")
+                assertEquals(1, tries, "the frame that failed is not tried again")
                 assertEquals("not drawn", holder.planesFailure?.message)
             }
         }
