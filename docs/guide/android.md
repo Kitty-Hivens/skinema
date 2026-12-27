@@ -11,7 +11,7 @@ this page lists where the answers differ.
 ## Dependencies
 
 ```kotlin
-implementation("dev.hivens:skinema-compose:0.10.1")   // brings -core
+implementation("dev.hivens:skinema-compose:0.10.2")   // brings -core
 ```
 
 ```kotlin
@@ -29,7 +29,7 @@ shipped for Android. `skinema-skiko` is desktop only and is not pulled in.
 |---------|---------------------------------------------------------------------------------|
 | minSdk  | 29 (Android 10)                                                                 |
 | Engine  | Media3 1.11.1 (Apache-2.0), with the Guava and androidx libraries it depends on |
-| Compose | Compose Multiplatform 1.12, or the androidx Compose it resolves to              |
+| Compose | Compose Multiplatform 1.13, or the androidx Compose it resolves to              |
 
 A Maven, sbt or Bazel build of the desktop library names `skinema-core-jvm`
 and `skinema-compose-jvm`: those tools read the root POM of a multiplatform
