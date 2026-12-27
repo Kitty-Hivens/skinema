@@ -590,11 +590,29 @@ val gpuCheckFolder = tasks.register<Sync>("gpuCheckFolder") {
     // machines have and a fresh one may not. The JDK carries the copies that
     // may be handed on.
     if (windowsHost) from(graalHome.map { "$it/bin" }) { include("vcruntime140*.dll", "msvcp140*.dll") }
+    // The image has the JDK's own code in it, and the JDK's texts refer to each
+    // other by folder, so theirs keep the folders they come in.
+    from(rootProject.file("LICENSE")) {
+        into("licenses")
+        rename { "skinema-LICENSE" }
+    }
+    from(graalHome.map { home -> listOf("LICENSE.txt", "LICENSE_NATIVEIMAGE.txt", "THIRD_PARTY_LICENSE.txt").map { "$home/$it" } }) {
+        into("licenses/java")
+    }
+    from(graalHome.map { "$it/legal" }) {
+        include("java.base/**", "java.desktop/**")
+        into("licenses/java")
+    }
     from("src/gpuCheck")
     val said = providers.gradleProperty("gpuCheckVersion").orElse("a local build")
     inputs.property("version", said)
     val versionFile = gpuCheckDir.map { it.file("skinema-gpu-check/version.txt") }
-    doLast { versionFile.get().asFile.writeText(said.get() + "\n") }
+    val javaLicence = gpuCheckDir.map { it.file("skinema-gpu-check/licenses/java/java.base/LICENSE") }
+    doLast {
+        versionFile.get().asFile.writeText(said.get() + "\n")
+        // A copy passes over what is not there without a word.
+        check(javaLicence.get().asFile.isFile) { "the GraalVM this was built with has no licence texts in its legal folder" }
+    }
 }
 
 tasks.register<Zip>("gpuCheckZip") {
