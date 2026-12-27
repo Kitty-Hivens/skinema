@@ -44,7 +44,7 @@ internals) lives in [docs/](docs/README.md).
 ## Dependencies
 
 ```kotlin
-implementation("dev.hivens:skinema-compose:0.10.1")   // brings -core and -skiko
+implementation("dev.hivens:skinema-compose:0.10.2")   // brings -core and -skiko
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-x64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-arm64")
 runtimeOnly("dev.hivens:skinema-natives:9.1-1:decode-linux-musl-x64")
@@ -58,7 +58,7 @@ On Android the same coordinate resolves to the Android build, and there are
 no natives to add:
 
 ```kotlin
-implementation("dev.hivens:skinema-compose:0.10.1")   // brings -core; Media3 underneath
+implementation("dev.hivens:skinema-compose:0.10.2")   // brings -core; Media3 underneath
 ```
 
 That one is Gradle reading the module metadata. A Maven, sbt or Bazel build
@@ -66,7 +66,7 @@ reads the root POM instead, which for a multiplatform module carries no
 classes, so from 0.9.0 such a build names the desktop artifacts directly:
 `skinema-core-jvm` and `skinema-compose-jvm`.
 
-0.10.1 compiles against Skiko 0.156.1, which is what Compose Multiplatform
+0.10.2 compiles against Skiko 0.156.1, which is what Compose Multiplatform
 1.13.0 ships. Skiko is `compileOnly` here, so the copy that runs is the one
 your Compose brings: that makes Compose 1.13 a floor rather than a
 preference, and it moved in 0.10.0. On Compose 1.12 take 0.9.0, on anything
@@ -354,7 +354,7 @@ quietly falling back to software. See [the encoding guide](docs/guide/encoding.m
 |-------------------|---------------------------------------------------------------------------------------------------|------------------------------------------|
 | `skinema-core`    | FFM bindings, demux/decode, pacing, `VideoPlayer`; on Android the Media3 engine                   | JDK 22; Android 10 (API 29)              |
 | `skinema-skiko`   | `VideoFrameImage`, `VideoPlanesImage`, `SubtitleOverlayImage`: frames and overlays as Skia images | Skiko (provided by your Compose)         |
-| `skinema-compose` | `VideoSurface`, `rememberPlayerState`, `VideoScale`, `VideoFrameHolder`                           | Compose 1.12, on the desktop and Android |
+| `skinema-compose` | `VideoSurface`, `rememberPlayerState`, `VideoScale`, `VideoFrameHolder`                           | Compose 1.13, on the desktop and Android |
 | `skinema-natives` | trimmed FFmpeg in tiers, classifier jar per tier+platform                                         | --                                       |
 
 ROADMAP.md is the project's working memory: every architectural

@@ -12,6 +12,8 @@ release contains, lives in ROADMAP.md.
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-27
+
 **`MediaInput.Apart`: a picture from one place with the sound from another.**
 Video services offer nothing but the two apart above their smallest sizes, and
 joining them took ffmpeg and a file on disk. Each part is a file or a stream
@@ -240,6 +242,12 @@ the player a `sink` of your own, expect one `open` to carry several files.
 **A sound-only player says `Ended` when the sound ends.** It used to look ten
 times a second, so a queue could start its next song up to a tenth of a second
 late, and a looping file could turn its lap as late.
+
+Code that calls `VideoSurface` has to be compiled again, since the function took
+a parameter. No call has to change.
+
+`skinema-natives` stays at `9.1-1`, so pair this release with the bundles you
+already have.
 
 ## [0.10.1] - 2026-12-18
 
