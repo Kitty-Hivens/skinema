@@ -514,6 +514,32 @@ jobs:
         shell: bash
         run: ./gradlew :skinema-core:nativeCheck -Pskinema.android=false
 
+      # A program for somebody with a graphics card none of us has: it decodes
+      # clips on the card and on the CPU, compares them and writes a text file.
+      # Built here because an image is built on the system it is for. The runner
+      # has no card that decodes, so what this run shows is that the program
+      # starts, finds its libraries and says that the CPU did the work.
+      - name: Build and try the graphics card check
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ./gradlew :skinema-core:gpuCheckZip -Pskinema.android=false \
+            -PgpuCheckVersion="${{ github.event.pull_request.head.sha || github.sha }}"
+          unset SKINEMA_LIBAV_DIR
+          cp -r skinema-core/build/gpu-check/skinema-gpu-check "$RUNNER_TEMP/gpu-check"
+          "$RUNNER_TEMP/gpu-check/skinema-gpu-check.exe" --no-wait && said=0 || said=$?
+          cat "$RUNNER_TEMP/gpu-check/gpu-report.txt"
+          exit $said
+
+      - name: Keep the graphics card check
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: skinema-gpu-check-windows-x64
+          path: skinema-core/build/gpu-check/skinema-gpu-check-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 90
+
       # What the JVM run observed, which is the only way the JDK half of the
       # metadata is learned. Kept even when the check failed, since a failure
       # on the JavaSound step is exactly when it is wanted.

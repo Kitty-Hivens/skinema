@@ -240,6 +240,57 @@ abstract class NativeCheckFixtures : DefaultTask() {
     }
 }
 
+/**
+ * The clips the graphics card check carries: one for each thing a card is
+ * asked to decode, and the ones that change on the way, which is where drivers
+ * were found to fall over. Numbered, since they are checked in this order and
+ * the plain ones should have been written down before the rest.
+ */
+abstract class GpuCheckClips : DefaultTask() {
+    @get:Inject
+    abstract val exec: ExecOperations
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val dir = outputDir.get().asFile.apply { mkdirs() }
+        fun ffmpeg(name: String, vararg args: String) {
+            exec.exec {
+                commandLine(listOf("ffmpeg", "-hide_banner", "-loglevel", "error", "-y") + args + dir.resolve(name).path)
+            }
+        }
+        fun picture(size: String, seconds: String = "3") = arrayOf("-f", "lavfi", "-i", "testsrc2=s=$size:r=30:d=$seconds")
+        val h264 = arrayOf("-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "30", "-bf", "2")
+        val hevc = arrayOf("-c:v", "libx265", "-preset", "veryfast", "-x265-params", "log-level=error:keyint=30", "-tag:v", "hvc1")
+        val av1 = arrayOf("-c:v", "libaom-av1", "-usage", "realtime", "-cpu-used", "8", "-row-mt", "1", "-b:v", "6M", "-pix_fmt", "yuv420p", "-g", "30")
+
+        ffmpeg("01-h264-1080p.mp4", *picture("1920x1080"), *h264)
+        ffmpeg("02-h264-1366x768.mp4", *picture("1366x768"), *h264)
+        ffmpeg("03-h264-4k.mp4", *picture("3840x2160", "1.5"), *h264)
+        ffmpeg("04-hevc-1080p.mp4", *picture("1920x1080"), *hevc, "-pix_fmt", "yuv420p")
+        ffmpeg("05-hevc-10bit-1080p.mp4", *picture("1920x1080"), *hevc, "-pix_fmt", "yuv420p10le")
+        ffmpeg(
+            "06-vp9-1080p.webm", *picture("1920x1080"),
+            "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "7", "-row-mt", "1", "-b:v", "6M", "-g", "30", "-pix_fmt", "yuv420p",
+        )
+        ffmpeg("07-av1-1080p.mp4", *picture("1920x1080"), *av1)
+        // In 4:4:4, which no ordinary card decodes: it has to be let go of and played by the CPU.
+        ffmpeg("08-h264-444.mp4", *picture("1280x720"), "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv444p", "-g", "30")
+
+        fun joined(name: String, extension: String, coder: Array<String>, vararg sizes: String) {
+            val parts = sizes.mapIndexed { i, size -> "part$i.$extension".also { ffmpeg(it, *picture(size, "1"), *coder) } }
+            val list = dir.resolve("parts.txt")
+            list.writeText(parts.joinToString("\n") { "file '$it'" })
+            ffmpeg(name, "-f", "concat", "-safe", "0", "-i", list.path, "-c", "copy")
+            (parts.map(dir::resolve) + list).forEach { it.delete() }
+        }
+        joined("09-h264-changes-size.mkv", "ts", h264, "640x360", "1280x720", "640x360", "1920x1080")
+        joined("10-av1-grows.mkv", "mkv", av1, "640x360", "1280x720", "1920x1080", "640x360")
+    }
+}
+
 val androidFixtures = tasks.register<AndroidFixtures>("androidFixtures") {
     outputDir.set(layout.buildDirectory.dir("generated/androidFixtures"))
 }
@@ -468,6 +519,90 @@ tasks.register<Exec>("nativeCheck") {
             fixtures.get().absolutePath,
         )
     }
+}
+
+// -- The graphics card check -------------------------------------------------------
+//
+// The program in src/jvmTest (dev.hivens.skinema.check.GpuCheck) as a folder
+// somebody without Java or ffmpeg unpacks and starts: the image, the clips, the
+// natives as they are on Central, and a page that says what it does. Built on
+// the system it is for, as every native image is. On Windows CI keeps the zip.
+
+val gpuCheckDir = layout.buildDirectory.dir("gpu-check")
+
+val gpuCheckClips = tasks.register<GpuCheckClips>("gpuCheckClips") {
+    group = "verification"
+    description = "Generate the clips the graphics card check decodes."
+    outputDir.set(gpuCheckDir.map { it.dir("clips") })
+}
+
+val gpuCheckBuild = tasks.register<Exec>("gpuCheckBuild") {
+    group = "verification"
+    description = "Build the graphics card check as a GraalVM native image."
+    dependsOn(tasks.named("jvmTestClasses"))
+    val classpath = nativeCheckClasspath
+    val image = gpuCheckDir.map { it.dir("image") }
+    val home = graalHome
+    val windows = windowsHost
+    // What the program calls in Windows beyond what the library's own metadata names.
+    val metadata = layout.projectDirectory.dir("src/gpuCheckImage")
+    inputs.files(classpath)
+    inputs.dir(metadata)
+    inputs.property("graalvmHome", home)
+    outputs.dir(image)
+    doFirst {
+        val folder = image.get().asFile.apply { mkdirs() }
+        (this as Exec).commandLine(
+            File(home.get(), if (windows) "bin/native-image.cmd" else "bin/native-image").absolutePath,
+            "--enable-native-access=ALL-UNNAMED",
+            "-H:+UnlockExperimentalVMOptions",
+            "-H:ConfigurationFileDirectories=" + metadata.asFile.absolutePath,
+            "-cp", classpath.asPath,
+            "-o", File(folder, "skinema-gpu-check").absolutePath,
+            "dev.hivens.skinema.check.GpuCheckKt",
+        )
+    }
+}
+
+// The bundle a consumer gets, from where a consumer gets it. The decode tier,
+// which is LGPL and carries its licences.
+val gpuCheckPlatform = when {
+    windowsHost -> "windows-x64"
+    System.getProperty("os.name").lowercase().contains("mac") -> "macos-arm64"
+    else -> "linux-x64"
+}
+val gpuCheckNatives = configurations.create("gpuCheckNatives") { isTransitive = false }
+dependencies { gpuCheckNatives("dev.hivens:skinema-natives:$nativesVersion:decode-$gpuCheckPlatform") }
+
+val gpuCheckFolder = tasks.register<Sync>("gpuCheckFolder") {
+    group = "verification"
+    description = "Lay out the graphics card check as it is handed to somebody."
+    into(gpuCheckDir.map { it.dir("skinema-gpu-check") })
+    from(gpuCheckBuild) { include("*.exe", "*.dll", "*.so", "*.dylib", "skinema-gpu-check") }
+    from(gpuCheckClips) { into("clips") }
+    val archives = objects.fileCollection().from(gpuCheckNatives)
+    from({ archives.map(::zipTree) }) {
+        include("dev/hivens/skinema/natives/**")
+        eachFile { path = (if ("/licenses/" in path) "licenses/" else "libs/") + name }
+        includeEmptyDirs = false
+    }
+    // An image made on Windows leans on Microsoft's runtime, which most
+    // machines have and a fresh one may not. The JDK carries the copies that
+    // may be handed on.
+    if (windowsHost) from(graalHome.map { "$it/bin" }) { include("vcruntime140*.dll", "msvcp140*.dll") }
+    from("src/gpuCheck")
+    val said = providers.gradleProperty("gpuCheckVersion").orElse("a local build")
+    inputs.property("version", said)
+    val versionFile = gpuCheckDir.map { it.file("skinema-gpu-check/version.txt") }
+    doLast { versionFile.get().asFile.writeText(said.get() + "\n") }
+}
+
+tasks.register<Zip>("gpuCheckZip") {
+    group = "verification"
+    description = "Pack the graphics card check into one file."
+    from(gpuCheckFolder) { into("skinema-gpu-check") }
+    destinationDirectory.set(gpuCheckDir)
+    archiveFileName.set("skinema-gpu-check-$gpuCheckPlatform.zip")
 }
 
 /**
