@@ -21,6 +21,10 @@ gap, seeks and laps find their place, and `durationNanos` is the length of all o
 it. For a stream of yours that is found out as it is read, so its duration grows
 while it plays. On the desktop. Android plays such a file as Media3 does.
 
+**The tags of an Ogg file are there.** Opus, Vorbis and FLAC in Ogg keep the title,
+the artist and the rest with the sound and not with the file, and `tags` was empty
+for them. A film in Ogg answers with the tags of its picture.
+
 ## [0.10.2] - 2026-12-27
 
 **`MediaInput.Apart`: a picture from one place with the sound from another.**
