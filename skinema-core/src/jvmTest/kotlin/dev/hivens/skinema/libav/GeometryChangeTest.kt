@@ -41,9 +41,9 @@ class GeometryChangeTest {
         dir.toFile().deleteRecursively()
     }
 
-    private fun clip(name: String, colour: String, size: String): Path = Fixtures.generate(
+    private fun clip(name: String, colour: String, size: String, frames: Int = 6): Path = Fixtures.generate(
         dir.resolve(name),
-        "-f", "lavfi", "-i", "color=c=$colour:size=$size:rate=10", "-t", "0.6",
+        "-f", "lavfi", "-i", "color=c=$colour:size=$size:rate=10", "-frames:v", "$frames",
         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-f", "mpegts",
     )
 
@@ -126,5 +126,42 @@ class GeometryChangeTest {
         assertTrue(redSeen > 0, "the first half must come back red")
         assertTrue(greenSeen > 0, "the second half must come back green at its own size")
         assertEquals(0, wrong, "no frame may come back the wrong colour for its size")
+    }
+
+    /**
+     * On a device a change of size ends one decoding context and starts
+     * another, and the pictures of the first may still be on their way out. An
+     * Intel driver asked for one of those after its context had gone read freed
+     * memory, and the process ended there. The reader is slow on purpose: a
+     * quick one takes each picture before the decoder reaches the change. And
+     * each stretch is longer than a decoder has threads to put ahead, or the
+     * threads never get as far as a change with pictures owed. Measured with
+     * the defect back: at twelve frames every run ended, at six none did.
+     *
+     * Asked of every machine, since without a device the two decodes are the
+     * same one and this costs a second. Where there is a device, a defect here
+     * is not a failed assertion but a test process that is gone.
+     */
+    @Test
+    fun `a device follows a stream through its changes of size`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeFormats()
+        val small = clip("small-device.ts", "red", "128x96", frames = 12)
+        val large = clip("large-device.ts", "lime", "192x144", frames = 12)
+        val mixed = dir.resolve("mixed-device.ts")
+        Files.newOutputStream(mixed).use { out ->
+            repeat(4) { for (part in listOf(small, large)) Files.newInputStream(part).use { it.copyTo(out) } }
+        }
+        fun decode(hardware: HwAccel, slowly: Boolean) = VideoDecoder.open(mixed, hardware).use { d ->
+            generateSequence { d.nextFrame(convert = false) }.map {
+                if (slowly) Thread.sleep(2)
+                d.convertLast(null)
+                Triple(it.width, it.height, it.ptsNanos)
+            }.toList()
+        }
+
+        val software = decode(HwAccel.OFF, slowly = false)
+        assertEquals(8, software.zipWithNext().count { (a, b) -> a.first != b.first } + 1, "the fixture is eight stretches")
+        repeat(3) { assertEquals(software, decode(HwAccel.AUTO, slowly = true)) }
     }
 }

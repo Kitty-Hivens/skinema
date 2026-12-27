@@ -29,6 +29,12 @@ class JavaSoundSink : PcmSink {
     @Volatile
     private var volume = 1f
 
+    // Set where the line has no gain control, which on JavaSound is any line
+    // wider than 16 bits or two channels, and so most of what a lossy codec
+    // decodes into. Owned by the audio thread.
+    private var sampleGain: SampleGain? = null
+    private var gainSliceBytes = 0
+
     // What the line's own counter gained from sound that was never played.
     //
     // The backend derives the position from what the Java layer handed over
@@ -93,6 +99,8 @@ class JavaSoundSink : PcmSink {
             line = fresh
             playedBias = 0L
         }
+        sampleGain = if (fresh.isControlSupported(FloatControl.Type.MASTER_GAIN)) null else SampleGain(format)
+        gainSliceBytes = (format.sampleRate / 100).coerceAtLeast(1) * format.bytesPerFrame
         applyVolume()
     }
 
@@ -114,6 +122,22 @@ class JavaSoundSink : PcmSink {
      */
     override fun write(data: ByteArray, offset: Int, length: Int) {
         val l = line ?: return
+        val gain = sampleGain
+        if (gain == null || gain.passes(volume)) {
+            writeFully(l, data, offset, length)
+            return
+        }
+        // In short slices, because a write can carry a second of sound and the
+        // volume is read once for each.
+        var at = 0
+        while (at < length) {
+            val n = minOf(gainSliceBytes, length - at)
+            writeFully(l, gain.apply(data, offset + at, n, volume), 0, n)
+            at += n
+        }
+    }
+
+    private fun writeFully(l: SourceDataLine, data: ByteArray, offset: Int, length: Int) {
         var written = 0
         while (written < length) {
             val n = l.write(data, offset + written, length - written)

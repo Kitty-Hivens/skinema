@@ -114,6 +114,9 @@ abstract class AndroidFixtures : DefaultTask() {
         srt.writeText("1\n00:00:00,000 --> 00:00:01,500\nHello\n\n2\n00:00:02,000 --> 00:00:04,000\nWorld\n\n")
         val long = dir.resolve("long-with-sound.mp4").path
         ffmpeg("subs.mkv", "-i", long, "-i", srt.path, "-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt", "-metadata:s:s:0", "language=eng")
+        // Neither a picture nor a sound: a container that opens and has nothing
+        // in it to play.
+        ffmpeg("only-subs.mkv", "-i", srt.path, "-c:s", "srt")
         // The three animated image formats, ten frames at 10 fps each, for the
         // Android frame source.
         val anim = arrayOf("-f", "lavfi", "-i", "testsrc2=s=160x120:r=10:d=1")

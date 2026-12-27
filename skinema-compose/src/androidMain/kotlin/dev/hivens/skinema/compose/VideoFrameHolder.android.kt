@@ -22,11 +22,14 @@ private fun DrawScope.drawBitmap(bitmap: Bitmap, dst: Rect) {
     )
 }
 
-private class HardwareFrame(private val frame: FrameBitmap) : DrawableFrame {
+private class HardwareFrame(private val frame: FrameBitmap, private val drawn: () -> Unit) : DrawableFrame {
     override val width: Int get() = frame.width
     override val height: Int get() = frame.height
 
-    override fun DrawScope.drawInto(dst: Rect) = drawBitmap(frame.bitmap, dst)
+    override fun DrawScope.drawInto(dst: Rect) {
+        drawBitmap(frame.bitmap, dst)
+        drawn()
+    }
 }
 
 /**
@@ -39,14 +42,38 @@ private class HardwareFrame(private val frame: FrameBitmap) : DrawableFrame {
  * on the GPU when the next draw is recorded; giving its image back then would
  * let the player draw the next picture into a buffer still being shown.
  */
-actual class VideoFrameHolder actual constructor() : AutoCloseable {
+actual class VideoFrameHolder actual constructor(@Suppress("UNUSED_PARAMETER") planes: Boolean) : AutoCloseable {
+
+    @Volatile
+    private var lastDrawnFrom: DrawnFrom? = null
+
+    actual val drawnFrom: DrawnFrom? get() = lastDrawnFrom
+
+    actual val planesFailure: Throwable? get() = null
+
+    internal actual val owesPicture: Boolean get() = false
+
+    // Whether a frame has been drawn since [frameForDraw] last looked. The
+    // drawing thread's own.
+    private var handedToDraw = false
+    private val noteDrawn = { handedToDraw = true }
 
     private val lock = Any()
     private var current: FrameBitmap? = null
     private var drawn: FrameBitmap? = null
     private var drawnBefore: FrameBitmap? = null
 
+    // Whether the player has been asked for what is on screen already. Read
+    // and written by the thread that updates.
+    private var askedForShown = false
+
     actual fun update(player: VideoPlayer): Boolean {
+        // The frame on screen went to the holder before this one, and a player
+        // that is paused has no other to give.
+        if (!askedForShown) {
+            askedForShown = true
+            player.offerAgain()
+        }
         val next = player.acquireFrameBitmap() ?: return false
         synchronized(lock) {
             val old = current
@@ -57,13 +84,17 @@ actual class VideoFrameHolder actual constructor() : AutoCloseable {
     }
 
     actual fun frameForDraw(): DrawableFrame? = synchronized(lock) {
+        if (handedToDraw) {
+            handedToDraw = false
+            lastDrawnFrom = DrawnFrom.HardwareImage
+        }
         val frame = current ?: return null
         if (frame !== drawn) {
             drawnBefore?.takeIf { it !== current && it !== drawn }?.close()
             drawnBefore = drawn
             drawn = frame
         }
-        HardwareFrame(frame)
+        HardwareFrame(frame, noteDrawn)
     }
 
     actual fun copyPixels(): RgbaPixels? = synchronized(lock) {

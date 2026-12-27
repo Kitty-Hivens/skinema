@@ -267,6 +267,9 @@ internal class SubtitlePipeline(
     /** Latest-wins overlay; null = nothing newer than what you hold. */
     fun acquire(): SubtitleOverlay? = buffer.acquire()
 
+    /** Has the next [acquire] answer with the overlay the last one did, for a reader that takes over from another. */
+    fun offerAgain() = buffer.offerAgain()
+
     fun seek(ptsNanos: Long) {
         // Nobody is left to read it. The player keeps this reference after
         // the thread fails closed -- a track that would not open, a corrupt
@@ -418,6 +421,7 @@ internal class SubtitlePipeline(
                 timeBaseDen = taken.stream.timeBaseDen
                 taken.codecpar
             }
+            is ResolvedInput.Apart -> throw LibavException("subtitles are read from the part they are in")
         }
 
         val decoder = Libav.avcodecFindDecoder(codecpar.get(JAVA_INT, LibavAbi.CodecParameters.CODEC_ID))

@@ -65,6 +65,10 @@ object LibavAbi {
     /** AVIOContext: only its buffer pointer is read, to free it after a custom-IO session. */
     object AvioContext {
         const val BUFFER = 8L
+
+        /** Behind an `unsigned long`, which is four bytes on Windows and eight elsewhere. */
+        val SEEKABLE: Long = if (Os.current() == Os.WINDOWS) 136L else 144L
+        const val AVIO_SEEKABLE_NORMAL = 1
     }
 
     object Stream {
@@ -103,6 +107,8 @@ object LibavAbi {
         const val SIZE = 32L
         const val STREAM_INDEX = 36L
         const val FLAGS = 40L
+        const val SIDE_DATA = 48L
+        const val SIDE_DATA_ELEMS = 56L
         const val DURATION = 64L
         const val SIZEOF = 104L
 
@@ -132,6 +138,7 @@ object LibavAbi {
 
         /** size_t; av_display_rotation_get reads 9 int32 and checks nothing. */
         const val SIZE = 8L
+        const val TYPE = 16L
         const val SIZEOF = 24L
     }
 
@@ -168,6 +175,8 @@ object LibavAbi {
      * hw_device_ctx hands the decoder its device.
      */
     object CodecContext {
+        const val CODEC_ID = 24L
+
         // -- M12 encode write fields --
         const val BIT_RATE = 56L
 
@@ -176,6 +185,13 @@ object LibavAbi {
 
         /** AVRational time_base (num at +0, den at +4): the unit of encoded pts. */
         const val TIME_BASE = 84L
+
+        /**
+         * AVRational pkt_timebase: the unit of the packets a decoder is given.
+         * Without it a decoder that leaves samples out at the start of a file
+         * leaves the time of the rest where it was.
+         */
+        const val PKT_TIMEBASE = 92L
 
         /** AVRational framerate: the encoder's rate-control hint. */
         const val FRAMERATE = 100L
@@ -207,6 +223,9 @@ object LibavAbi {
         /** AVPixelFormat (*get_format)(...): the hwaccel format-negotiation upcall. */
         const val GET_FORMAT = 192L
 
+        /** Which kind of threading the opened decoder runs on, [FF_THREAD_FRAME] among them. */
+        const val ACTIVE_THREAD_TYPE = 664L
+
         /**
          * void* reserved for the caller, untouched by libav and carried into
          * every worker context frame threading clones -- which is what makes
@@ -226,6 +245,26 @@ object LibavAbi {
         /** 9.1's own; 9.0 reports 864, for the reason FormatContext.SIZEOF gives. */
         const val SIZEOF = 872L
     }
+
+    /**
+     * AVCodecParserContext: what a parser read out of the last packet it was
+     * given. [WIDTH] and [HEIGHT] are zero and [FORMAT] is
+     * [AV_PIX_FMT_NONE] where the codec's parser does not say.
+     */
+    object CodecParserContext {
+        /** PARSER_FLAG_*, written before the first packet. */
+        const val FLAGS = 184L
+
+        /** 1 for a keyframe, 0 for none, -1 where the parser does not say. */
+        const val KEY_FRAME = 232L
+        const val WIDTH = 312L
+        const val HEIGHT = 316L
+        const val FORMAT = 328L
+        const val SIZEOF = 336L
+    }
+
+    /** AVCodecParserContext.flags: every packet is a whole picture, as a demuxer hands them out. */
+    const val PARSER_FLAG_COMPLETE_FRAMES = 1
 
     /** AVCodecHWConfig, walked by avcodec_get_hw_config to find a usable hwaccel. */
     object CodecHWConfig {
@@ -316,10 +355,19 @@ object LibavAbi {
         /** AVColorTransferCharacteristic; HDR is detected here (PQ=16, HLG=18). */
         const val COLOR_TRC = 288L
         const val COLORSPACE = 292L
+
+        /** AVChromaLocation: where a chroma sample sits among the luma samples it serves. */
+        const val CHROMA_LOCATION = 296L
         const val BEST_EFFORT_TIMESTAMP = 304L
+
+        /** AVBufferRef* to the [HwFramesContext] a hardware frame was drawn from. NULL on a software frame. */
+        const val HW_FRAMES_CTX = 328L
         const val CH_LAYOUT = 384L
         const val SIZEOF = 424L
     }
+
+    /** AVChannelLayout.order, its first field: a count of channels that says nothing of which. */
+    const val AV_CHANNEL_ORDER_UNSPEC = 0
 
     object ChannelLayout {
         const val NB_CHANNELS = 4L
@@ -334,6 +382,7 @@ object LibavAbi {
     const val AV_DISPOSITION_FORCED = 64
     const val AV_DISPOSITION_ATTACHED_PIC = 1024
     const val AV_DICT_IGNORE_SUFFIX = 2
+    const val AV_PKT_DATA_NEW_EXTRADATA = 1
     const val AV_PKT_DATA_DISPLAYMATRIX = 5
     const val SUBTITLE_BITMAP = 1
     const val SUBTITLE_TEXT = 2
@@ -400,6 +449,10 @@ object LibavAbi {
     /** NV12: the software layout uploaded into a hw surface for GPU encode (M13). */
     const val AV_PIX_FMT_NV12 = 23
 
+    /** av_hwframe_map flags: the mapping is read, and it is the surface itself and no copy of it. */
+    const val AV_HWFRAME_MAP_READ = 1
+    const val AV_HWFRAME_MAP_DIRECT = 8
+
     /** AVHWDeviceType selectors for av_hwdevice_ctx_create, per platform. */
     const val AV_HWDEVICE_TYPE_CUDA = 2
     const val AV_HWDEVICE_TYPE_VAAPI = 3
@@ -418,14 +471,26 @@ object LibavAbi {
     const val AV_PIX_FMT_YUV422P = 4
     const val AV_PIX_FMT_YUV444P = 5
     const val AV_PIX_FMT_GBRP = 71
+    const val AV_PIX_FMT_GBRP10LE = 75
+    const val AV_PIX_FMT_GBRP12LE = 135
     const val AV_PIX_FMT_RGB24 = 2
     const val AV_PIX_FMT_YUV420P = 0
+
+    /** Planar 4:2:0 whose samples use the full range, whatever the frame's own range field says. */
+    const val AV_PIX_FMT_YUVJ420P = 12
+
+    /** Its siblings in the other subsamplings, read for their range alone. See [usesFullRange]. */
+    const val AV_PIX_FMT_YUVJ422P = 13
+    const val AV_PIX_FMT_YUVJ444P = 14
+    const val AV_PIX_FMT_YUVJ440P = 32
+    const val AV_PIX_FMT_YUVJ411P = 138
     const val AV_PIX_FMT_YUVA420P = 33
 
     /** AVOutputFormat.flags: NOFILE skips avio_open; GLOBALHEADER moves extradata into the header. */
     const val AVFMT_NOFILE = 1
     const val AVFMT_GLOBALHEADER = 64
     const val AV_CODEC_FLAG_GLOBAL_HEADER = 0x400000
+    const val FF_THREAD_FRAME = 1
     const val AVIO_FLAG_WRITE = 2
 
     /** av_opt_set flag: also search a context's private child (codec) options -- crf, preset, ... */
@@ -453,6 +518,13 @@ object LibavAbi {
     const val AVCOL_SPC_BT2020_NCL = 9
     const val AVCOL_SPC_BT2020_CL = 10
     const val AVCOL_RANGE_JPEG = 2
+    const val AVCHROMA_LOC_UNSPECIFIED = 0
+    const val AVCHROMA_LOC_LEFT = 1
+    const val AVCHROMA_LOC_CENTER = 2
+    const val AVCHROMA_LOC_TOPLEFT = 3
+    const val AVCHROMA_LOC_TOP = 4
+    const val AVCHROMA_LOC_BOTTOMLEFT = 5
+    const val AVCHROMA_LOC_BOTTOM = 6
 
     /** HDR transfer characteristics -- the only triggers for the tone-mapper. */
     const val AVCOL_TRC_SMPTE2084 = 16
@@ -463,10 +535,16 @@ object LibavAbi {
     const val SWS_CS_SMPTE240M = 7
     const val SWS_CS_BT2020 = 9
     const val AVSEEK_FLAG_BACKWARD = 1
+    const val AV_CODEC_ID_MPEG2VIDEO = 2
+    const val AV_CODEC_ID_MJPEG = 7
+    const val AV_CODEC_ID_H264 = 27
     const val AV_CODEC_ID_VP8 = 139
 
     /** Was 167 on n8.1; the enum shifted under it in n9.0 (167 is now aic). */
     const val AV_CODEC_ID_VP9 = 166
+    const val AV_CODEC_ID_HEVC = 172
+    const val AV_CODEC_ID_AV1 = 222
+
     /**
      * FFmpeg's log levels. QUIET is what this library asks for by default
      * (ROADMAP trap 2), because a library must not write to a consumer's
@@ -487,6 +565,7 @@ object LibavAbi {
     const val AV_LOG_TRACE = 56
 
     const val AVERROR_EOF = -541478725
+    const val AVERROR_INVALIDDATA = -1094995529
 
     /**
      * av_find_best_stream found no stream of the requested type. Distinct

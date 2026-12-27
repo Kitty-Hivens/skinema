@@ -106,8 +106,10 @@ class FormatNegotiationTest {
         Fixtures.assumeDecodeEnvironment()
         Fixtures.assumeEncoder("ac3")
         val sink = FakePcmSink()
-        val pipeline = AudioPipeline(ResolvedInput.File(surround("floor.ac3")), sink)
+        // Before the pipeline exists, which opens the device on a thread it
+        // starts as it is built.
         sink.accepts = { it == PcmFormat.floor(it.sampleRate) }
+        val pipeline = AudioPipeline(ResolvedInput.File(surround("floor.ac3")), sink)
         try {
             assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS), "the floor must open")
             assertEquals(PcmFormat.floor(44_100), pipeline.activeFormat)

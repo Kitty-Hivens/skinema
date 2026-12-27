@@ -6,7 +6,9 @@
 Compose layout, on the desktop and on Android. It is the same code on both,
 visibility rules included. What differs is the frame it draws: on Android
 the player's hardware frames with no copy, through the shared
-`VideoFrameHolder`, where the desktop draws Skia images. See
+`VideoFrameHolder`, where the desktop draws a Skia image of the frame's RGBA,
+or the planes it was decoded into if you ask for that (see
+[Drawing from planes](#drawing-from-planes) below). See
 [android.md](android.md).
 
 ```kotlin
@@ -16,6 +18,7 @@ fun VideoSurface(
     modifier: Modifier = Modifier,
     scale: VideoScale = VideoScale.Cover,
     background: Color? = null,
+    planes: Boolean = false,
 )
 ```
 
@@ -67,6 +70,11 @@ It draws pixels and nothing else -- no spinner, no error glyph. Before the
 first frame and while the player is `Failed`, it draws nothing; put your own
 loading and fallback visuals around it, driven by `rememberPlayerState`
 (below).
+
+A surface can leave the layout and come back while its player lives on: a
+tab, a page of a pager, an Android activity made anew when the phone is
+turned. The one that comes back starts with the picture on screen and the
+subtitles on it, on a paused or an ended player as well.
 
 **One surface per player.** The mailbox hands each published frame to
 whichever reader polls first -- that single-reader rule is what makes the
@@ -160,10 +168,22 @@ while (running) {
 ```
 
 The count moves when a frame or a subtitle overlay is published, when a
-subtitle track is selected or dropped, when `state` changes, and when a
-`setSource` is refused. Read it
+subtitle track is selected or dropped, when `state` changes, when a file
+starts, when a `setSource` is refused, and when a next file is handed over,
+taken back or refused. Read it
 before you look at the player and wait with that reading, and nothing that
 happens in between is missed.
+
+A frame is handed out once, so a loop that takes over from another, in a
+window opened anew say, finds nothing to take on a paused player. It asks for
+the picture on screen before its first take:
+
+```kotlin
+player.offerAgain()             // once, with the loop before it done
+val frame = player.acquireFrame()
+```
+
+`VideoSurface` does this on its own, and so does a new `VideoFrameHolder`.
 
 A loop like this that stops when its window stops drawing is noticed by the
 player on its own: a mailbox that was being read and is not any more. If your
@@ -225,6 +245,108 @@ most.
 
 `update` answers `null` once `close` has run, which is what a raster
 already in flight when the surface goes away comes back with.
+
+### Drawing from planes
+
+```kotlin
+VideoSurface(player, planes = true)
+val frames = VideoFrameHolder(planes = true)   // for a painter of your own
+```
+
+On the desktop this takes a picture to the screen in the planes it was decoded
+into, and a shader makes the colour. A 4K60 file that drops frames as RGBA keeps
+up this way. It is off unless you ask, since it leans on the graphics driver more
+than an image does and has been seen on few of them. The surface's can be changed
+at any time, under a paused player too: it starts over with the picture on screen,
+and may miss a draw doing so. A holder keeps what it was made with. To change it
+under your own painter, stop updating the old one, make the new one and `update`
+it, which gives it the picture on screen, draw from it, and close the old one
+last. The player goes on as it was. A paused picture that is in RGBA already stays
+so until the player decodes another.
+
+A holder tells you how it is going:
+
+```kotlin
+frames.drawnFrom       // Rgba, Planes, or HardwareImage on Android, and null before the first draw
+frames.planesFailure   // what ended drawing from planes, null while nothing has
+```
+
+`Rgba` with no failure is ordinary: the first frames arrive that way, and so does
+every picture that is not eight-bit 4:2:0. After a failure the holder draws from
+RGBA for the rest of its life. One on the way in costs no picture. One in the draw
+itself leaves that draw empty, and your next `update` brings the picture back,
+which matters on a paused player: look at `planesFailure` after a draw, and call
+`update` if it has just appeared. `VideoSurface` does that itself.
+
+**What no holder can see is a driver that fails to build the shader.** Skia
+raises nothing for it and the picture is blank. So leave your users a switch.
+
+`drawnFrom` is one draw behind on purpose. A window records a drawing and hands
+it to the GPU after, so a frame counts as drawn once the next one begins.
+
+Any number of holders draw in one frame of a window. One holder is drawn in one
+place at a time, since a second `frameForDraw` in the same frame gives up what
+the first returned, and the memory behind it can be written again before the
+window gets to it.
+
+Without Compose, `VideoPlanesImage` is `VideoFrameImage` for a frame taken with
+`acquireFramePlanes` (see [video-player.md](video-player.md)). Each plane goes
+to Skia as a one-channel image and a shader turns the three into colour as it
+draws, so nothing converts the picture on the CPU and less than half the bytes
+cross: 12 MB for a 4K frame where the RGBA is 33.
+
+```kotlin
+val rgbaImage = VideoFrameImage()
+val planesImage = VideoPlanesImage()   // AutoCloseable, like the other
+// wherever you raster:
+player.acquireFramePlanes()?.let { f ->
+    val p = f.planes
+    if (p == null) {
+        rgbaImage.update(f.width, f.height, f.rgba)   // not eight-bit 4:2:0, so still RGBA
+        planesImage.clear()
+    } else {
+        planesImage.update(f.width, f.height, f.rgba, p.kr, p.kb, p.fullRange, p.chromaShiftX, p.chromaShiftY)
+        rgbaImage.clear()
+    }
+}
+// on the thread that draws:
+planesImage.frame?.draw(canvas, dst) ?: rgbaImage.image?.let { canvas.drawImageRect(it, dst) }
+```
+
+It takes the numbers rather than the `YuvPlanes` because `skinema-skiko` does
+not depend on `skinema-core`. Which kind of frame arrives can change with the
+file, a ten-bit one after an eight-bit one, so a consumer keeps both holders,
+draws whichever was fed last and calls `clear` on the other, which lets go of
+its memory. Update the new one before clearing the old, so that a draw in
+between finds a frame. `VideoFrameHolder` in `skinema-compose` is this pairing
+with the handover made safe against a draw on another thread, and is the
+thing to use from Compose.
+
+The borrow rule is the one above: `frame` is yours until your next read of
+`frame`, one read per draw. A frame kept past that is closed, and `draw`
+refuses it.
+
+One thing differs, and it matters to a renderer that records its drawing and
+rasterises the recording later, which is what Skiko's own window does. An RGBA
+image is a copy made for it. The planes of a frame live in three sets of
+buffers that `update` writes in turn, because memory taken fresh for every
+frame costs more than the copy into it, and a set is written again once
+neither the current frame nor the one the drawing thread took last draws from
+it. Skia keeps a recorded picture's memory alive but cannot keep it unchanged.
+So let each recording be drawn before you take the frame after it: one
+`update` per picture the window has drawn, which is how `VideoSurface` paces
+itself. A renderer that draws at once, straight to a surface, has nothing to
+arrange.
+
+Two limits. A picture has to fit one texture of the GPU, since a shader does
+not tile the way a plain image draw does: `VideoFrameHolder` takes a picture more
+than 8192 on a side as RGBA for that reason, and a consumer of its own does
+the same by calling `acquireFrame` for such a file. And the shader's colour
+goes to the destination as it is, where an RGBA image is converted from sRGB.
+The two agree on an sRGB destination, which every Compose window is.
+
+`-Dskinema.planes=true` or `false` outranks the parameter everywhere, for telling
+the two paths apart without a build.
 
 For subtitle overlays drawn this way, `SubtitleOverlayImage` turns the
 positioned patches from `player.acquireSubtitles()` into placed images, and it

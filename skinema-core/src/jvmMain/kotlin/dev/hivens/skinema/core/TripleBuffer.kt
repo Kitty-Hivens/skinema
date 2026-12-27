@@ -19,6 +19,11 @@ class TripleBuffer<T>(slotA: T, slotB: T, slotC: T) {
     private var readSlot = slotC
     private var fresh = false
 
+    // Whether [readSlot] is a slot somebody published, and whether it is to be
+    // handed out once more. See [offerAgain].
+    private var taken = false
+    private var again = false
+
     /** The producer's current scratch slot; mutate freely before [publish]. */
     var writing: T = writeSlot
         private set
@@ -39,11 +44,26 @@ class TripleBuffer<T>(slotA: T, slotB: T, slotC: T) {
      * since the previous acquire (keep using the last returned slot).
      */
     fun acquire(): T? = synchronized(lock) {
-        if (!fresh) return null
-        val freed = readSlot
-        readSlot = pendingSlot
-        pendingSlot = freed
-        fresh = false
+        if (fresh) {
+            val freed = readSlot
+            readSlot = pendingSlot
+            pendingSlot = freed
+            fresh = false
+            taken = true
+        } else if (!again) {
+            return null
+        }
+        again = false
         readSlot
+    }
+
+    /**
+     * Has the next [acquire] answer with the slot the last one did, unless a
+     * newer one is published by then. For a consumer that takes over from
+     * another: the slot is the one the producer stays out of, so what the
+     * other one was handed is still whole in it.
+     */
+    fun offerAgain() {
+        synchronized(lock) { again = taken }
     }
 }

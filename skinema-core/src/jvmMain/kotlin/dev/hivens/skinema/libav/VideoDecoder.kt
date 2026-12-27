@@ -17,14 +17,16 @@ import java.util.concurrent.atomic.AtomicBoolean
  * [nextFrame]. Best video stream only, blocking calls, software decode
  * unless a [HwAccel] policy asks otherwise -- and the RGBA that comes out
  * is the same either way, since a hardware frame is mapped back to system
- * memory here. The backing Arena is confined -- the thread that called
+ * memory here. The backing Arena is confined: the thread that called
  * [open] owns the session, which is the design intent (one decode thread).
+ * A player's own decoders come from [openMovable] instead, since it opens the
+ * file that plays next on a thread beside the one that will decode it.
  */
 actual class VideoDecoder private constructor(
     private val arena: Arena,
     private var fmtCtx: MemorySegment,
-    // Replaced once at most, when a decoder chosen for the device refuses the
-    // stream and decoding moves to [softwareFallback].
+    // Replaced when the pictures change shape under a device, and when decoding
+    // moves off the device. See [replaceContext].
     private var codecCtx: MemorySegment,
     private val packet: MemorySegment,
     private val frame: MemorySegment,
@@ -47,13 +49,13 @@ actual class VideoDecoder private constructor(
     // decoding back to the CPU on the first frame.
     private val hardware: HwAccel,
     // AVBufferRef* to the hw device this decoder owns, unref'd at close; NULL
-    // for software, and released early when decoding falls back to software.
+    // for software, and released early when the device is given up.
     private var hwDeviceCtx: MemorySegment,
     // The AVCodec decoding right now.
     private var decoder: MemorySegment,
-    // The decoder software decode would have used, when the one above was
-    // picked only because the device can drive it. Null otherwise.
-    private var softwareFallback: MemorySegment?,
+    // What a device was offered, for as long as it may be offered pictures.
+    // Null for plain software decode, and once the device is given up.
+    private var device: DeviceDecoding?,
     // The custom byte source backing this decoder (freed at close, after the
     // format context); null for a file-Path decoder.
     private val avioSource: AvioSource?,
@@ -91,14 +93,24 @@ actual class VideoDecoder private constructor(
      * it is hardware is not, and a report derived from the REQUEST rather
      * than from a frame is how a negotiation that never chose the GPU went
      * unnoticed for two months.
+     *
+     * Set as well when this decoder moves to software itself, because the
+     * device refused the pictures or stopped handing them back. See
+     * [moveDecodingToSoftware].
      */
     @Volatile
     private var hwFellBack = false
 
+    /**
+     * Read off every frame, since a stream can leave the device and come back:
+     * a stretch in a profile the device does not decode, between two that it
+     * does.
+     */
     private fun noteHwEngagement() {
-        if (hwPixFmt == LibavAbi.AV_PIX_FMT_NONE || hwFellBack) return
-        if (frame.get(JAVA_INT, LibavAbi.Frame.FORMAT) == hwPixFmt) return
-        hwFellBack = true
+        if (hwPixFmt == LibavAbi.AV_PIX_FMT_NONE) return
+        val inSoftware = !isOnDevice()
+        if (hwFellBack != inSoftware) hwFellBack = inSoftware
+        if (!inSoftware) return
         // REQUIRE says a file that cannot decode on the GPU fails, and until
         // now it could only say that at open time -- where the device
         // accepting the stream looks like success. The fallback avcodec takes
@@ -113,6 +125,13 @@ actual class VideoDecoder private constructor(
             )
         }
     }
+
+    /** Whether the last decoded frame is a surface of the device. */
+    private fun isOnDevice(): Boolean = hwPixFmt != LibavAbi.AV_PIX_FMT_NONE &&
+        frame.get(JAVA_INT, LibavAbi.Frame.FORMAT) == hwPixFmt &&
+        // Only a stand-in for a device has none of a pool to show for it, and
+        // that one is told from a software frame by the context it came from.
+        (forDevice || surfacePool() != null)
 
     /** Parks or unparks the lane a forward-only stream feeds this decoder from. Nothing for a demuxer of its own. */
     internal fun parkLane(parked: Boolean) {
@@ -130,135 +149,358 @@ actual class VideoDecoder private constructor(
      */
     internal fun lastFrameFormat(): Int = frame.get(JAVA_INT, LibavAbi.Frame.FORMAT)
 
+    /** How large the surface the last decoded frame lies in is, or null for a frame that is on no device. */
+    internal fun surfaceSize(): Pair<Int, Int>? = surfacePool()?.let {
+        it.get(JAVA_INT, LibavAbi.HwFramesContext.WIDTH) to it.get(JAVA_INT, LibavAbi.HwFramesContext.HEIGHT)
+    }
+
     /** Whether the decoder in use is the one FFmpeg names [name]. An AVCodec is otherwise opaque here. */
     internal fun usesDecoder(name: String): Boolean = Arena.ofConfined().use { a ->
         Libav.avcodecFindDecoderByName(a.allocateFrom(name)).address() == decoder.address()
     }
 
-    // Whether any frame has come out since the open. A decoder that has
-    // produced one has proven it can decode this stream, and a failure after
-    // that is a decode error rather than a refusal.
+    /** Whether the decoder in use hands packets to frame threads. See [decoderContext]. */
+    internal fun usesFrameThreads(): Boolean = codecCtx.reinterpret(LibavAbi.CodecContext.SIZEOF)
+        .get(JAVA_INT, LibavAbi.CodecContext.ACTIVE_THREAD_TYPE) and LibavAbi.FF_THREAD_FRAME != 0
+
+    // Whether the context in use was opened for the device, whatever it then
+    // turned out to do. See [decoderContext].
+    private var forDevice = device != null
+
+    // Whether any frame has come out of the context in use. Until one has,
+    // every packet it took is kept, and moving off the device costs nothing.
     private var frameSeen = false
 
     // References to the packets sent since the demuxer was last positioned,
-    // kept only while a device-picked decoder has yet to produce a frame:
+    // kept only while a context opened for a device has yet to produce a frame:
     // they are what a fallback hands the software decoder, so that nothing
     // has to be read twice. NULL-free, oldest first.
     private val heldPackets = ArrayDeque<MemorySegment>()
+
+    // A reference to the last packet sent, when that was a keyframe and the
+    // context is the device's. NULL otherwise. A device that refuses pictures
+    // part way through a stream does it on one of these, and it is where
+    // software decode can start on a source that cannot go back.
+    private var keyJustSent = MemorySegment.NULL
 
     // Set when more packets went in without a frame than [HELD_PACKET_LIMIT]
     // allows. The fallback is then off, since it could no longer start the
     // software decoder where the demuxer was positioned.
     private var heldOverflowed = false
 
-    // Packets a fallback still owes the software decoder, sent ahead of
-    // anything new from the demuxer. Oldest first.
+    // Packets the context in use is still owed, sent ahead of anything new
+    // from the demuxer. Oldest first.
     private val replayPackets = ArrayDeque<MemorySegment>()
 
+    // What the pictures of the stream are, read off the packets while a device
+    // may be offered them. Null where the codec needs no watching.
+    private val shapes: PictureShapeReader? = if (device != null) PictureShapeReader.of(codecParameters(), arena) else null
+
+    // What the context in use decodes, once it has been sent a keyframe.
+    private var shape: PictureShape? = null
+
+    // What the one after it will, while [changingContext]. Apart, because a
+    // seek in the middle of the change leaves the old context in place.
+    private var nextShape: PictureShape? = null
+
+    // Set while a context is giving out its last pictures because the next
+    // packet, which waits in [replayPackets], starts another shape.
+    private var changingContext = false
+
+    /** How many times the pictures changed shape and were given a context of their own. */
+    internal var contextChanges = 0
+        private set
+
+    // Where decoding stands, in the stream's own units: the last picture
+    // received, or what a seek asked for. Null where the picture had no time.
+    private var standsAt: Long? = nanosToPts(startTimeNanos, timeBaseNum, timeBaseDen)
+
+    // The time of the last picture received since the demuxer was positioned.
+    private var lastReceivedNanos: Long? = null
+
+    // Set when a software decoder took over part way: pictures up to this time
+    // were handed out already, and come again only because it had to start from
+    // a keyframe before them.
+    private var skipThroughNanos: Long? = null
+    private var lastSkippedNanos = Long.MIN_VALUE
+
+    // Set from such a takeover until the first picture. A decoder that starts
+    // between two keyframes answers every packet up to the next one with an
+    // error, and none of those is news.
+    private var settling = false
+
     private val packetScratch: MemorySegment by lazy { arena.allocate(ADDRESS) }
+
+    /** A packet of its own over the data of [packet], or NULL where there is no memory for one. */
+    private fun reference(packet: MemorySegment): MemorySegment {
+        val clone = Libav.avPacketClone(packet)
+        return if (clone == MemorySegment.NULL) clone else clone.reinterpret(LibavAbi.Packet.SIZEOF)
+    }
 
     private fun freePacket(p: MemorySegment) {
         packetScratch.set(ADDRESS, 0, p)
         Libav.avPacketFree(packetScratch)
     }
 
-    /** Drops what the fallback kept or still owes: the demuxer moved, so none of it is next any more. */
-    private fun dropPacketsInFlight() {
+    private fun forgetHeldPackets() {
         while (heldPackets.isNotEmpty()) freePacket(heldPackets.removeFirst())
+    }
+
+    private fun forgetKeyJustSent() {
+        if (keyJustSent != MemorySegment.NULL) freePacket(keyJustSent)
+        keyJustSent = MemorySegment.NULL
+    }
+
+    /** Drops what a fallback kept or is still owed: the demuxer moved, so none of it is next any more. */
+    private fun dropPacketsInFlight() {
+        forgetHeldPackets()
+        forgetKeyJustSent()
         while (replayPackets.isNotEmpty()) freePacket(replayPackets.removeFirst())
+        forgetLanding()
         heldOverflowed = false
+        changingContext = false
     }
 
     /** Keeps a reference to [sent] while a fallback may still need it. */
     private fun holdForFallback(sent: MemorySegment) {
-        if (softwareFallback == null || frameSeen || heldOverflowed) return
-        if (heldPackets.size >= HELD_PACKET_LIMIT) {
-            while (heldPackets.isNotEmpty()) freePacket(heldPackets.removeFirst())
+        if (!forDevice) return
+        forgetKeyJustSent()
+        if (!frameSeen && !heldOverflowed) {
+            // A clone that cannot be allocated is a fallback that cannot be
+            // made faithfully, which is the same state as too many packets.
+            val clone = if (heldPackets.size < HELD_PACKET_LIMIT) reference(sent) else MemorySegment.NULL
+            if (clone != MemorySegment.NULL) {
+                heldPackets.addLast(clone)
+                return
+            }
+            forgetHeldPackets()
             heldOverflowed = true
-            return
         }
-        val clone = Libav.avPacketClone(sent)
-        // A clone that cannot be allocated is a fallback that cannot be made
-        // faithfully, which is the same state as too many packets.
-        if (clone == MemorySegment.NULL) {
-            while (heldPackets.isNotEmpty()) freePacket(heldPackets.removeFirst())
-            heldOverflowed = true
-            return
-        }
-        heldPackets.addLast(clone)
+        if (isKeyPacket(sent)) keyJustSent = reference(sent)
     }
 
+    /** The stream's parameters, from whichever demuxer feeds this decoder. */
+    private fun codecParameters(): MemorySegment = lane?.codecpar
+        ?: streamAt(fmtCtx, streamIndex).get(ADDRESS, LibavAbi.Stream.CODECPAR).reinterpret(LibavAbi.CodecParameters.SIZEOF)
+
     /**
-     * Moves decoding to [softwareFallback] when the decoder picked for the
-     * device refused the stream before producing a single frame. True when
-     * it did, so the caller asks again, and false when this is not that case.
+     * Whether decoding goes on after the decoder answered with the error
+     * [ret]. False leaves the error to be raised.
      *
-     * The decoder picked for the device can be one with no software path of
-     * its own. FFmpeg's native AV1 decoder decodes only through a hwaccel, so
-     * when the hwaccel cannot initialise for a stream the device accepted (a
-     * GPU with no AV1 decode, a profile or a size the driver does not do),
-     * avcodec's usual answer of decoding on in software is not available and
-     * the first packet fails instead. AUTO promises the file plays either way,
-     * so it moves to the decoder software decode would have used and replays
-     * the packets the refused decoder was sent. Nothing is read again, so a
-     * source that cannot seek loses nothing. Measured on AV1 refused for
-     * 4:4:4, for a width past the driver's limit and after a seek: one packet
-     * sent, one replayed, every frame decoded from the first. REQUIRE promises
-     * the opposite and fails.
+     * A device refuses a stream it accepted in one of two places. Where the
+     * hwaccel cannot initialise (a GPU with no AV1 decode, a profile or a size
+     * the driver does not do), avcodec asks for a format again and decodes on
+     * in software inside the same decoder. That needs a decoder with a
+     * software path, and FFmpeg's native AV1 decoder has none: it decodes only
+     * through a hwaccel, and its first packet fails instead. Where the hwaccel
+     * does initialise and the device then refuses the pictures, avcodec has no
+     * answer for any decoder, since as far as it can tell the hwaccel works,
+     * and every packet comes back as an error. Measured on an Intel Iris Xe
+     * over VAAPI with a 4:4:4 JPEG: the driver takes the stream and answers
+     * each picture with an invalid parameter, which arrives here as an I/O
+     * error on the packet.
      *
-     * The replacement is built and opened before the old context goes, so a
-     * failure here leaves the decoder as it was rather than holding no context.
+     * AUTO promises the file plays either way, so it moves to the decoder
+     * software decode uses, which in the second case is the same decoder with
+     * no device behind it. Before the first frame that decoder is sent the
+     * packets the refused one took, so nothing is read again and a source that
+     * cannot seek loses nothing. Later on it takes over where decoding stands.
+     * See [takeOverInSoftware]. A stream that is damaged rather than refused
+     * fails there as it does with no device at all. REQUIRE promises the
+     * opposite and fails.
      */
-    private fun fellBackToSoftware(ret: Int): Boolean {
-        val software = softwareFallback ?: return false
-        if (frameSeen || heldOverflowed) return false
+    private fun decodesOnAfter(ret: Int): Boolean {
+        val offered = device
+        if (!forDevice || offered == null) return settling
         if (hardware == HwAccel.REQUIRE) {
             throw LibavException(
                 "the device opened but could not decode this stream (HwAccel.REQUIRE): ${Libav.errorText(ret)} ($ret)",
             )
         }
-        moveDecodingToSoftware(software)
-        while (heldPackets.isNotEmpty()) replayPackets.addLast(heldPackets.removeFirst())
+        if (frameSeen || heldOverflowed) takeOverInSoftware(offered.software) else startOverInSoftware(offered.software)
         return true
     }
 
     /**
-     * Rebuilds the session on [software] and lets the device go, keeping the
-     * demuxer and every buffer where they are.
+     * Opens the decoder in use again with no device, when its first frame
+     * shows that it decodes in software: avcodec asked for a format again
+     * without the hardware entry and carried on by itself. True when it did,
+     * and that frame comes again from the new context. It stays the same
+     * decoder, since this one has shown it can decode the stream.
      *
-     * The replacement is built and opened before the old context goes, so a
-     * failure here leaves the decoder as it was rather than holding no context.
-     *
-     * Shared by the two ways decoding can end up on the CPU after a device had
-     * it. Before the first frame the caller replays the packets the refused
-     * decoder was sent, so nothing is read twice. Mid-stream there is nothing
-     * to replay: the frames already shown stay shown, and decoding carries on
-     * from wherever the demuxer stands, which costs the pictures still inside
-     * the old context and no more.
+     * The frame is a good one and so would the rest be. What is wrong with
+     * them is their cost, because a context opened for a device has no frame
+     * threads (see [decoderContext]). Measured on 1080p H.264 in 4:4:4 over
+     * eight cores, staying in it takes two to three and a half times as long.
+     * Only before the first frame of a context is out, while every packet it
+     * took is still held.
      */
-    private fun moveDecodingToSoftware(software: MemorySegment) {
-        val codecpar = lane?.codecpar ?: streamAt(fmtCtx, streamIndex).get(ADDRESS, LibavAbi.Stream.CODECPAR)
-            .reinterpret(LibavAbi.CodecParameters.SIZEOF)
-        val replacement = decoderContext(arena, software, codecpar)
-        val opened = Libav.avcodecOpen2(replacement, software)
-        if (opened < 0) {
-            packetScratch.set(ADDRESS, 0, replacement)
-            Libav.avcodecFreeContext(packetScratch)
-            Libav.checkAv(opened, "avcodec_open2(software fallback)")
+    private fun leftTheDevice(): Boolean {
+        if (!forDevice || isOnDevice()) return false
+        // REQUIRE has an answer of its own to such a frame. See [noteHwEngagement].
+        if (hardware == HwAccel.REQUIRE || heldOverflowed) return false
+        startOverInSoftware(decoder)
+        return true
+    }
+
+    /** Moves to [software] and owes it every packet the decoder before it was sent. */
+    private fun startOverInSoftware(software: MemorySegment) {
+        moveDecodingToSoftware(software)
+        while (heldPackets.isNotEmpty()) replayPackets.addFirst(heldPackets.removeLast())
+    }
+
+    /**
+     * Moves to [software] with pictures already handed out, and has it carry
+     * on after the last of them.
+     *
+     * A decoder can only start from a keyframe. A source that can seek goes
+     * back to the one before, and what is decoded again up to where the stream
+     * stood is not handed out a second time. A source that reads forward only
+     * starts from the packet the device refused, where that was a keyframe, and
+     * otherwise from the next one, which loses the pictures up to it.
+     */
+    private fun takeOverInSoftware(software: MemorySegment, deviceLost: Boolean = false) {
+        moveDecodingToSoftware(software, deviceLost)
+        settling = true
+        skipThroughNanos = lastReceivedNanos
+        lastSkippedNanos = Long.MIN_VALUE
+        val from = standsAt
+        if (from != null && canSeek()) {
+            val pending = ArrayList(replayPackets)
+            replayPackets.clear()
+            if (land(from) >= 0) {
+                pending.forEach(::freePacket)
+                forgetHeldPackets()
+                forgetKeyJustSent()
+                heldOverflowed = false
+                changingContext = false
+                return
+            }
+            replayPackets.addAll(pending)
         }
-        packetScratch.set(ADDRESS, 0, codecCtx)
-        Libav.avcodecFreeContext(packetScratch)
-        codecCtx = replacement
-        decoder = software
-        softwareFallback = null
+        forgetHeldPackets()
+        if (changingContext) shape = nextShape
+        changingContext = false
+        if (keyJustSent != MemorySegment.NULL) replayPackets.addFirst(keyJustSent)
+        keyJustSent = MemorySegment.NULL
+    }
+
+    /** Whether the demuxer is this decoder's own and its bytes can be gone back to. */
+    private fun canSeek(): Boolean {
+        if (lane != null) return false
+        val pb = fmtCtx.get(ADDRESS, LibavAbi.FormatContext.PB)
+        if (pb == MemorySegment.NULL) return false
+        val seekable = pb.reinterpret(LibavAbi.AvioContext.SEEKABLE + Int.SIZE_BYTES).get(JAVA_INT, LibavAbi.AvioContext.SEEKABLE)
+        return seekable and LibavAbi.AvioContext.AVIO_SEEKABLE_NORMAL != 0
+    }
+
+    /** Whether the frame just received was handed out before a takeover. Ends the takeover with the first that was not. */
+    private fun handedOutBefore(): Boolean {
+        settling = false
+        val through = skipThroughNanos ?: return false
+        val at = framePtsNanos
+        // Times that run backwards are another stretch of the stream, whatever
+        // they say about this one, and a picture without a time says nothing.
+        if (timestampOf(frame) != null && at in lastSkippedNanos..through) {
+            lastSkippedNanos = at
+            return true
+        }
+        skipThroughNanos = null
+        return false
+    }
+
+    /**
+     * Lets the device go from the pictures ahead and rebuilds the session on
+     * [software], keeping the demuxer and every buffer where they are. The
+     * device itself is kept only to be offered pictures of another shape, which
+     * takes a codec whose shapes are read, and not when [deviceLost].
+     */
+    private fun moveDecodingToSoftware(software: MemorySegment, deviceLost: Boolean = false) {
+        replaceContext(software, forDevice = false)
         hwFellBack = true
-        draining = false
-        // The device has nothing left to decode here. The context that used it
-        // released its own reference as it was freed.
+        if (deviceLost || shapes == null) giveUpDevice()
+    }
+
+    private fun giveUpDevice() {
+        device = null
+        // The context that used it released its own reference as it was freed.
         if (hwDeviceCtx != MemorySegment.NULL) {
             packetScratch.set(ADDRESS, 0, hwDeviceCtx)
             Libav.avBufferUnref(packetScratch)
             hwDeviceCtx = MemorySegment.NULL
+        }
+    }
+
+    /**
+     * Puts a new context on [next] in place of the one in use. It is built and
+     * opened before the old one goes, so a failure here leaves the decoder as
+     * it was rather than holding no context.
+     */
+    private fun replaceContext(next: MemorySegment, forDevice: Boolean) {
+        val replacement = decoderContext(next, codecParameters(), forDevice)
+        try {
+            if (forDevice) checkNotNull(device).wire(replacement, hwDeviceCtx)
+            Libav.checkAv(Libav.avcodecOpen2(replacement, next), "avcodec_open2(replacement)")
+        } catch (t: Throwable) {
+            packetScratch.set(ADDRESS, 0, replacement)
+            Libav.avcodecFreeContext(packetScratch)
+            throw t
+        }
+        packetScratch.set(ADDRESS, 0, codecCtx)
+        Libav.avcodecFreeContext(packetScratch)
+        codecCtx = replacement
+        decoder = next
+        this.forDevice = forDevice
+        draining = false
+    }
+
+    /**
+     * Whether [packet] starts pictures of another shape than the context in use
+     * was made for, while there is a device to offer them to.
+     */
+    private fun changesShape(packet: MemorySegment): Boolean {
+        if (device == null) return false
+        val started = shapes?.startedBy(packet) ?: return false
+        val before = shape
+        if (before == null || (started == before && !bringsNewHeaders(packet))) {
+            shape = started
+            return false
+        }
+        nextShape = started
+        return true
+    }
+
+    /**
+     * Has the context in use give out what it still holds, and keeps [next] for
+     * the one that comes after it. See [PictureShapeReader] for what goes wrong
+     * on a device otherwise. The new context is offered to the device again,
+     * also where the last one had moved to software, so each stretch of a
+     * stream is treated as a file of its own would be.
+     */
+    private fun finishContextBefore(next: MemorySegment) {
+        val kept = reference(next)
+        if (kept == MemorySegment.NULL) throw LibavException("av_packet_clone returned NULL")
+        replayPackets.addLast(kept)
+        changingContext = true
+        draining = true
+        Libav.checkAv(Libav.avcodecSendPacket(codecCtx, MemorySegment.NULL), "avcodec_send_packet(flush)")
+    }
+
+    /** The other half: the context has given out its last picture, and the next takes its place. */
+    private fun startContextAfter() {
+        changingContext = false
+        shape = nextShape
+        forgetHeldPackets()
+        forgetKeyJustSent()
+        heldOverflowed = false
+        frameSeen = false
+        contextChanges++
+        val offered = checkNotNull(device)
+        try {
+            replaceContext(offered.decoder, forDevice = true)
+        } catch (t: LibavException) {
+            if (hardware == HwAccel.REQUIRE) throw t
+            moveDecodingToSoftware(offered.software)
         }
     }
 
@@ -278,38 +520,42 @@ actual class VideoDecoder private constructor(
     private var draining = false
 
     // Hardware decode: when [hwPixFmt] is set, decoded frames land in GPU
-    // memory and are downloaded into this reused frame before conversion;
+    // memory and are brought down into this reused frame before conversion;
     // allocated on the first hw frame.
     private var swFrame = MemorySegment.NULL
 
-    // swscale state, (re)built lazily on the first frame and on any
-    // mid-stream geometry/format change.
-    private var swsCtx = MemorySegment.NULL
-    private var swsWidth = 0
-    private var swsHeight = 0
-    private var swsFormat = Int.MIN_VALUE
-    private var swsColorspace = Int.MIN_VALUE
-    private var swsRange = Int.MIN_VALUE
-    /**
-     * Holds the buffers whose size is the current geometry's, so they can be
-     * released when it changes. The session arena cannot free one segment, and
-     * these were taken from it: a stream that switches resolution -- MPEG-TS,
-     * an adaptive segment boundary -- kept every buffer it had ever used for
-     * the life of the decoder, several megabytes a switch and no ceiling. That
-     * ends as a native out-of-memory, which arrives as a killed process rather
-     * than an exception something could catch.
-     */
-    private var swsArena = Arena.ofConfined()
-    private var dstData = MemorySegment.NULL
-    private var dstStride = MemorySegment.NULL
-    private var rgbaNative = MemorySegment.NULL
-    private var rgbaHeap = ByteArray(0)
+    // Mapping is asked of VAAPI alone. It is the one device this was measured
+    // and its pictures compared on, D3D11 cannot map, and VideoToolbox's
+    // transfer is a mapping and a copy already.
+    private val download = HwDownload(mayMap = hwPixFmt == LibavAbi.AV_PIX_FMT_VAAPI)
+
+    // How the picture in [swFrame] came down. Null for one decoded in software.
+    private var broughtDownBy: HwDownload.Way? = null
+
+    // Every picture that is not tone-mapped reaches RGBA through this.
+    private val rgba = RgbaConverter()
+
+    // A picture handed out in its planes goes through this instead. See
+    // [planeBytesOfLast].
+    private val planeCopier = PlaneCopier()
+
+    // What the planes of the last conversion mean, null when it made RGBA.
+    private var planesConverted: YuvPlanes? = null
+
+    // One description for a stream of frames alike.
+    private val planeDescriptions = PlaneDescriptions()
+
+    // The picture shape that last broke the promise [planeBytesOfLast] made.
+    private val refusedPlanes = RefusedPlanes()
+
+    // Whether the last conversion kept planes. See [convertCurrentFrame].
+    private var keptPlanes = false
 
     // HDR (PQ/HLG) path: a parallel swscale context outputs 16-bit RGBA64
     // so the transfer is inverted before 8-bit quantization, then a pure-
     // Kotlin ToneMapper writes the SDR 8-bit result into its OWN hdrOutHeap
-    // -- never the SDR rgbaHeap, whose size ensureSws caches and early-
-    // returns on (a shared buffer would mis-size a later SDR frame). Built
+    // -- never the array [rgba] keeps, whose size it caches and returns
+    // early on (a shared buffer would mis-size a later SDR frame). Built
     // lazily on the first HDR frame; hdrFallback latches the SDR path if the
     // 16-bit context cannot be created.
     private var hdrCtx = MemorySegment.NULL
@@ -320,7 +566,7 @@ actual class VideoDecoder private constructor(
     private var hdrRange = Int.MIN_VALUE
     private var hdrTrc = Int.MIN_VALUE
     /** The same, for the tone-mapping path's own geometry-sized buffers. */
-    private var hdrArena = Arena.ofConfined()
+    private var hdrArena: Arena? = null
     private var hdrNative = MemorySegment.NULL
     private var hdrDstData = MemorySegment.NULL
     private var hdrDstStride = MemorySegment.NULL
@@ -340,9 +586,13 @@ actual class VideoDecoder private constructor(
             when (val ret = Libav.avcodecReceiveFrame(codecCtx, frame)) {
                 0 -> {
                     if (!frameSeen) {
+                        if (leftTheDevice()) continue
                         frameSeen = true
-                        while (heldPackets.isNotEmpty()) freePacket(heldPackets.removeFirst())
+                        forgetHeldPackets()
                     }
+                    placePicture()
+                    if (handedOutBefore()) continue
+                    noteWhereDecodingStands()
                     noteFrameEnd()
                     noteHwEngagement()
                     if (!convert) return metadataOnlyFrame()
@@ -360,17 +610,71 @@ actual class VideoDecoder private constructor(
                 }
                 LibavAbi.AVERROR_EAGAIN -> feedOnePacket()
                 LibavAbi.AVERROR_EOF -> {
+                    if (changingContext) {
+                        startContextAfter()
+                        continue
+                    }
                     if (observedDuration == null && lastFrameEndNanos > 0) {
                         observedDuration = lastFrameEndNanos
                     }
                     return null
                 }
-                else -> if (!fellBackToSoftware(ret)) Libav.checkAv(ret, "avcodec_receive_frame")
+                else -> if (!decodesOnAfter(ret)) Libav.checkAv(ret, "avcodec_receive_frame")
             }
         }
     }
 
     actual override fun convertLast(target: ByteArray?): RgbaFrame = convertCurrentFrame(target)
+
+    /**
+     * How many bytes the planes of the most recent [nextFrame] result take, or
+     * zero when that picture has to become RGBA: anything but eight-bit 4:2:0,
+     * and HDR, which is tone-mapped on its way there.
+     *
+     * Reads no pixels. A picture still on a device is judged by the layout its
+     * pool holds it in, so asking costs no download. That judgement can be
+     * wrong, and then [convertLastToPlanes] answers with RGBA: the shape it
+     * was wrong about is remembered, and zero is the answer for it from then
+     * on.
+     */
+    internal fun planeBytesOfLast(): Int {
+        val format = systemMemoryFormat()
+        if (!keepsPlanes(format) || isHdrTransfer(frame.get(JAVA_INT, LibavAbi.Frame.COLOR_TRC))) return 0
+        val width = frame.get(JAVA_INT, LibavAbi.Frame.WIDTH)
+        val height = frame.get(JAVA_INT, LibavAbi.Frame.HEIGHT)
+        if (refusedPlanes.covers(format, width, height)) return 0
+        return YuvPlanes.byteCount(width, height)
+    }
+
+    /**
+     * [convertLast] for a consumer that draws from planes: the picture is
+     * copied into [target] as [YuvPlanes] lays it out, unconverted, and
+     * [planesOfLastConversion] says what the samples mean.
+     *
+     * [target] holds [planeBytesOfLast] bytes. Where the picture turns out to
+     * need RGBA after all (a device that brought it down in a layout its pool
+     * did not name) the result is RGBA in a buffer of this decoder's, as
+     * [convertLast] answers a target of the wrong size, and
+     * [planesOfLastConversion] is null.
+     */
+    internal fun convertLastToPlanes(target: ByteArray): RgbaFrame = convertCurrentFrame(target, keepPlanes = true)
+
+    /** What the bytes of the last conversion are: null for RGBA. */
+    internal fun planesOfLastConversion(): YuvPlanes? = planesConverted
+
+    /** The layout the decoded frame has in system memory, or will have once it is brought down from a device. */
+    private fun systemMemoryFormat(): Int {
+        if (!isOnDevice()) return frame.get(JAVA_INT, LibavAbi.Frame.FORMAT)
+        return surfacePool()?.get(JAVA_INT, LibavAbi.HwFramesContext.SW_FORMAT) ?: LibavAbi.AV_PIX_FMT_NONE
+    }
+
+    /** The pool the decoded frame's surface was drawn from, or null for a frame that has none. */
+    private fun surfacePool(): MemorySegment? {
+        val pool = frame.get(ADDRESS, LibavAbi.Frame.HW_FRAMES_CTX)
+        if (pool == MemorySegment.NULL) return null
+        return pool.reinterpret(LibavAbi.BufferRef.SIZEOF).get(ADDRESS, LibavAbi.BufferRef.DATA)
+            .reinterpret(LibavAbi.HwFramesContext.SIZEOF)
+    }
 
     /**
      * The frame's A53 payload, copied out because the frame owns it and the
@@ -392,6 +696,40 @@ actual class VideoDecoder private constructor(
         return data.reinterpret(size).toArray(JAVA_BYTE)
     }
 
+    // When the picture before this one was shown and for how long, since the
+    // demuxer was positioned. What a picture without a time is placed by.
+    private var previousPtsNanos: Long? = null
+    private var previousStepNanos = 0L
+
+    // When the picture just received is shown. See [placePicture].
+    private var framePtsNanos = 0L
+
+    /**
+     * Settles when the picture just received is shown. Mostly it says so. Some
+     * carry no time, the last ones of an MPEG program stream and of an AVI with
+     * reordered pictures among them, and those come right behind the one before.
+     * Taken for zero, they were late by the whole file and never shown.
+     */
+    private fun placePicture() {
+        val stated = timestampOf(frame)?.let(::normalised)
+        val before = previousPtsNanos
+        val at = stated ?: before?.plus(previousStepNanos) ?: 0L
+        val duration = frame.get(JAVA_LONG, LibavAbi.Frame.DURATION)
+        if (duration > 0) {
+            previousStepNanos = ptsToNanos(duration, timeBaseNum, timeBaseDen)
+        } else if (before != null && at > before) {
+            previousStepNanos = at - before
+        }
+        previousPtsNanos = at
+        framePtsNanos = at
+    }
+
+    /** Kept for a software decoder that may have to take over from here. */
+    private fun noteWhereDecodingStands() {
+        standsAt = timestampOf(frame)
+        lastReceivedNanos = if (standsAt == null) null else framePtsNanos
+    }
+
     /**
      * Where the frame just received stops being shown. Read off the frame
      * rather than inferred from the gap to the next one, because the last
@@ -400,7 +738,7 @@ actual class VideoDecoder private constructor(
      */
     private fun noteFrameEnd() {
         val d = frame.get(JAVA_LONG, LibavAbi.Frame.DURATION)
-        val end = currentPtsNanos(frame) + if (d > 0) ptsToNanos(d, timeBaseNum, timeBaseDen) else 0L
+        val end = framePtsNanos + if (d > 0) ptsToNanos(d, timeBaseNum, timeBaseDen) else 0L
         if (end > lastFrameEndNanos) lastFrameEndNanos = end
     }
 
@@ -413,7 +751,7 @@ actual class VideoDecoder private constructor(
     private fun metadataOnlyFrame(): RgbaFrame = RgbaFrame(
         width = frame.get(JAVA_INT, LibavAbi.Frame.WIDTH),
         height = frame.get(JAVA_INT, LibavAbi.Frame.HEIGHT),
-        ptsNanos = currentPtsNanos(frame),
+        ptsNanos = framePtsNanos,
         rgba = NO_PIXELS,
     )
 
@@ -444,6 +782,10 @@ actual class VideoDecoder private constructor(
 
     private fun seekToUnit(ts: Long) {
         dropPacketsInFlight()
+        standsAt = ts
+        lastReceivedNanos = null
+        previousPtsNanos = null
+        skipThroughNanos = null
         val shared = lane
         if (shared != null) {
             // A forward-only stream cannot go back. What a reposition can still
@@ -456,12 +798,100 @@ actual class VideoDecoder private constructor(
             draining = false
             return
         }
-        val seeked = Libav.avSeekFrame(fmtCtx, streamIndex, ts, LibavAbi.AVSEEK_FLAG_BACKWARD)
-        avioSource?.throwIfFailed() // a source error inside the seek upcall, as itself
-        Libav.checkAv(seeked, "av_seek_frame")
+        Libav.checkAv(land(ts), "av_seek_frame")
         Libav.avcodecFlushBuffers(codecCtx)
+        settling = false
         draining = false
-        restartStage = 0
+    }
+
+    // The keyframe a seek landed on, read to see that it was one, and next in
+    // line ahead of the demuxer. NULL when there is none.
+    private var landedOn = MemorySegment.NULL
+
+    private fun forgetLanding() {
+        if (landedOn != MemorySegment.NULL) freePacket(landedOn)
+        landedOn = MemorySegment.NULL
+    }
+
+    /**
+     * Positions the demuxer at a keyframe at or before [ts]: what
+     * av_seek_frame is asked for with AVSEEK_FLAG_BACKWARD and does not always
+     * do. Negative where the demuxer refuses the seek itself.
+     *
+     * MPEG-TS lands on whatever packet is there, and decoding then starts at
+     * the next keyframe, after the target: a lap of a looping file lost its
+     * beginning, and a seek past the last keyframe found nothing. An mp4 is
+     * searched by the time a picture is decoded at, which for a keyframe with
+     * pictures shown before it comes ahead of its own, so a target between the
+     * two got that keyframe as well. So the packet landed on is read and
+     * looked at, and a landing that is not one is followed by an earlier one.
+     */
+    private fun land(ts: Long): Int {
+        var at = ts
+        var back = nanosToPts(LANDING_STEP_NANOS, timeBaseNum, timeBaseDen).coerceAtLeast(1)
+        val start = nanosToPts(startTimeNanos, timeBaseNum, timeBaseDen)
+        // The first picture is decoded some pictures ahead of being shown, and
+        // it is by that time that a container may be searched.
+        val ahead = nanosToPts(BEFORE_THE_START_NANOS, timeBaseNum, timeBaseDen)
+        while (true) {
+            forgetLanding()
+            restartStage = 0
+            val seeked = Libav.avSeekFrame(fmtCtx, streamIndex, at, LibavAbi.AVSEEK_FLAG_BACKWARD)
+            avioSource?.throwIfFailed() // a source error inside the seek upcall, as itself
+            // An earlier place refused leaves the first one, which was not.
+            if (seeked < 0) return if (at == ts) seeked else Libav.avSeekFrame(fmtCtx, streamIndex, ts, LibavAbi.AVSEEK_FLAG_BACKWARD)
+            // Nothing comes before the start, so what is there is it.
+            if (at < start) return seeked
+            val missed = missedBy(ts) ?: return seeked
+            at = if (missed < at) missed else (at - back).also { back *= 2 }
+            if (at < start) at = minOf(at, start - ahead)
+        }
+    }
+
+    /**
+     * Reads up to the keyframe the demuxer stands before. Null where that is at
+     * or before [ts], and it is then in [landedOn]. Otherwise a place to look
+     * from next: right before the keyframe the demuxer went straight to, or
+     * [ts] itself where there was none to go by.
+     */
+    private fun missedBy(ts: Long): Long? {
+        var first = true
+        while (true) {
+            if (Libav.avReadFrame(fmtCtx, packet) < 0) {
+                avioSource?.throwIfFailed()
+                return ts
+            }
+            if (!decodablePacket(packet, streamIndex)) {
+                Libav.avPacketUnref(packet)
+                continue
+            }
+            val pts = packet.get(JAVA_LONG, LibavAbi.Packet.PTS)
+            val dts = packet.get(JAVA_LONG, LibavAbi.Packet.DTS)
+            val shown = if (pts != LibavAbi.AV_NOPTS_VALUE) pts else dts
+            val decoded = if (dts != LibavAbi.AV_NOPTS_VALUE) dts else pts
+            // A container without times has nothing to be held against.
+            if (shown == LibavAbi.AV_NOPTS_VALUE || (isKeyPacket(packet) && shown <= ts)) {
+                landedOn = reference(packet)
+                Libav.avPacketUnref(packet)
+                if (landedOn == MemorySegment.NULL) throw LibavException("av_packet_clone returned NULL")
+                return null
+            }
+            val key = isKeyPacket(packet)
+            Libav.avPacketUnref(packet)
+            if (key || decoded > ts) return if (key && first) minOf(shown, decoded) - 1 else ts
+            first = false
+        }
+    }
+
+    /** The next packet of the stream's demuxer, or of the lane: 0, or what av_read_frame answers. */
+    private fun readPacket(): Int {
+        val landed = landedOn
+        if (landed != MemorySegment.NULL) {
+            Libav.avPacketMoveRef(packet, landed)
+            forgetLanding()
+            return 0
+        }
+        return lane?.take(packet) ?: Libav.avReadFrame(fmtCtx, packet)
     }
 
     /**
@@ -572,12 +1002,14 @@ actual class VideoDecoder private constructor(
             // A full decoder takes it on the next ask, once a frame has left.
             if (sent == LibavAbi.AVERROR_EAGAIN) return
             replayPackets.removeFirst()
+            holdForFallback(owed)
             freePacket(owed)
+            if (sent < 0 && decodesOnAfter(sent)) return
             Libav.checkAv(sent, "avcodec_send_packet(replay)")
             return
         }
         while (true) {
-            val ret = lane?.take(packet) ?: Libav.avReadFrame(fmtCtx, packet)
+            val ret = readPacket()
             // A seek to the start that found nothing to read gets two
             // escapes, cheapest first: rewind the byte stream, then replace
             // the demuxer. Each is tried once, so a demuxer that seeks
@@ -616,18 +1048,73 @@ actual class VideoDecoder private constructor(
                 Libav.avPacketUnref(packet)
                 continue
             }
+            if (changesShape(packet)) {
+                finishContextBefore(packet)
+                Libav.avPacketUnref(packet)
+                return
+            }
             // Before the send, so the packet a refusal happens on is kept too.
             holdForFallback(packet)
             val sent = Libav.avcodecSendPacket(codecCtx, packet)
             Libav.avPacketUnref(packet)
-            if (sent < 0 && fellBackToSoftware(sent)) return
+            if (sent < 0 && decodesOnAfter(sent)) return
             Libav.checkAv(sent, "avcodec_send_packet")
             return
         }
     }
 
-    private fun convertCurrentFrame(target: ByteArray?): RgbaFrame {
+    private fun convertCurrentFrame(target: ByteArray?, keepPlanes: Boolean = false): RgbaFrame {
+        val started = System.nanoTime()
+        planesConverted = null
+        // The two ways down are told apart by what a picture cost to its final
+        // bytes, and planes cost less than RGBA. Timings taken on either side
+        // of a change of reader say nothing about the way.
+        if (keepPlanes != keptPlanes) {
+            keptPlanes = keepPlanes
+            download.restartSampling()
+        }
         val src = mapHwFrame()
+        val way = broughtDownBy
+        try {
+            val converted = (if (keepPlanes && target != null) inPlanes(src, target) else null) ?: convert(src, target)
+            if (way != null) download.took(way, System.nanoTime() - started)
+            return converted
+        } finally {
+            // A mapping holds the surface, and the device its picture, until
+            // it is let go.
+            if (way == HwDownload.Way.MAPPED) Libav.avFrameUnref(swFrame)
+        }
+    }
+
+    /** [src] copied into [target] plane by plane, or null where it has to become RGBA. */
+    private fun inPlanes(src: MemorySegment, target: ByteArray): RgbaFrame? {
+        val width = src.get(JAVA_INT, LibavAbi.Frame.WIDTH)
+        val height = src.get(JAVA_INT, LibavAbi.Frame.HEIGHT)
+        val format = src.get(JAVA_INT, LibavAbi.Frame.FORMAT)
+        // An array sized for some other picture is the caller's doing, and
+        // says nothing about this one.
+        if (target.size != YuvPlanes.byteCount(width, height)) return null
+        val kept = keepsPlanes(format) && !isHdrTransfer(src.get(JAVA_INT, LibavAbi.Frame.COLOR_TRC)) &&
+            planeCopier.copy(src, width, height, format, target)
+        if (!kept) {
+            refusedPlanes.note(systemMemoryFormat(), width, height)
+            return null
+        }
+        planesConverted = describePlanes(src, width, height, format)
+        return RgbaFrame(width, height, framePtsNanos, target)
+    }
+
+    /**
+     * What the samples of [src] mean, read off the frame the way
+     * [RgbaConverter] reads the matrix and the range for its own conversion.
+     */
+    private fun describePlanes(src: MemorySegment, width: Int, height: Int, format: Int): YuvPlanes = planeDescriptions.of(
+        swsCoefficientsFor(src.get(JAVA_INT, LibavAbi.Frame.COLORSPACE), width, height),
+        usesFullRange(format, src.get(JAVA_INT, LibavAbi.Frame.COLOR_RANGE)),
+        src.get(JAVA_INT, LibavAbi.Frame.CHROMA_LOCATION),
+    )
+
+    private fun convert(src: MemorySegment, target: ByteArray?): RgbaFrame {
         val width = src.get(JAVA_INT, LibavAbi.Frame.WIDTH)
         val height = src.get(JAVA_INT, LibavAbi.Frame.HEIGHT)
         val format = src.get(JAVA_INT, LibavAbi.Frame.FORMAT)
@@ -635,31 +1122,7 @@ actual class VideoDecoder private constructor(
         if (!hdrFallback && isHdrTransfer(trc) && ensureHdr(src, width, height, format, trc)) {
             return toneMappedFrame(src, width, height, target)
         }
-        ensureSws(width, height, format)
-        ensureColorspaceDetails(src, width, height)
-
-        // Checked, because the destination is not empty when this fails.
-        // The arena zero-fills, so a refusal on the first frame publishes a
-        // fully transparent black picture; on any later one it re-publishes
-        // whatever the buffer still holds -- the PREVIOUS frame -- as if it
-        // were newly decoded. Either way the picture stops while the position
-        // runs on and the state stays Playing, which is the one failure this
-        // pipeline is built never to produce.
-        Libav.checkAv(
-            Libav.swsScale(
-                swsCtx,
-                src.asSlice(LibavAbi.Frame.DATA),
-                src.asSlice(LibavAbi.Frame.LINESIZE),
-                0,
-                height,
-                dstData,
-                dstStride,
-            ),
-            "sws_scale(decode)",
-        )
-        val out = target?.takeIf { it.size == rgbaHeap.size } ?: rgbaHeap
-        MemorySegment.copy(rgbaNative, JAVA_BYTE, 0, out, 0, out.size)
-        return RgbaFrame(width, height, currentPtsNanos(src), out)
+        return RgbaFrame(width, height, framePtsNanos, rgba.convert(src, width, height, format, target))
     }
 
     /**
@@ -671,22 +1134,52 @@ actual class VideoDecoder private constructor(
      * so swscale always sees a readable software format.
      */
     private fun mapHwFrame(): MemorySegment {
-        if (hwPixFmt == LibavAbi.AV_PIX_FMT_NONE) return frame
-        if (frame.get(JAVA_INT, LibavAbi.Frame.FORMAT) != hwPixFmt) return frame
+        broughtDownBy = null
+        if (!isOnDevice()) return frame
         if (swFrame == MemorySegment.NULL) {
             swFrame = Libav.avFrameAlloc().reinterpret(LibavAbi.Frame.SIZEOF)
             if (swFrame == MemorySegment.NULL) throw LibavException("av_frame_alloc(sw) returned NULL")
         }
         Libav.avFrameUnref(swFrame)
+        var mappingRefused = false
+        if (download.next() == HwDownload.Way.MAPPED) {
+            if (mapSurface()) {
+                lostPicturesInARow = 0
+                broughtDownBy = HwDownload.Way.MAPPED
+                return swFrame
+            }
+            Libav.avFrameUnref(swFrame)
+            mappingRefused = true
+        }
         val transferred = Libav.avHwframeTransferData(swFrame, frame)
         if (transferred < 0) lostPicture(transferred)
+        // The transfer took what the mapping would not, so it was the way that
+        // was refused and not the picture. Where both fail the picture is lost,
+        // and the next one is mapped again.
+        if (mappingRefused) download.refuseMapping()
         lostPicturesInARow = 0
         // Transfer copies pixels only. The pts, colourspace, range and transfer
         // characteristics ride along so HDR detection and the YUV matrix
         // still read the right values off the downloaded frame.
         Libav.avFrameCopyProps(swFrame, frame)
+        broughtDownBy = HwDownload.Way.TRANSFER
         return swFrame
     }
+
+    /**
+     * Maps the surface of the decoded frame into [swFrame], in the layout its
+     * pool holds it in and as the surface itself: a mapping that copies is the
+     * transfer under another name. The frame's properties come with it. False
+     * where the device will not, with [swFrame] to be unreferenced.
+     */
+    private fun mapSurface(): Boolean {
+        val frames = surfacePool() ?: return false
+        swFrame.set(JAVA_INT, LibavAbi.Frame.FORMAT, frames.get(JAVA_INT, LibavAbi.HwFramesContext.SW_FORMAT))
+        return Libav.avHwframeMap(swFrame, frame, LibavAbi.AV_HWFRAME_MAP_READ or LibavAbi.AV_HWFRAME_MAP_DIRECT) >= 0
+    }
+
+    /** Pictures brought down by mapping, for a test to know the device took that way at all. */
+    internal fun mappedPictures(): Int = download.mappedPictures
 
     // Downloads that failed since the last one that worked. Reset by every
     // success, because a device that hands back a frame is a device that is
@@ -731,7 +1224,7 @@ actual class VideoDecoder private constructor(
         }
         val lost = lostPicturesInARow
         lostPicturesInARow = 0
-        moveDecodingToSoftware(softwareFallback ?: decoder)
+        takeOverInSoftware(device?.software ?: decoder, deviceLost = true)
         val processDisabled = HwDecodeHealth.deviceLost()
         throw LostPictureException(
             "the device stopped returning frames ($lost in a row, last was $detail), so this file " +
@@ -743,80 +1236,14 @@ actual class VideoDecoder private constructor(
         )
     }
 
-    private fun currentPtsNanos(src: MemorySegment): Long {
-        val pts = src.get(JAVA_LONG, LibavAbi.Frame.PTS)
-            .takeIf { it != LibavAbi.AV_NOPTS_VALUE }
-            ?: src.get(JAVA_LONG, LibavAbi.Frame.BEST_EFFORT_TIMESTAMP)
-        if (pts == LibavAbi.AV_NOPTS_VALUE) return 0L
-        // Normalize to a zero origin: a nonzero container start_time (TS,
-        // IPTV) offsets every pts, while duration is the unoffset span.
-        return (ptsToNanos(pts, timeBaseNum, timeBaseDen) - startTimeNanos).coerceAtLeast(0L)
-    }
+    /** The time [src] carries, in the stream's own units, or null for a picture without one. */
+    private fun timestampOf(src: MemorySegment): Long? =
+        src.get(JAVA_LONG, LibavAbi.Frame.PTS).takeIf { it != LibavAbi.AV_NOPTS_VALUE }
+            ?: src.get(JAVA_LONG, LibavAbi.Frame.BEST_EFFORT_TIMESTAMP).takeIf { it != LibavAbi.AV_NOPTS_VALUE }
 
-    private fun ensureSws(width: Int, height: Int, format: Int) {
-        if (swsCtx != MemorySegment.NULL && width == swsWidth && height == swsHeight && format == swsFormat) return
-        if (swsCtx != MemorySegment.NULL) Libav.swsFreeContext(swsCtx)
-
-        swsCtx = Libav.swsGetContext(width, height, format, width, height, LibavAbi.AV_PIX_FMT_RGBA, LibavAbi.SWS_BILINEAR)
-        if (swsCtx == MemorySegment.NULL) {
-            throw LibavException("sws_getContext refused ${width}x$height format=$format")
-        }
-        swsArena.close()
-        swsArena = Arena.ofConfined()
-        val bytes = width.toLong() * height * 4
-        // swscale's packed-output writer emits whole SIMD blocks, rounding the
-        // row width up to the block, so it spills past the last row for a width
-        // that is not block-aligned (e.g. 1080). Pad the native destination so
-        // the spill lands in slack, not the next heap allocation -- an unpadded
-        // buffer corrupts the heap, surfacing as an abort far from here.
-        rgbaNative = swsArena.allocate(bytes + SWS_WRITE_PADDING)
-        rgbaHeap = ByteArray(bytes.toInt())
-        // sws_scale takes plane arrays; RGBA is single-plane, slots 1..7 NULL/0.
-        dstData = swsArena.allocate(ADDRESS, 8)
-        dstData.setAtIndex(ADDRESS, 0, rgbaNative)
-        dstStride = swsArena.allocate(JAVA_INT, 8)
-        dstStride.setAtIndex(JAVA_INT, 0, width * 4)
-        // Cached LAST, once everything it describes exists. Published first,
-        // an OutOfMemoryError on the heap buffer above -- 33 MB at 4K, 132 at
-        // 8K -- left the cache saying "this context matches" while dstData
-        // still pointed into an arena that had just been closed, so every
-        // later frame took the early return and died on sws_scale instead.
-        swsWidth = width
-        swsHeight = height
-        swsFormat = format
-        // A fresh context starts from swscale's defaults; force the next
-        // ensureColorspaceDetails to reapply the stream's own values.
-        swsColorspace = Int.MIN_VALUE
-        swsRange = Int.MIN_VALUE
-    }
-
-    /**
-     * Keeps the conversion's YUV matrix and sample range in step with what
-     * the frames declare. Without this swscale converts everything with
-     * its BT.601/limited defaults -- subtly wrong colors on every BT.709
-     * (HD) file, crushed levels on full-range streams.
-     */
-    private fun ensureColorspaceDetails(src: MemorySegment, width: Int, height: Int) {
-        val colorspace = src.get(JAVA_INT, LibavAbi.Frame.COLORSPACE)
-        val range = src.get(JAVA_INT, LibavAbi.Frame.COLOR_RANGE)
-        if (colorspace == swsColorspace && range == swsRange) return
-        val coefficients = Libav.swsGetCoefficients(swsCoefficientsFor(colorspace, width, height))
-        val srcFullRange = if (range == LibavAbi.AVCOL_RANGE_JPEG) 1 else 0
-        // RGBA output is always full range. Sources without a YUV matrix
-        // (paletted gif, rgba apng) answer a negative and swscale keeps
-        // its defaults, which is correct there.
-        val applied = Libav.swsSetColorspaceDetails(swsCtx, coefficients, srcFullRange, coefficients, 1, 0, SWS_UNIT, SWS_UNIT)
-        // Cached AFTER the call, not before it. Written first, a refusal for
-        // any reason other than the no-matrix case above left the cache
-        // saying "applied" for a geometry where it never was, and every later
-        // frame took the early return -- so one refused call meant the whole
-        // stream converted with swscale's defaults instead of the file's own
-        // matrix. The tone-map path next door already checked its return.
-        if (applied >= 0) {
-            swsColorspace = colorspace
-            swsRange = range
-        }
-    }
+    // Normalize to a zero origin: a nonzero container start_time (TS,
+    // IPTV) offsets every pts, while duration is the unoffset span.
+    private fun normalised(pts: Long): Long = (ptsToNanos(pts, timeBaseNum, timeBaseDen) - startTimeNanos).coerceAtLeast(0L)
 
     /** PQ and HLG are the only transfers the tone-mapper handles. */
     private fun isHdrTransfer(trc: Int): Boolean =
@@ -829,7 +1256,7 @@ actual class VideoDecoder private constructor(
      * the staging buffers, and a [ToneMapper] for the transfer. Returns
      * false -- and latches [hdrFallback] -- if the 16-bit context cannot be
      * built, so playback degrades to the (washed-out) SDR path instead of
-     * failing. Rebuilds on any geometry/format/colour change, like ensureSws.
+     * failing. Rebuilds on any geometry/format/colour change, like [RgbaConverter].
      */
     private fun ensureHdr(src: MemorySegment, width: Int, height: Int, format: Int, trc: Int): Boolean {
         val colorspace = src.get(JAVA_INT, LibavAbi.Frame.COLORSPACE)
@@ -852,26 +1279,26 @@ actual class VideoDecoder private constructor(
         // ToneMapper's job). Without this the YUV->RGB range is wrong and
         // every decoded nit is off.
         val coefficients = Libav.swsGetCoefficients(swsCoefficientsFor(colorspace, width, height))
-        val srcFullRange = if (range == LibavAbi.AVCOL_RANGE_JPEG) 1 else 0
+        val srcFullRange = if (usesFullRange(format, range)) 1 else 0
         if (Libav.swsSetColorspaceDetails(ctx, coefficients, srcFullRange, coefficients, 1, 0, SWS_UNIT, SWS_UNIT) < 0) {
             Libav.swsFreeContext(ctx)
             return fallBackFromHdr("sws_setColorspaceDetails(RGBA64) refused")
         }
         hdrCtx = ctx
         val pixels = width.toLong() * height
-        hdrArena.close()
-        hdrArena = Arena.ofConfined()
-        hdrNative = hdrArena.allocate(pixels * 8 + SWS_WRITE_PADDING) // RGBA64 (4ch x 2B) + swscale block spill
+        hdrArena?.close()
+        val sized = Arena.ofConfined().also { hdrArena = it }
+        hdrNative = sized.allocate(pixels * 8 + SWS_WRITE_PADDING) // RGBA64 (4ch x 2B) + swscale block spill
         hdrShorts = ShortArray((pixels * 4).toInt())
         hdrOutHeap = ByteArray((pixels * 4).toInt())
-        hdrDstData = hdrArena.allocate(ADDRESS, 8)
+        hdrDstData = sized.allocate(ADDRESS, 8)
         hdrDstData.setAtIndex(ADDRESS, 0, hdrNative)
-        hdrDstStride = hdrArena.allocate(JAVA_INT, 8)
+        hdrDstStride = sized.allocate(JAVA_INT, 8)
         hdrDstStride.setAtIndex(JAVA_INT, 0, width * 8)
         toneMapper = ToneMapper(
             if (trc == LibavAbi.AVCOL_TRC_ARIB_STD_B67) ToneMapper.HdrTransfer.HLG else ToneMapper.HdrTransfer.PQ,
         )
-        // Cached last, for the reason ensureSws gives.
+        // Cached last, for the reason RgbaConverter gives.
         hdrWidth = width
         hdrHeight = height
         hdrFormat = format
@@ -920,7 +1347,7 @@ actual class VideoDecoder private constructor(
         MemorySegment.copy(hdrNative, JAVA_SHORT, 0, hdrShorts, 0, hdrShorts.size)
         val out = target?.takeIf { it.size == hdrOutHeap.size } ?: hdrOutHeap
         checkNotNull(toneMapper).toneMap(hdrShorts, out, width * height)
-        return RgbaFrame(width, height, currentPtsNanos(src), out)
+        return RgbaFrame(width, height, framePtsNanos, out)
     }
 
     /**
@@ -936,9 +1363,10 @@ actual class VideoDecoder private constructor(
     actual override fun close() {
         if (!closed.compareAndSet(false, true)) return
         dropPacketsInFlight()
-        swsArena.close()
-        hdrArena.close()
-        if (swsCtx != MemorySegment.NULL) Libav.swsFreeContext(swsCtx)
+        shapes?.close()
+        rgba.close()
+        planeCopier.close()
+        hdrArena?.close()
         if (hdrCtx != MemorySegment.NULL) Libav.swsFreeContext(hdrCtx)
         // The free functions take T** and null the pointer; one scratch slot.
         val ptrPtr = arena.allocate(ADDRESS)
@@ -974,27 +1402,23 @@ actual class VideoDecoder private constructor(
 
         private val NO_PIXELS = ByteArray(0)
 
-        /**
-         * Slack after a swscale destination. Its packed writer can spill up to
-         * one 16-pixel SIMD block past a non-block-aligned width; sized for the
-         * widest output (RGBA64, 8 B/px -> 128 B), so both the RGBA and RGBA64
-         * targets are covered.
-         */
-        private const val SWS_WRITE_PADDING = 128L
-
-        /** 1.0 in swscale's 16.16 fixed point (brightness/contrast/saturation). */
-        private const val SWS_UNIT = 1 shl 16
+        /** How much earlier a second landing is looked for, doubled for each one after it. See [land]. */
+        private const val LANDING_STEP_NANOS = 500_000_000L
+        private const val BEFORE_THE_START_NANOS = 10_000_000_000L
 
         /**
-         * How many packets a device-picked decoder may take without a frame
-         * before the fallback stops keeping them. The one decoder that needs
-         * the fallback, native AV1, has no frame threads and refuses on the
-         * first packet (measured, whatever refused it). A frame-threaded
-         * decoder can take a packet per thread before its first frame, and
-         * on a machine with more threads than this the list is dropped, which
-         * costs nothing: those decoders carry on in software themselves. The
-         * bound is there so a decoder that swallows packets for good cannot
-         * grow the list for good.
+         * How many packets a decoder opened for a device may take without a
+         * frame before the fallback stops keeping them. A decoder with no
+         * frame threads refuses on the first packet (measured on native AV1
+         * and on JPEG, whatever refused it), and a decoder opened for a
+         * device has none ([decoderContext]). What puts more packets ahead of
+         * the first frame is reordering, sixteen pictures at most in H.264 and
+         * HEVC, which falls inside the bound. A recording that starts between
+         * two keyframes does not: 80 packets went in before its first frame.
+         * Such a stream still plays whole where the device declines it, only on
+         * the device's one thread, and where the device refuses it the software
+         * decoder takes over by a seek. The bound is there so a decoder that
+         * swallows packets for good cannot grow the list for good.
          */
         private const val HELD_PACKET_LIMIT = 32
 
@@ -1082,15 +1506,18 @@ actual class VideoDecoder private constructor(
             dictValue(stream.get(ADDRESS, LibavAbi.Stream.METADATA), arena.allocateFrom("alpha_mode")) == "1"
 
         /**
-         * A device opened for [decoder], or none. [deviceRef] is the reference
-         * the codec context takes over once it is wired in.
+         * The decoder to open and the device behind it. [offered] is null for
+         * software, where [decoder] is the one software decode uses.
          */
         private class HwSetup(
             val pixFmt: Int,
             val deviceCtx: MemorySegment,
-            val deviceRef: MemorySegment,
             val decoder: MemorySegment,
+            val offered: DeviceDecoding? = null,
         )
+
+        private fun softwareOnly(decoder: MemorySegment) =
+            HwSetup(LibavAbi.AV_PIX_FMT_NONE, MemorySegment.NULL, decoder)
 
         /**
          * The platform's hw device types, best first (see [HwAccel]).
@@ -1135,8 +1562,9 @@ actual class VideoDecoder private constructor(
         /**
          * Tries each platform device type, best first, against [candidates]
          * in order, until one decoder has a config for the type and the
-         * device opens. No device touches a codec context here. [wireHwDevice]
-         * hands it over once the context for the chosen decoder exists.
+         * device opens. No device touches a codec context here.
+         * [DeviceDecoding.wire] hands it over once the context for the chosen
+         * decoder exists.
          * When none opens the answer is AV_PIX_FMT_NONE and the first
          * candidate, so AUTO without a device is byte-for-byte the software
          * path. REQUIRE throws instead.
@@ -1155,59 +1583,52 @@ actual class VideoDecoder private constructor(
                             "stopped returning frames mid-stream (HwAccel.REQUIRE)",
                     )
                 }
-                return HwSetup(LibavAbi.AV_PIX_FMT_NONE, MemorySegment.NULL, MemorySegment.NULL, candidates.first())
+                return softwareOnly(candidates.first())
             }
             for (type in preferredHwTypes()) {
                 val decoder = candidates.firstOrNull { decoderHwPixFmt(it, type) != LibavAbi.AV_PIX_FMT_NONE } ?: continue
                 val hwPixFmt = decoderHwPixFmt(decoder, type)
                 val deviceOut = arena.allocate(ADDRESS)
                 if (Libav.avHwdeviceCtxCreate(deviceOut, type) < 0) continue
-                val device = deviceOut.get(ADDRESS, 0)
-                // The context owns the ref it is handed (avcodec_free_context
-                // releases it); we keep the original to unref at close.
-                //
-                // av_buffer_ref answers NULL when it cannot allocate, and a
-                // NULL written into hw_device_ctx opens the codec with no
-                // device while the surface format still names a GPU one -- so
-                // the negotiation pins a format nothing can back and every
-                // receive fails, for a reason nothing reports.
-                val deviceRef = Libav.avBufferRef(device)
-                if (deviceRef == MemorySegment.NULL) {
-                    Libav.avBufferUnref(deviceOut)
-                    continue
-                }
-                return HwSetup(hwPixFmt, device, deviceRef, decoder)
+                // The surface to negotiate for, travelling with the context so
+                // the upcall finds it whichever thread avcodec calls it on.
+                // Freed with the session arena, which outlives every context.
+                val surface = arena.allocate(JAVA_INT)
+                surface.set(JAVA_INT, 0, hwPixFmt)
+                return HwSetup(
+                    hwPixFmt, deviceOut.get(ADDRESS, 0), decoder,
+                    DeviceDecoding(decoder, candidates.first(), surface, Libav.getFormatUpcall()),
+                )
             }
             if (hardware == HwAccel.REQUIRE) {
                 throw LibavException("no hardware decoder available for this file (HwAccel.REQUIRE)")
             }
-            return HwSetup(LibavAbi.AV_PIX_FMT_NONE, MemorySegment.NULL, MemorySegment.NULL, candidates.first())
+            return softwareOnly(candidates.first())
         }
 
         /**
-         * Hands [setup]'s device and the get_format negotiation to [codecCtx],
-         * before avcodec_open2. Nothing in here can fail once the device
-         * reference is stored, so the caller may treat the store as the moment
-         * the context owns it.
+         * A codec context for [decoder] over [codecpar], not yet opened.
+         *
+         * One opened [forDevice] decodes without frame threads. Those run
+         * ahead of the frames handed out, and when the stream changes size or
+         * profile the thread that meets the change destroys the device's
+         * decoding context there and then. The frames still to be handed out
+         * were decoded in it, and bringing one down asks the driver about a
+         * context that is gone. On an Intel GPU over VAAPI that reads freed
+         * memory and takes the process with it: 18 of 36 runs of an H.264 file
+         * that changes size, with each frame held for four milliseconds, and
+         * HEVC and VP9 files as well. Without frame threads the context goes
+         * on the caller's own thread, between two frames, and none of 120 runs
+         * ended early.
+         *
+         * It costs a device nothing, since the threads of a hwaccel take turns
+         * at it anyway: a 4K file decoded in the same time either way.
          */
-        private fun wireHwDevice(arena: Arena, codecCtx: MemorySegment, setup: HwSetup) {
-            // The surface to negotiate for, travelling with the context so
-            // the upcall finds it whichever thread avcodec calls it on.
-            // Written before avcodec_open2, which is where frame threading
-            // clones the context for its workers. Freed with the session
-            // arena, which outlives avcodec_free_context. Allocated first: an
-            // allocation failing after the reference was stored would leave it
-            // owned twice, by the context and by the caller's cleanup.
-            val target = arena.allocate(JAVA_INT)
-            target.set(JAVA_INT, 0, setup.pixFmt)
-            val ctx = codecCtx.reinterpret(LibavAbi.CodecContext.SIZEOF)
-            ctx.set(ADDRESS, LibavAbi.CodecContext.OPAQUE, target)
-            ctx.set(ADDRESS, LibavAbi.CodecContext.GET_FORMAT, Libav.getFormatUpcall())
-            ctx.set(ADDRESS, LibavAbi.CodecContext.HW_DEVICE_CTX, setup.deviceRef)
-        }
-
-        /** A codec context for [decoder] over [codecpar], not yet opened. */
-        private fun decoderContext(arena: Arena, decoder: MemorySegment, codecpar: MemorySegment): MemorySegment {
+        private fun decoderContext(
+            decoder: MemorySegment,
+            codecpar: MemorySegment,
+            forDevice: Boolean,
+        ): MemorySegment = Arena.ofConfined().use { arena ->
             val ctx = Libav.avcodecAllocContext3(decoder)
             if (ctx == MemorySegment.NULL) throw LibavException("avcodec_alloc_context3 returned NULL")
             try {
@@ -1219,18 +1640,35 @@ actual class VideoDecoder private constructor(
                     Libav.avOptSet(ctx, arena.allocateFrom("threads"), arena.allocateFrom("auto")),
                     "av_opt_set(threads)",
                 )
+                if (forDevice) {
+                    Libav.checkAv(
+                        Libav.avOptSet(ctx, arena.allocateFrom("thread_type"), arena.allocateFrom("slice")),
+                        "av_opt_set(thread_type)",
+                    )
+                }
             } catch (t: Throwable) {
                 val ptrPtr = arena.allocate(ADDRESS)
                 ptrPtr.set(ADDRESS, 0, ctx)
                 Libav.avcodecFreeContext(ptrPtr)
                 throw t
             }
-            return ctx
+            ctx
         }
 
         /** Opens [path] and prepares a decoder for its best video stream. */
-        actual fun open(path: Path, hardware: HwAccel): VideoDecoder {
-            val arena = Arena.ofConfined()
+        actual fun open(path: Path, hardware: HwAccel): VideoDecoder = open(path, hardware, Arena.ofConfined())
+
+        /**
+         * [open] for a session that may be opened on one thread and decoded on
+         * another, handed over once: never used by two at a time. What a player
+         * needs to have the next file ready before the current one ends.
+         */
+        internal fun openMovable(path: Path, hardware: HwAccel): VideoDecoder = open(path, hardware, Arena.ofShared())
+
+        /** [openMovable] over a custom byte source. */
+        internal fun openMovable(source: MediaSource, hardware: HwAccel): VideoDecoder = open(source, hardware, Arena.ofShared())
+
+        private fun open(path: Path, hardware: HwAccel, arena: Arena): VideoDecoder {
             val opened = openInput(arena, path)
             return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, path.toString(), path.toString())
         }
@@ -1241,8 +1679,9 @@ actual class VideoDecoder private constructor(
          * the demuxer pulls bytes through [source]'s callbacks, so
          * --disable-network is untouched.
          */
-        actual fun open(source: MediaSource, hardware: HwAccel): VideoDecoder {
-            val arena = Arena.ofConfined()
+        actual fun open(source: MediaSource, hardware: HwAccel): VideoDecoder = open(source, hardware, Arena.ofConfined())
+
+        private fun open(source: MediaSource, hardware: HwAccel, arena: Arena): VideoDecoder {
             val opened = openInput(arena, source)
             return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, "the stream")
         }
@@ -1254,18 +1693,48 @@ actual class VideoDecoder private constructor(
          * that then cannot. FFmpeg's own AV1 decoder refuses every packet
          * without a hwaccel, so this reaches the software fallback on any
          * machine, and no other way does without a GPU. Test seam only.
+         *
+         * A decoder with a software path of its own decodes with no device
+         * behind it, which is what a device that declines the stream looks
+         * like. For one that takes it and then refuses the pictures [getFormat]
+         * stands in: a get_format callback of the caller's, installed where
+         * a device open installs its own. One that takes none of the formats
+         * it is offered fails every packet the way a hwaccel that initialised
+         * and then cannot decode the stream does.
+         *
+         * [deviceFormat] names a software format to take for the device's
+         * surfaces. Pictures in it count as the device's, and none of them can
+         * be brought down, which is what a device that is lost looks like.
          */
-        internal fun openWithoutDevice(path: Path, hardware: HwAccel, deviceDecoder: String): VideoDecoder {
+        internal fun openWithoutDevice(
+            path: Path,
+            hardware: HwAccel,
+            deviceDecoder: String,
+            getFormat: MemorySegment = MemorySegment.NULL,
+            deviceFormat: Int = LibavAbi.AV_PIX_FMT_NONE,
+        ): VideoDecoder {
             val arena = Arena.ofConfined()
             val opened = openInput(arena, path)
-            return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, path.toString(), path.toString(), deviceDecoder)
+            return openVideo(
+                arena, opened.fmtCtx, opened.avioSource, hardware, path.toString(), path.toString(),
+                deviceDecoder, getFormat, deviceFormat,
+            )
         }
 
         /** [openWithoutDevice] over a custom byte source. */
-        internal fun openWithoutDevice(source: MediaSource, hardware: HwAccel, deviceDecoder: String): VideoDecoder {
+        internal fun openWithoutDevice(
+            source: MediaSource,
+            hardware: HwAccel,
+            deviceDecoder: String,
+            getFormat: MemorySegment = MemorySegment.NULL,
+            deviceFormat: Int = LibavAbi.AV_PIX_FMT_NONE,
+        ): VideoDecoder {
             val arena = Arena.ofConfined()
             val opened = openInput(arena, source)
-            return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, "the stream", deviceDecoder = deviceDecoder)
+            return openVideo(
+                arena, opened.fmtCtx, opened.avioSource, hardware, "the stream",
+                deviceDecoder = deviceDecoder, deviceGetFormat = getFormat, deviceFormat = deviceFormat,
+            )
         }
 
         /**
@@ -1274,12 +1743,12 @@ actual class VideoDecoder private constructor(
          * Same refusals as an open: no picture, a picture this build cannot
          * decode, or a hardware policy the machine cannot meet.
          */
-        internal fun openLane(demux: SharedDemux, hardware: HwAccel): VideoDecoder {
+        internal fun openLane(demux: SharedDemux, hardware: HwAccel, movable: Boolean = false): VideoDecoder {
             val index = demux.bestVideo
             val info = demux.streams.getOrNull(index)
                 ?: throw NoVideoStreamException("the stream carries no video this build can decode")
             if (info.attachedPicture) throw NoVideoStreamException("the only video stream of the stream is an attached picture")
-            val arena = Arena.ofConfined()
+            val arena = if (movable) Arena.ofShared() else Arena.ofConfined()
             val lane = try {
                 demux.lane(index)
             } catch (t: Throwable) {
@@ -1288,7 +1757,6 @@ actual class VideoDecoder private constructor(
             }
             var codecCtx = MemorySegment.NULL
             var hwDevice = MemorySegment.NULL
-            var deviceRef = MemorySegment.NULL
             var packet = MemorySegment.NULL
             var frame = MemorySegment.NULL
             try {
@@ -1298,18 +1766,14 @@ actual class VideoDecoder private constructor(
                 if (found == MemorySegment.NULL) throw NoVideoStreamException("the stream carries no video this build can decode")
                 val software = pickDecoder(arena, codecpar, found)
                 val hw = if (hardware == HwAccel.OFF) {
-                    HwSetup(LibavAbi.AV_PIX_FMT_NONE, MemorySegment.NULL, MemorySegment.NULL, software)
+                    softwareOnly(software)
                 } else {
                     val codecName = Libav.avcodecGetName(codecId).reinterpret(Long.MAX_VALUE).getString(0)
                     openHwDevice(arena, hardwareCandidates(arena, software, codecName, info.alphaTagged), hardware)
                 }
                 hwDevice = hw.deviceCtx
-                deviceRef = hw.deviceRef
-                codecCtx = decoderContext(arena, hw.decoder, codecpar)
-                if (hw.pixFmt != LibavAbi.AV_PIX_FMT_NONE) {
-                    wireHwDevice(arena, codecCtx, hw)
-                    deviceRef = MemorySegment.NULL
-                }
+                codecCtx = decoderContext(hw.decoder, codecpar, forDevice = hw.offered != null)
+                hw.offered?.wire(codecCtx, hwDevice)
                 Libav.checkAv(Libav.avcodecOpen2(codecCtx, hw.decoder), "avcodec_open2")
                 packet = Libav.avPacketAlloc().reinterpret(LibavAbi.Packet.SIZEOF)
                 frame = Libav.avFrameAlloc().reinterpret(LibavAbi.Frame.SIZEOF)
@@ -1333,7 +1797,7 @@ actual class VideoDecoder private constructor(
                     hardware,
                     hwDevice,
                     hw.decoder,
-                    software.takeIf { it.address() != hw.decoder.address() },
+                    hw.offered,
                     null,
                     null,
                     lane,
@@ -1351,10 +1815,6 @@ actual class VideoDecoder private constructor(
                 if (frame != MemorySegment.NULL) {
                     ptrPtr.set(ADDRESS, 0, frame)
                     Libav.avFrameFree(ptrPtr)
-                }
-                if (deviceRef != MemorySegment.NULL) {
-                    ptrPtr.set(ADDRESS, 0, deviceRef)
-                    Libav.avBufferUnref(ptrPtr)
                 }
                 if (hwDevice != MemorySegment.NULL) {
                     ptrPtr.set(ADDRESS, 0, hwDevice)
@@ -1376,11 +1836,12 @@ actual class VideoDecoder private constructor(
             reopenPath: String? = null,
             // See [openWithoutDevice]. Null everywhere but there.
             deviceDecoder: String? = null,
+            // The same. NULL everywhere but there.
+            deviceGetFormat: MemorySegment = MemorySegment.NULL,
+            deviceFormat: Int = LibavAbi.AV_PIX_FMT_NONE,
         ): VideoDecoder {
             var codecCtx = MemorySegment.NULL
             var hwDevice = MemorySegment.NULL
-            // The device reference meant for the context, while no context holds it.
-            var deviceRef = MemorySegment.NULL
             // Declared out here so the catch can release them: every throw
             // past their allocation -- the no-dimensions guard, the metadata
             // readers, the duration arithmetic -- used to leak both.
@@ -1419,12 +1880,15 @@ actual class VideoDecoder private constructor(
                 // device" into a throw; AUTO falls through to software.
                 val hw = when {
                     hardware == HwAccel.OFF -> {
-                        HwSetup(LibavAbi.AV_PIX_FMT_NONE, MemorySegment.NULL, MemorySegment.NULL, software)
+                        softwareOnly(software)
                     }
                     deviceDecoder != null -> {
                         val picked = Libav.avcodecFindDecoderByName(arena.allocateFrom(deviceDecoder))
                         if (picked == MemorySegment.NULL) throw LibavException("no decoder named $deviceDecoder")
-                        HwSetup(LibavAbi.AV_PIX_FMT_NONE, MemorySegment.NULL, MemorySegment.NULL, picked)
+                        HwSetup(
+                            deviceFormat, MemorySegment.NULL, picked,
+                            DeviceDecoding(picked, software, MemorySegment.NULL, deviceGetFormat),
+                        )
                     }
                     else -> {
                         val codecName = Libav.avcodecGetName(codecpar.get(JAVA_INT, LibavAbi.CodecParameters.CODEC_ID))
@@ -1434,14 +1898,8 @@ actual class VideoDecoder private constructor(
                     }
                 }
                 hwDevice = hw.deviceCtx
-                deviceRef = hw.deviceRef
-                codecCtx = decoderContext(arena, hw.decoder, codecpar)
-                if (hw.pixFmt != LibavAbi.AV_PIX_FMT_NONE) {
-                    wireHwDevice(arena, codecCtx, hw)
-                    // The context owns that reference from the store on, and
-                    // nothing after the store can fail.
-                    deviceRef = MemorySegment.NULL
-                }
+                codecCtx = decoderContext(hw.decoder, codecpar, forDevice = hw.offered != null)
+                hw.offered?.wire(codecCtx, hwDevice)
                 Libav.checkAv(Libav.avcodecOpen2(codecCtx, hw.decoder), "avcodec_open2")
 
                 packet = Libav.avPacketAlloc().reinterpret(LibavAbi.Packet.SIZEOF)
@@ -1477,7 +1935,7 @@ actual class VideoDecoder private constructor(
                     hardware,
                     hwDevice,
                     hw.decoder,
-                    software.takeIf { it.address() != hw.decoder.address() },
+                    hw.offered,
                     avioSource,
                     reopenPath,
                 )
@@ -1495,10 +1953,6 @@ actual class VideoDecoder private constructor(
                     ptrPtr.set(ADDRESS, 0, frame)
                     Libav.avFrameFree(ptrPtr)
                 }
-                if (deviceRef != MemorySegment.NULL) {
-                    ptrPtr.set(ADDRESS, 0, deviceRef)
-                    Libav.avBufferUnref(ptrPtr)
-                }
                 // free_context released the codec's ref; release ours.
                 if (hwDevice != MemorySegment.NULL) {
                     ptrPtr.set(ADDRESS, 0, hwDevice)
@@ -1510,9 +1964,47 @@ actual class VideoDecoder private constructor(
                 }
                 avioSource?.free(ptrPtr)
                 arena.close()
-                throw t
+                throw avioSource?.behind(t) ?: t
             }
         }
+    }
+}
+
+/**
+ * What a device was offered: [decoder], the one its hwaccel lives in, and
+ * [software], the one software decode uses and where decoding goes when the
+ * device will not have the pictures. The two are the same decoder unless the
+ * device had to be offered FFmpeg's own in place of a library.
+ *
+ * [surface] is an int holding the surface format to negotiate for, NULL where
+ * no device was opened (see [VideoDecoder.openWithoutDevice]), and [getFormat]
+ * the callback that negotiates, NULL for avcodec's own.
+ */
+internal class DeviceDecoding(
+    val decoder: MemorySegment,
+    val software: MemorySegment,
+    private val surface: MemorySegment,
+    private val getFormat: MemorySegment,
+) {
+    /**
+     * Hands [deviceCtx] and the negotiation to [ctx], before avcodec_open2. The
+     * context gets a reference of its own, which goes when it is freed.
+     *
+     * av_buffer_ref answers NULL when it cannot allocate, and a NULL written
+     * into hw_device_ctx opens the codec with no device while the surface
+     * format still names a GPU one: the negotiation pins a format nothing can
+     * back and every receive fails, for a reason nothing reports. So that is
+     * refused here, before anything is written.
+     */
+    fun wire(ctx: MemorySegment, deviceCtx: MemorySegment) {
+        val sized = ctx.reinterpret(LibavAbi.CodecContext.SIZEOF)
+        if (deviceCtx != MemorySegment.NULL) {
+            val reference = Libav.avBufferRef(deviceCtx)
+            if (reference == MemorySegment.NULL) throw LibavException("av_buffer_ref(device) returned NULL")
+            sized.set(ADDRESS, LibavAbi.CodecContext.HW_DEVICE_CTX, reference)
+        }
+        if (surface != MemorySegment.NULL) sized.set(ADDRESS, LibavAbi.CodecContext.OPAQUE, surface)
+        if (getFormat != MemorySegment.NULL) sized.set(ADDRESS, LibavAbi.CodecContext.GET_FORMAT, getFormat)
     }
 }
 
@@ -1553,10 +2045,16 @@ internal fun openInput(arena: Arena, path: Path): OpenedInput {
  * the rest is ours. A caller whose arena outlives the open (the subtitle
  * side keeps its renderer in it) passes [closeArenaOnFailure] false.
  */
-internal fun openInput(arena: Arena, source: MediaSource, closeArenaOnFailure: Boolean = true): OpenedInput {
+internal fun openInput(
+    arena: Arena,
+    source: MediaSource,
+    closeArenaOnFailure: Boolean = true,
+    /** Whether [source] can move, where the caller has asked it already; null asks. */
+    seekable: Boolean? = null,
+): OpenedInput {
     var avioSource: AvioSource? = null
     val fmtCtx = try {
-        val avio = AvioSource(arena, source)
+        val avio = AvioSource(arena, source, seekable ?: SharedSource.canSeek(source))
         avioSource = avio
         val ctx = Libav.avformatAllocContext()
         if (ctx == MemorySegment.NULL) throw LibavException("avformat_alloc_context returned NULL")
@@ -1574,7 +2072,7 @@ internal fun openInput(arena: Arena, source: MediaSource, closeArenaOnFailure: B
     } catch (t: Throwable) {
         avioSource?.free(arena.allocate(ADDRESS))
         if (closeArenaOnFailure) arena.close()
-        throw t
+        throw avioSource?.behind(t) ?: t
     }
     return OpenedInput(fmtCtx, avioSource)
 }

@@ -108,6 +108,13 @@ current playhead and keeps the video running. An unopenable track is
 refused and the current one keeps playing -- a failed switch means
 "nothing changed."
 
+The new track is opened while the old one still sounds. One in the shape
+the device is already playing (the same rate, channels and sample format)
+goes on through the open line, and any other reopens the device, which is
+silent for as long as the device takes. `setSource` treats the next file
+the same way, and `setNextSource` leaves out even that: see
+[The next file, ahead of time](video-player.md#the-next-file-ahead-of-time).
+
 ## Playback rate
 
 ```kotlin
@@ -178,7 +185,8 @@ The `sink` constructor parameter is the seam. Implement
 `dev.hivens.skinema.audio.PcmSink` and the player pushes interleaved PCM
 through it instead of opening a platform line -- an adapter onto your own
 mixer, a socket, a server connection. No change is needed on this side;
-the adapter is yours.
+the adapter is yours. The desktop demo has a whole one, onto libsound, in
+`skinema-demo/src/main/kotlin/dev/hivens/skinema/demo/Sound.kt`.
 
 It only means anything with `audio = true`. A silent player decodes no sound,
 so it never opens the sink at all -- passing one is not an error and not a
@@ -190,7 +198,7 @@ interface PcmSink : AutoCloseable {
     fun write(data: ByteArray, offset: Int, length: Int)       // blocking: this is the pacing
     fun stop()                                                 // freezes; framePosition holds
     fun start()
-    fun flush()                                                // drop what is buffered (a seek)
+    fun flush()                                                // drop what is buffered (a seek, a switch)
     fun framePosition(): Long                                  // frames PLAYED since open
     fun setVolume(volume: Float)                               // linear 0..1, best effort
 }
@@ -217,6 +225,14 @@ that accepts 5.1 and plays the front two channels is indistinguishable
 from one that works, and the player would never learn to fold the rest
 itself. The rate is the media's own and is never converted by either
 side.
+
+One `open` can carry several files. When the next track or file has the
+shape the line is already in, the player stops, flushes and starts the
+same line instead of opening it again, and `framePosition` keeps counting
+from the `open` it had. A file handed over with `setNextSource` comes with
+no call at all: its samples follow in the next `write`. There `framePosition`
+is also what says which file is being heard, so one that counts frames
+accepted rather than played names the next song a buffer early.
 
 The calls do not all arrive on one thread. `open`/`write`/`stop`/
 `start`/`flush` come from the audio thread in order; `close` can also

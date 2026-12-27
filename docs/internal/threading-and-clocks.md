@@ -7,16 +7,17 @@ bugs here are subtle and were expensive to find.
 
 ## The threads
 
-A player has up to five threads, each owning a confined arena where it
-touches native memory:
+A player has up to five threads, and a sixth while the next file opens. Each
+owns the native memory it touches:
 
-| Thread                | Created when         | Owns                                         |
-|-----------------------|----------------------|----------------------------------------------|
-| decode                | always               | the `FrameSource` (decoder arena)            |
-| pacer                 | always (spawned by decode) | nothing native -- heap arrays, clock, mailbox |
-| audio                 | `audio = true`       | `AudioDecoder`, the sink, the `TempoFilter`  |
-| audio watchdog        | with the audio thread| read-only: sink position and clock           |
-| subtitle              | on first `selectSubtitleTrack` | its own format context, libass renderer |
+| Thread         | Created when                                | Owns                                               |
+|----------------|---------------------------------------------|----------------------------------------------------|
+| decode         | always                                      | the `FrameSource` (decoder arena)                  |
+| pacer          | always (spawned by decode)                  | nothing native -- heap arrays, clock, mailbox      |
+| audio          | `audio = true`                              | `AudioDecoder`, the sink, the `TempoFilter`        |
+| audio watchdog | with the audio thread                       | read-only: sink position and clock                 |
+| subtitle       | on first `selectSubtitleTrack`              | its own format context, libass renderer            |
+| next           | per `setNextSource`, until the file is open | the next file's decoders, until it hands them over |
 
 The decode thread and the pacer thread are the spine.
 
@@ -30,7 +31,7 @@ could never present during a stall -- which is the entire point of
 read-ahead. Moving presentation to its own thread means a slow frame,
 disk hiccup or GC pause stops costing the screen while queued inventory
 lasts. The pacer touches only heap arrays, the clock and the mailbox;
-the FFM arena stays confined to the decode thread.
+the decoder stays the decode thread's.
 
 ## FrameQueue: decode -> pacer
 
@@ -44,7 +45,7 @@ hands in:
 fun poll(replacement: ByteArray): Frame? = synchronized(lock) {
     if (count == 0) return null
     val cell = cells[head]
-    val out = Frame(cell.rgba, cell.width, cell.height, cell.ptsNanos, forcedFlags[head])
+    val out = Frame(cell.rgba, cell.planes, cell.width, cell.height, cell.ptsNanos, forcedFlags[head])
     cell.rgba = replacement          // array swap: no memcpy
     head = (head + 1) % cells.size
     count--; changes++
@@ -90,6 +91,19 @@ slot. Two constants shape it:
   publish. So a catch-up run after a clock jump costs bare decode
   (frames drop unconverted) but still surfaces ~1 frame per 150ms, and
   an overloaded machine degrades to a slideshow instead of a freeze.
+- Before that, on the fill side, `landsInTime`: a frame is turned into a
+  picture only if it would reach the screen before its successor is due,
+  counting what the picture costs (a smoothed measure of the conversion,
+  and on a GPU of the download before it). One that would not is left out
+  unconverted, under the same 150 ms guard. This is what a machine that
+  decodes in time and cannot make every picture runs on: it shows the
+  frames it can, each within a frame of its time, where showing all of
+  them late ended in the catch-up above with most conversions thrown
+  away. Measured on a 4K60 file whose pictures cost 28 ms each on a GPU:
+  six a second and a third of a second behind before, about thirty-five a
+  second and 25 ms behind after. The first frame after the decoder moved
+  has no period to be judged by and is always let in, so a lap or a
+  landing always shows.
 
 EOF, loop wrap and Ended all wait for the pacer to drain the queue tail
 first (`eofPending`). A backward clock jump without a seek is read as a
@@ -111,6 +125,16 @@ upstream-distinct from `FrameQueue`: the queue is the decode/pacer
 handoff (depth = inventory), the TripleBuffer is the pacer/consumer
 handoff (always three slots). The mailbox is rebuilt when frame
 geometry changes.
+
+A slot is handed out once, and a consumer can be replaced: a surface leaves
+the composition and a new one comes, on a player that stands still.
+`offerAgain` lets the next `acquire` answer with the consumer's own slot once
+more. The producer has stayed out of it all along, so nothing is copied or
+kept for the purpose. `VideoFrameHolder` asks as it makes its first take, and
+`VideoPlayer.offerAgain` asks the subtitle mailbox with it: a surface coming
+back at the size it had announces the canvas the overlay is already in, so
+nothing else would render the words again. Android's mailbox keeps its newest
+image and lends it a second time, which is why its loans are counted.
 
 ## The clock hierarchy
 
@@ -197,10 +221,12 @@ the wall -- and no longer says who may move it. The rule that kept the
 two clocks from fighting is now about WHEN rather than WHO: the clock is
 re-anchored only at points where nothing is in flight on either side,
 and the decode thread is the one that picks those points because it is
-the one that knows when a lap or a landing is complete.
+the one that knows when a lap or a landing is complete. The one exception
+is a join of two files on one line, where nothing stops and there is no such
+point: see "Two files on one line".
 
-Media time is PLACED only by the decode thread, and only where it knows
-nothing is in flight:
+Outside of that, media time is PLACED only by the decode thread, and only
+where it knows nothing is in flight:
 
 - the end of playback -- stopped first, then placed on the duration;
 - a lap -- after the queue has drained and the file's own time is up,
@@ -211,6 +237,10 @@ nothing is in flight:
   wall speed against the reading the press came FROM;
 - a frame step, which anchors on the frame it stopped at so a resume
   continues from it;
+- the start of the first file, once its first picture is decoded and
+  published forced. The sound holds until then the way it holds through a
+  seek, and is released by the same `videoLanded()`. A file with no picture
+  releases it at once;
 - a paused start, where the first frame is decoded, published forced and
   the clock stopped on it;
 - a lap or the end while nobody watches the picture. The decoder is not
@@ -235,7 +265,7 @@ at its own end and the picture waited for that, could not describe a
 file whose track is shorter than its picture: the timeline sawed back
 to zero while the picture still had seconds to run.
 
-AudioClock's four disciplined operations:
+AudioClock's disciplined operations:
 
 - **rebase(mediaNanos, sampleRate)** -- the one synchronized point a
   rate or track change can re-anchor *and* re-scale, atomically under
@@ -250,6 +280,13 @@ AudioClock's four disciplined operations:
   last one it returned (some backends reconcile `framePosition`
   non-monotonically around a flush/restart); the floor is cleared on a
   deliberate re-anchor.
+- **handOver(atFrame, mediaNanos)** -- the next file starts at a frame of the
+  device's own count, which may be behind it by now. Places time there, so the
+  thread that noticed late moves nothing.
+- **pauseWithDevice()** -- the pause of the side that stopped the line. The
+  player stops the clock when it is asked to, the line plays on until the audio
+  thread gets there, and what it played is counted when it is resumed. The
+  reading itself stands still, as a pause promises.
 - **setDeviceRunning(running)** -- whether the line is consuming, which
   only the pipeline knows: `isPaused` covers the player's pause and none
   of the seeks, switches and rate changes that also stop the line. It
@@ -272,7 +309,8 @@ A seek with sound is a coordination, not a jump:
    flush: the freeze is what makes it safe to take, and the flush is
    what destroys the evidence (see "What the device actually reports").
 3. The video lands by decoding forward to the target, publishing the
-   keyframe as a forced preview while it works.
+   keyframe as a forced preview while it works, where that is nearer to
+   the target than the picture on screen.
 4. The video side calls `videoLanded()`; the audio thread restarts the
    sink against the now-standing clock.
 
@@ -294,6 +332,18 @@ until the audio acknowledges its backlog. The lesson: pts alone cannot
 tell a phantom chase from a real one; the only honest signal is the
 audio side admitting what it still owes.
 
+### An end the sound has not taken back yet
+
+The same backlog has a second reading. `isEnded` is the audio thread's to
+clear, and a seek clears it when that thread performs it, so between the
+press and that moment the flag still describes the lap that finished. A
+player asking then whether the sound is over is told yes about a track it has
+just restarted: a frameless player went back to `Ended` on the spot, and a
+framed one did on a seek into a tail with sound and no picture. `hasEnded`
+and `hasSoundLeft` are what the video side asks, and both read `pendingSeeks`
+before the flag. The order matters: read after it, a seek performed between
+the two reads pairs the old flag with the new count.
+
 ## AudioPipeline
 
 The audio thread's blocking write to the sink **is** the pacing -- the
@@ -302,6 +352,99 @@ separate frame-rate loop. PCM flows through `TempoFilter` on that one
 write path (bypassed at rate 1.0). Looping is drain-then-wrap: flush
 the stretcher, let the buffered tail play out, then seek to zero and
 re-anchor. Seeks crop the decoder output to the sample at the target.
+
+A source switch comes with its file open and decoded to its first samples:
+`setSource` opens it on a thread of its own (`NextSource`), and the decode thread
+hands it over once it is ready. The open is the slow half and asks nothing of
+the line or of either thread, so the old file is what sounds through it and the
+player goes on hearing commands. What a file with nothing
+to play then means depends on the picture: under one the sound goes silent,
+since the picture is still something to play, and with sound alone the file
+is refused with the old one still playing. The decode thread waits for that
+answer without a limit, and breaks the new stream itself when a close
+arrives, since nothing else knows of it yet. An audio thread stuck in a read of the file
+being left cannot answer, and after half a second that read is broken for it
+(`breakStuckRead`). A line that refuses the new file
+after the old one has left it is handed to device-loss recovery, which opens
+it again in the old file's shape.
+
+A track switch opens the new decoder first for the same reason. What still
+has to come after the freeze is reading the playhead.
+
+**The line outlives the file.** A switch reopens the device only when it has
+to. `keepsLine` keeps the open line for a file in the shape the line is in,
+and for one in the shape the line was negotiated from (`lineSource`): the
+ladder would walk the same rungs to the same answer. The kept line is
+frozen, flushed and started again. A line the watchdog closed is never kept,
+since `activeFormat` still names what the last open agreed and only a reopen
+finds out whether there is a device at all.
+
+### Two files on one line
+
+`setNextSource` on a player with sound alone writes the next file's samples
+right behind this one's last. Nothing is flushed, stopped or reopened, and that
+is all a join is: `joinNext` swaps the decoder at the end of the stream and the
+pump goes on. It asks `keepsLine`, since the line has to carry both, and the
+player's `loop`, which outranks it.
+
+What takes care is that writing runs ahead of hearing by whatever the line
+holds. Between the two the player speaks for the file being HEARD, so for that
+window there are two decoders:
+
+- `Join.atFrame` is the line's own frame the new file starts at, counted from
+  the same balance the tail wait runs on. When `framePosition` passes it,
+  `advance` closes the old decoder and publishes the new file.
+- `AudioClock.handOver` places the new file's time AT that frame rather than at
+  the moment the crossing was noticed, so noticing late moves nothing. Writes go
+  out in ten-millisecond pieces during the window to keep the notice short.
+- A press in the window (a seek, a rate change, a track switch, the file taken
+  back, looping turned on) is about the old file. `undoJoin` puts its decoder
+  back and gives the new one the samples it had already handed over
+  (`Join.taken`), and the press then flushes and re-crops as it always does.
+  Nothing is read twice, so this holds for a next file that reads forward only.
+  An OLD file that reads forward only cannot be read back from, so there the
+  join stands.
+- A device lost in the window took the end of one file and the start of the next
+  with it, so recovery undoes the join before it asks the clock where to resume.
+
+A press can also come too late: the device passes the seam, and the player hears
+of it a moment after. Seeks and track switches carry how many joins their caller
+knew of (`advancesSeen`), and one that knew of fewer than have passed was meant
+for a file that is over. It is answered and not performed.
+
+Whose the next file's decoder is has one rule: once offered, it is the audio
+thread's until that thread says otherwise. A close that comes before the answer
+is not an answer, and freeing it then would pull the memory from under a read.
+
+The next file is opened on a thread of its own (`NextSource`). The audio thread
+cannot do it: an open that outlasts the line's 200 ms is a hole in the song
+before. The decoders are confined by contract (one thread at a time, handed over
+through a future) and not by their arena, which is a shared one. The scaler's
+buffers are the exception: they are confined and taken at the first conversion,
+which only ever happens on the decode thread.
+
+With a picture the files meet at the end of the last frame, which only the decode
+thread knows, so the sound waits there instead of being offered to the audio
+side: the lap wait that a loop uses decides when, and the switch from there is a
+`setSource` with nothing left to open.
+
+A next file still opening when its turn comes is waited for on the command
+queue (`holding`), never by blocking on it: a stream can take for ever to open,
+and taking it back is one of the commands. `nextIsDue` is asked on every turn of
+both loops, which is what keeps `Ended` from standing with a file waiting,
+whichever way it got there.
+
+**A read that throws ends the file and not this side.** `reading` keeps what
+broke, the pump plays out what it had, and the thread then stands at an end like
+any other with the cause in `failure`. It used to unwind the thread and close the
+sink, which took the sound of every later file with it, and over a join the end
+of the song before. A sound-only player fails with that cause. One with a picture
+plays on in silence, and gets sound again with the next file.
+
+The end of the sound reaches a frameless player as a `SoundEnded` wake, for
+the reason `RoomFreed` exists. It is sent from the pump's idle branch rather
+than where `isEnded` is set, because a seek past the last sample sets the
+flag while the seek is still counted as owed, and `hasEnded` would deny it.
 
 The **device-death watchdog** is a separate thread that judges a stall
 by how long one write has been outstanding; past a wall deadline it

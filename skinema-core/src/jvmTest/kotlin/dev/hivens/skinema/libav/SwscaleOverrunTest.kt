@@ -11,14 +11,13 @@ import kotlin.test.assertEquals
 /**
  * sws_scale's packed RGBA writer emits whole SIMD blocks, spilling past a
  * width not aligned to the block (1080 writes ~32 B past a tight w*h*4, while
- * the 16-aligned 2560/1280 spill nothing). VideoDecoder.ensureSws pads its
+ * the 16-aligned 2560/1280 spill nothing). [RgbaConverter] pads its
  * destination by [SWS_PAD] for exactly this; here the same pad must absorb the
  * spill, i.e. nothing is written at or past w*h*4 + [SWS_PAD].
  */
 class SwscaleOverrunTest {
 
-    // Must match VideoDecoder.SWS_WRITE_PADDING.
-    private val SWS_PAD = 128L
+    private val SWS_PAD = SWS_WRITE_PADDING
 
     private fun spillPastPad(w: Int, h: Int): Int {
         val guard = 4096
@@ -37,7 +36,7 @@ class SwscaleOverrunTest {
                 setAtIndex(JAVA_INT, 0, yl); setAtIndex(JAVA_INT, 1, cl); setAtIndex(JAVA_INT, 2, cl)
             }
 
-            // Mirror ensureSws: the real destination is w*h*4 + SWS_PAD; a
+            // Mirror RgbaConverter: the real destination is w*h*4 + SWS_PAD; a
             // guard past that catches any spill the pad fails to absorb.
             val bytes = w.toLong() * h * 4
             val total = bytes + SWS_PAD + guard

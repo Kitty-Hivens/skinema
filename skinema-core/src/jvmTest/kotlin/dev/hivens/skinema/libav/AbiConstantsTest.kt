@@ -49,6 +49,11 @@ class AbiConstantsTest {
             "subrip" to LibavAbi.AV_CODEC_ID_SUBRIP,
             "webvtt" to LibavAbi.AV_CODEC_ID_WEBVTT,
             "ass" to LibavAbi.AV_CODEC_ID_ASS,
+            "mpeg2video" to LibavAbi.AV_CODEC_ID_MPEG2VIDEO,
+            "mjpeg" to LibavAbi.AV_CODEC_ID_MJPEG,
+            "h264" to LibavAbi.AV_CODEC_ID_H264,
+            "hevc" to LibavAbi.AV_CODEC_ID_HEVC,
+            "av1" to LibavAbi.AV_CODEC_ID_AV1,
             "vp8" to LibavAbi.AV_CODEC_ID_VP8,
             "vp9" to LibavAbi.AV_CODEC_ID_VP9,
         )

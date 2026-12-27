@@ -215,6 +215,7 @@ class AudioClock(
             floorNanos = Long.MIN_VALUE
             forgetCadence()
             pausedAt = atMediaNanos
+            heardUnderPause = Long.MIN_VALUE
             reanchorDetached(atMediaNanos, running = true)
             isPaused = false
         }
@@ -245,6 +246,28 @@ class AudioClock(
         }
     }
 
+    /**
+     * [pause] from the side that has just stopped the line. A clock paused
+     * already was paused ahead of it, and stands behind by what the line went on
+     * to play. That was heard, so [resume] goes on from behind it. Until then the
+     * reading stays where the pause put it: a position that moves under a pause
+     * is the one thing a pause is there to prevent.
+     */
+    fun pauseWithDevice() {
+        val generation = anchorGeneration
+        val frames = sampleDevice()
+        val wall = System.nanoTime()
+        synchronized(lock) {
+            if (!isPaused) {
+                pausedAt = currentLocked(frames.takeIf { anchorGeneration == generation }, wall)
+                isPaused = true
+            } else if (frames != null && anchorGeneration == generation && detachedAtWall < 0 && !detachedPaused) {
+                val played = baseMediaNanos + framesToNanos(((frames - baseFrames) * tempo).toLong())
+                heardUnderPause = played
+            }
+        }
+    }
+
     override fun resume() {
         val generation = anchorGeneration
         val frames = sampleDevice()
@@ -254,6 +277,8 @@ class AudioClock(
             // driving: the device gets a fresh anchor, the wall a fresh start.
             val usable = frames.takeIf { anchorGeneration == generation }
             anchorGeneration++
+            pausedAt = maxOf(pausedAt, heardUnderPause)
+            heardUnderPause = Long.MIN_VALUE
             baseMediaNanos = pausedAt
             baseFrames = usable ?: baseFrames
             // The line stood still through the pause, so the cadence measured
@@ -272,6 +297,10 @@ class AudioClock(
 
     private var pausedAt = 0L
 
+    // Where the line stood when it stopped, for a pause that was told to this
+    // clock first. Of no meaning past anything that places time anew.
+    private var heardUnderPause = Long.MIN_VALUE
+
     /** Re-anchor after the sink was flushed; the audio thread owns this. */
     override fun seek(mediaNanos: Long) {
         val generation = anchorGeneration
@@ -286,14 +315,15 @@ class AudioClock(
             reanchorDetached(mediaNanos, running = !isPaused)
             // A seek moves the position whether or not time is running.
             pausedAt = mediaNanos
+            heardUnderPause = Long.MIN_VALUE
         }
     }
 
     /**
-     * Re-anchor onto a fresh device line: media time continues from
-     * [mediaNanos] with future deltas scaled by [sampleRate]. A track
-     * switch reopens the sink (position restarts at zero) and may change
-     * the rate; both are only safe at an anchor, and this is that anchor.
+     * Re-anchor onto the line as it now stands: media time continues from
+     * [mediaNanos] with future deltas scaled by [sampleRate]. A switch of
+     * track or file may reopen the sink (position restarts at zero) and
+     * change the rate. Both are only safe at an anchor, and this is that anchor.
      * It is also the re-attach after a device-loss detach (AudioPipeline
      * recovery): it ends the wall-time fallback so media time tracks the
      * device again. No-op on the detach state for the track-switch caller,
@@ -311,10 +341,33 @@ class AudioClock(
             floorNanos = Long.MIN_VALUE
             forgetCadence()
             pausedAt = mediaNanos
+            heardUnderPause = Long.MIN_VALUE
             detachedAtWall = -1L
             detachedMedia = 0L
             detachedPaused = false
             deviceDetached = false
+        }
+    }
+
+    /**
+     * The line went on from one file into the next without stopping, and the
+     * next one starts at the device's frame [atFrame]: media time from there
+     * on is that file's, [mediaNanos] at that frame. Where the device stands
+     * now is not asked, so a caller that noticed late moves nothing.
+     */
+    fun handOver(atFrame: Long, mediaNanos: Long) {
+        synchronized(lock) {
+            anchorGeneration++
+            // What the old file's own time read at that frame, which a clock
+            // paused past it has to shed as well.
+            val left = baseMediaNanos + framesToNanos(((atFrame - baseFrames) * tempo).toLong())
+            baseMediaNanos = mediaNanos
+            baseFrames = atFrame
+            // A caller that could not wait hands over ahead of the device, and
+            // the file has not begun until it gets there.
+            floorNanos = mediaNanos
+            pausedAt = (pausedAt - left + mediaNanos).coerceAtLeast(mediaNanos)
+            if (heardUnderPause != Long.MIN_VALUE) heardUnderPause += mediaNanos - left
         }
     }
 

@@ -102,7 +102,9 @@ fun setSubtitleCanvasSize(width: Int, height: Int)
 ```
 
 `acquireSubtitles` returns the newest overlay, or `null` for "nothing
-newer." Gate drawing on `activeSubtitleTrack` being non-null. Tell the
+newer." A reader that takes over from another asks for the one on screen with
+`offerAgain`, the call it makes for the frame (see
+[video-player.md](video-player.md)). Gate drawing on `activeSubtitleTrack` being non-null. Tell the
 player the size you rasterize at with `setSubtitleCanvasSize`, the way
 `VideoSurface` does, so text is sized to the display rather than the
 coded video.

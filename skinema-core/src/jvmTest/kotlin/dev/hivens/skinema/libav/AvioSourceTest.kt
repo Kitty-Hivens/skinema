@@ -107,6 +107,20 @@ class AvioSourceTest {
         }
     }
 
+    /** A file whose sizes do not add up has FFmpeg ask for a place before its start. A source may well throw on that. */
+    @Test
+    fun `a source is never asked for a place before its start`() {
+        Fixtures.assumeDecodeEnvironment()
+        Arena.ofConfined().use { arena ->
+            val source = SeekableSource(total = 100)
+            val avio = AvioSource(arena, source)
+            assertEquals(-1L, avio.seekPacket(MemorySegment.NULL, -1, LibavAbi.SEEK_SET))
+            assertEquals(-1L, avio.seekPacket(MemorySegment.NULL, -5, LibavAbi.SEEK_CUR))
+            assertEquals(-1L, avio.seekPacket(MemorySegment.NULL, -101, LibavAbi.SEEK_END))
+            assertEquals(0, source.seeks)
+        }
+    }
+
     @Test
     fun `SET, CUR and END resolve to the absolute offset the source is handed`() {
         Fixtures.assumeDecodeEnvironment()

@@ -152,6 +152,27 @@ class SeekModesTest {
     }
 
     @Test
+    fun `an exact seek near the picture shown goes to it without a jump back`() {
+        val source = ScriptedFrameSource(frameCount = 100, keyframeEvery = 50)
+        player(source).use { p ->
+            assertTrue(awaitTrue { p.acquireFrame() != null }, "playback must start")
+            p.seek(3_000_000_000L)
+            assertTrue(awaitTrue { p.acquireFrame()?.ptsNanos == 3_000_000_000L }, "the seek must land")
+            p.pause()
+            assertTrue(awaitTrue { p.state is VideoPlayer.State.Paused }, "state=${p.state}")
+
+            // The spot already shown, one a little on, and one a little back,
+            // all of them thirty frames past their keyframe.
+            for (target in listOf(3_000_000_000L, 3_300_000_000L, 3_100_000_000L)) {
+                val before = source.convertCount.get()
+                p.seek(target)
+                assertTrue(awaitTrue { p.acquireFrame()?.ptsNanos == target }, "the seek to $target must land")
+                assertEquals(1, source.convertCount.get() - before, "only the landing at $target is shown")
+            }
+        }
+    }
+
+    @Test
     fun `an inexact seek lands on the keyframe at once`() {
         val source = ScriptedFrameSource(frameCount = 60, keyframeEvery = 10)
         player(source).use { p ->

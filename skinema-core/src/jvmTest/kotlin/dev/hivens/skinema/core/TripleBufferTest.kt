@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 
 class TripleBufferTest {
 
@@ -78,5 +79,56 @@ class TripleBufferTest {
         assertNotSame(first, second)
         assertEquals(7, first!!.value)
         assertEquals(8, second!!.value)
+    }
+
+    @Test
+    fun `a slot offered again is acquired once more, and only once`() {
+        val buf = TripleBuffer(Slot(), Slot(), Slot())
+        buf.writing.value = 7
+        buf.publish()
+        val first = buf.acquire()
+        buf.offerAgain()
+        val again = buf.acquire()
+        assertSame(first, again)
+        assertEquals(7, again?.value)
+        assertNull(buf.acquire(), "offered once, so handed out once")
+    }
+
+    @Test
+    fun `a newer slot comes instead of the one offered again, which is not handed out after it`() {
+        val buf = TripleBuffer(Slot(), Slot(), Slot())
+        buf.writing.value = 7
+        buf.publish()
+        buf.acquire()
+        buf.offerAgain()
+        buf.writing.value = 8
+        buf.publish()
+        assertEquals(8, buf.acquire()?.value)
+        assertNull(buf.acquire(), "the offer was for the slot before this one")
+    }
+
+    @Test
+    fun `there is nothing to offer again before the first acquire`() {
+        val buf = TripleBuffer(Slot(), Slot(), Slot())
+        buf.offerAgain()
+        assertNull(buf.acquire(), "nothing was ever published")
+        buf.writing.value = 7
+        buf.publish()
+        buf.offerAgain()
+        assertEquals(7, buf.acquire()?.value)
+        assertNull(buf.acquire(), "a slot nobody had taken is a new one, not one offered again")
+    }
+
+    @Test
+    fun `the producer stays out of a slot that is offered again`() {
+        val buf = TripleBuffer(Slot(), Slot(), Slot())
+        buf.writing.value = 7
+        buf.publish()
+        val held = buf.acquire()!!
+        buf.offerAgain()
+        repeat(4) {
+            assertNotSame(held, buf.writing)
+            buf.publish()
+        }
     }
 }
