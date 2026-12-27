@@ -571,7 +571,6 @@ actual class AudioDecoder private constructor(
                 Libav.checkAv(Libav.avformatFindStreamInfo(fmtCtx), "avformat_find_stream_info")
                 val times = PacketTimes(fmtCtx, stretches)
                 packets = times
-                if (survey) stretches.surveyOnce(times::survey)
 
                 val tracks = enumerateTracks(fmtCtx, arena)
                 val chosen: Int
@@ -628,13 +627,18 @@ actual class AudioDecoder private constructor(
 
                 val startTimeNanos = formatStartTimeNanos(fmtCtx)
                 val duration = containerDurationNanos(fmtCtx, stream, timeBaseNum, timeBaseDen)
+                val tags = containerTags(fmtCtx, arena)
+                val chapters = containerChapters(fmtCtx, arena, startTimeNanos)
+                val coverArt = attachedCoverArt(fmtCtx)
+                // Last, for the reason [VideoDecoder] gives.
+                if (survey) stretches.surveyOnce(times::survey)
                 return AudioDecoder(
                     arena, fmtCtx, codecCtx, packet, frame, chosen, timeBaseNum, timeBaseDen,
                     startTimeNanos,
                     duration, tracks,
-                    containerTags(fmtCtx, arena),
-                    containerChapters(fmtCtx, arena, startTimeNanos),
-                    attachedCoverArt(fmtCtx),
+                    tags,
+                    chapters,
+                    coverArt,
                     avioSource,
                     packets = times,
                 )

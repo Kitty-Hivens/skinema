@@ -873,6 +873,12 @@ actual class VideoDecoder private constructor(
             val dts = packet.get(JAVA_LONG, LibavAbi.Packet.DTS)
             val shown = if (pts != LibavAbi.AV_NOPTS_VALUE) pts else dts
             val decoded = if (dts != LibavAbi.AV_NOPTS_VALUE) dts else pts
+            if (shown == LibavAbi.AV_NOPTS_VALUE && checkNotNull(packets).goesByByte) {
+                // The rest of a picture the byte lies in. It has no start and no time.
+                Libav.avPacketUnref(packet)
+                first = false
+                continue
+            }
             // A container without times has nothing to be held against.
             if (shown == LibavAbi.AV_NOPTS_VALUE || (isKeyPacket(packet) && shown <= ts)) {
                 landedOn = reference(packet)
@@ -1879,7 +1885,6 @@ actual class VideoDecoder private constructor(
                 Libav.checkAv(Libav.avformatFindStreamInfo(fmtCtx), "avformat_find_stream_info")
                 val times = PacketTimes(fmtCtx, stretches)
                 packets = times
-                if (survey) stretches.surveyOnce(times::survey)
 
                 val decoderOut = arena.allocate(ADDRESS)
                 val best = Libav.avFindBestStream(fmtCtx, LibavAbi.AVMEDIA_TYPE_VIDEO, decoderOut)
@@ -1952,15 +1957,22 @@ actual class VideoDecoder private constructor(
                 if (codedWidth <= 0 || codedHeight <= 0) {
                     throw LibavException("$label has a video stream with no dimensions -- truncated or corrupt")
                 }
+                val tags = containerTags(fmtCtx, arena)
+                val chapters = containerChapters(fmtCtx, arena, startTimeNanos)
+                val coverArt = attachedCoverArt(fmtCtx)
+                val subtitleTracks = enumerateSubtitleTracks(fmtCtx, arena)
+                // Last, since the demuxer learns of streams that start late as it
+                // reads, and those another reader's would not know.
+                if (survey) stretches.surveyOnce(times::survey)
                 return VideoDecoder(
                     arena, fmtCtx, codecCtx, packet, frame, streamIndex, timeBaseNum, timeBaseDen,
                     startTimeNanos,
                     duration,
-                    containerTags(fmtCtx, arena),
-                    containerChapters(fmtCtx, arena, startTimeNanos),
-                    attachedCoverArt(fmtCtx),
+                    tags,
+                    chapters,
+                    coverArt,
                     displayRotationDegrees(codecpar),
-                    enumerateSubtitleTracks(fmtCtx, arena),
+                    subtitleTracks,
                     (codedWidth to codedHeight).takeIf { codedWidth > 0 && codedHeight > 0 },
                     hw.pixFmt,
                     hardware,

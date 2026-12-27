@@ -2303,7 +2303,7 @@ README once the library is usable.
   have a demuxer each, and the player only ever sees what comes out of them, so a
   correction there would have to be made three times and agree. `PacketTimes`
   makes it as a packet is read. FFmpeg's command line tool does it at the same
-  place and by the same two bounds.
+  place.
 
   **What was measured before it was built.** The fall was there at every seam
   (-960 ms for parts of a second). A clock that went from three hours to zero did
@@ -2315,6 +2315,16 @@ README once the library is usable.
   demuxers it watches, and every reader sees the same packets in the same order,
   since nothing here discards a stream. A reader that would set `AVStream.discard`
   breaks the second.
+
+  **The rule was written twice.** The first one took the bounds of FFmpeg's tool
+  (a fall of 100 ms, a lead of ten seconds over the other streams) and passed every
+  test it was given. A second reader put ordinary files through it, and it broke
+  them: a sound that ends early, a slide every fifteen seconds, a DVD with pictures
+  put in order, two programs in one stream. A tool that is told to convert a file
+  may guess, and a player that showed the file right yesterday may not. What came of
+  it is a rule that asks for proof, and a check worth repeating for any change below
+  the decoders: 67 files with one clock, every picture, every chunk of sound and
+  forty seeks in each, held against the release before. All the same.
 
   How it works is in docs/internal/decoding.md. Not looked at: chained
   Ogg, and Android, where Media3 has the demuxer.

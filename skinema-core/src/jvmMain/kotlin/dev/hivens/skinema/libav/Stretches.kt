@@ -7,7 +7,16 @@ import kotlin.math.abs
  * [offsetNanos] what its times take to go on from the run before it, and
  * [beginsNanos] when it starts on the timeline of the whole file.
  */
-internal class Stretch(val from: Long, val offsetNanos: Long, val beginsNanos: Long)
+internal class Stretch(
+    val from: Long,
+    val offsetNanos: Long,
+    val beginsNanos: Long,
+    /**
+     * Placed by the end of another stretch than the one before it, since that
+     * one was found later. Whoever reads from there into this one knows better.
+     */
+    val loose: Boolean = false,
+)
 
 /**
  * The stretches of one input, shared by everything that reads it. The picture,
@@ -27,14 +36,17 @@ internal class Stretches {
     var reachedNanos: Long? = null
         private set
 
-    private var surveyed = false
+    /** Whether the file was looked over before anything was shown of it. */
+    @Volatile
+    var surveyed = false
+        private set
 
     /** Runs [survey] for the first reader that asks, and has the others wait for what it finds. */
     @Synchronized
     fun surveyOnce(survey: () -> Unit) {
         if (surveyed) return
-        surveyed = true
         survey()
+        surveyed = true
     }
 
     /** Whether the times start over anywhere, as far as anybody has read. */
@@ -50,30 +62,39 @@ internal class Stretches {
     /**
      * Splits [stretch] at the byte [from]. False when somebody else was there
      * between the look and the split, and then there is something new to look
-     * at. What follows was placed by the end of [stretch] and moves with it.
+     * at. What follows was placed by the end of [stretch] and moves along, for
+     * as long as the end of the new one is not known.
      */
     @Synchronized
     fun split(stretch: Stretch, following: Stretch?, from: Long, offsetNanos: Long, beginsNanos: Long): Boolean {
-        val now = all
-        val index = now.indexOf(stretch)
-        if (index < 0 || now.getOrNull(index + 1) !== following) return false
-        val moved = offsetNanos - stretch.offsetNanos
-        all = now.take(index + 1) + Stretch(from, offsetNanos, beginsNanos) +
-            now.drop(index + 1).map { Stretch(it.from, it.offsetNanos + moved, it.beginsNanos + moved) }
-        // Only where it is in one of those: whoever finds a seam has read up to it.
-        if (following != null) reachedNanos = reachedNanos?.let { if (it >= following.beginsNanos) it + moved else it }
+        val index = all.indexOf(stretch)
+        if (index < 0 || all.getOrNull(index + 1) !== following) return false
+        val behind = moved(index + 1, offsetNanos - stretch.offsetNanos, loose = true)
+        all = all.take(index + 1) + Stretch(from, offsetNanos, beginsNanos) + behind
         return true
+    }
+
+    /** Puts a loose [stretch] where it belongs, and what follows it along. False when somebody else did. */
+    @Synchronized
+    fun place(stretch: Stretch, offsetNanos: Long): Boolean {
+        val index = all.indexOf(stretch)
+        if (index < 0) return false
+        val behind = moved(index, offsetNanos - stretch.offsetNanos, loose = false)
+        all = all.take(index) + behind
+        return true
+    }
+
+    /** The stretches from the one at [index] on, [by] later. Only the first of them has another one before it. */
+    private fun moved(index: Int, by: Long, loose: Boolean): List<Stretch> {
+        val first = all.getOrNull(index) ?: return emptyList()
+        // Only where it is in one of those: whoever finds a seam has read up to it.
+        reachedNanos = reachedNanos?.let { if (it >= first.beginsNanos) it + by else it }
+        return all.drop(index).map { Stretch(it.from, it.offsetNanos + by, it.beginsNanos + by, if (it === first) loose else it.loose) }
     }
 
     fun reach(nanos: Long) {
         if (nanos <= (reachedNanos ?: Long.MIN_VALUE)) return
         synchronized(this) { reachedNanos = maxOf(nanos, reachedNanos ?: nanos) }
-    }
-
-    /** Has [stretch] start at [from], where a packet of it was found ahead of the one it was found by. */
-    @Synchronized
-    fun startEarlier(stretch: Stretch, from: Long) {
-        all = all.map { if (it === stretch && from < it.from) Stretch(from, it.offsetNanos, it.beginsNanos) else it }
     }
 }
 
@@ -90,116 +111,213 @@ internal class PacketTime(
 )
 
 /**
- * One reader's way through the [Stretches]: holds each packet against the ones
- * before it and says which stretch it is in.
+ * One reader's way through the [Stretches]: says which stretch a packet is in,
+ * and finds where a new one starts.
  *
- * Times start over in a stream where they fall, or leap further than
- * [LEAP_NANOS]. The leap is there for FFmpeg: a clock that starts over far
- * below where it was looks to it like one that ran out of bits, and it adds
- * what the bits hold, which for a transport stream is twenty six hours. Both
- * bounds are those of FFmpeg's own command line tool.
+ * Most files have one stretch, and among them are many whose times look odd at
+ * some place: a sound that ends long before the picture, a picture every ten
+ * seconds, two programs with clocks of their own, a packet with its time
+ * damaged. Taken for a seam, any of those puts the rest of a good file
+ * somewhere else, which is worse than a seam not found. So a stream is held
+ * against nothing but itself, and a jump of its times is a seam only when the
+ * packets after it bear that out. See [settle].
  */
 internal class StretchWalk(private val stretches: Stretches) {
 
-    /** Where a stream stands: the stretch its last packet was in, when the next is due and when what it had ends. */
-    private class Progress(val stretch: Stretch, val dueNanos: Long, val endNanos: Long)
+    /**
+     * Where a stream stands in a stretch, in times as the file has them: a
+     * stretch may be moved along the timeline by another reader.
+     */
+    private class Progress(
+        /** The stretch, by its byte. */
+        val from: Long,
+        /** Its last packet, and the one before that. */
+        val atNanos: Long,
+        val priorNanos: Long,
+        /** From the one to the other, where that is no jump. */
+        val stepNanos: Long,
+        /** What was shown last, and for how long as far as is known. Pictures come in the order they are decoded. */
+        val shownNanos: Long,
+        val lastsNanos: Long,
+        /** How many packets had been read by then. */
+        val heard: Long,
+    ) {
+        val endNanos: Long get() = shownNanos + lastsNanos
+    }
+
+    private enum class Verdict { SETTLED, BAD_TIME, ASK_AGAIN }
 
     private val streams = HashMap<Int, Progress>()
+    private var heard = 0L
 
     /** Forgets where the streams stood: the demuxer is somewhere else now. */
     fun moved() = streams.clear()
 
-    /** The stretch [packet] is in, or null where the times start over with it. */
-    fun stretchOf(packet: PacketTime): Stretch? {
-        val here = stretches.at(packet.pos)
-        if (!packet.steady) return here
-        val before = streams[packet.stream]
-        // The seam was settled already, by another reader or on another lap.
-        val stretch = if (before != null && before.stretch !== here && before.stretch.from != here.from) here else goesOnIn(packet, here)
-        if (stretch != null) note(packet, stretch)
-        return stretch
-    }
-
-    /** Whether [packet] follows from what was read so far, at the offset of [here]. */
-    private fun follows(packet: PacketTime, here: Stretch): Boolean {
-        val due = streams[packet.stream]?.dueNanos
-        val front = streams.values.maxOfOrNull { it.dueNanos } ?: return true
-        val at = packet.decodedAt + here.offsetNanos
-        val fell = if (due != null) at < due - FALL_NANOS else at < front - LEAP_NANOS
-        return !fell && at <= front + LEAP_NANOS
-    }
-
-    private fun goesOnIn(packet: PacketTime, here: Stretch): Stretch? {
-        if (follows(packet, here)) return here
-        // Packets are found in the order they end and not the order they
-        // start, so one that starts a little before the seam comes after it.
-        val next = stretches.after(here) ?: return null
-        if (abs(packet.decodedAt + next.offsetNanos - next.beginsNanos) > OVERLAP_NANOS) return null
-        stretches.startEarlier(next, packet.pos)
-        return stretches.at(packet.pos)
-    }
-
     /**
-     * Whether [packet], read after [first], is of the stretch [first] starts.
-     * Its byte says so where that is behind the seam. Ahead of the seam it is
-     * told by whether it goes on from what came before: the last packet of the
-     * old stretch is there, and so is one of the new that ended later.
+     * The stretch [packet] is in. [behind] is what comes after it in the file,
+     * and is read where the times of its stream jump. Whatever is taken from it
+     * has to be handed in here in turn.
      */
-    private fun isPast(first: PacketTime, packet: PacketTime): Boolean =
-        packet.pos >= first.pos || !follows(packet, stretches.at(packet.pos))
-
-    /** Whether [packet], read after [first], is the sound the stretch [first] starts is placed by. */
-    fun places(first: PacketTime, packet: PacketTime): Boolean =
-        packet.sound && isPast(first, packet) && abs(packet.decodedAt - first.decodedAt) < OVERLAP_NANOS
-
-    /**
-     * Starts a stretch at [first], a packet [stretchOf] had no answer for.
-     * [behind] is what was read after it, up to the first sound of the new
-     * stretch where there is one.
-     *
-     * The sound decides, because it is played without a look at its times and
-     * everything else is shown by it: a stretch placed by the picture would
-     * leave the two apart by what one outlasts the other, and by as much again
-     * at every seam. Where a sound is long over when the picture ends, or there
-     * is none, whatever ends last decides.
-     */
-    fun startOver(first: PacketTime, behind: List<PacketTime>) {
-        val here = stretches.at(first.pos)
-        val following = stretches.after(here)
-        val ends = HashMap<Int, Long>()
-        for ((stream, progress) in streams) ends[stream] = progress.endNanos
-        // The rest of the old stretch, handed out by the demuxer after the seam.
-        for (late in behind) {
-            if (late.steady && !isPast(first, late)) ends.merge(late.stream, late.shownAt + late.lasts + here.offsetNanos, ::maxOf)
+    fun stretchOf(packet: PacketTime, behind: Sequence<PacketTime>): Stretch {
+        while (true) {
+            // One look at the list. Between two, another reader may have found
+            // the very seam this packet is at.
+            val now = stretches.all
+            val index = now.indexOfLast { it.from <= packet.pos }
+            val here = now[index]
+            if (!packet.steady) return here
+            // No past to hold it against where this is null.
+            val before = streams[packet.stream]
+            val verdict = when {
+                before == null -> Verdict.SETTLED
+                before.from == here.from ->
+                    if (jumps(packet, before)) settle(packet, before, here, now.getOrNull(index + 1), null, behind.iterator()) else Verdict.SETTLED
+                // A seam that is known, by another reader or from another lap.
+                here.loose && now.getOrNull(index - 1)?.from == before.from ->
+                    settle(packet, before, now[index - 1], null, here, behind.iterator())
+                else -> Verdict.SETTLED
+            }
+            when (verdict) {
+                // Another reader was at this seam in the meantime, and what it
+                // settled is what counts.
+                Verdict.ASK_AGAIN -> continue
+                // Held against it, the next good time would jump as well.
+                Verdict.BAD_TIME -> return here
+                Verdict.SETTLED -> return stretches.at(packet.pos).also { note(packet, it) }
+            }
         }
-        val last = ends.values.maxOrNull() ?: return
-        val sound = if (first.sound) first else behind.firstOrNull { places(first, it) }
-        val soundEnd = sound?.let { ends[it.stream] }?.takeIf { last - it <= OVERLAP_NANOS }
-        val offset = if (sound != null && soundEnd != null) soundEnd - sound.shownAt else last - first.shownAt
-        val begins = minOf(first.shownAt, sound?.shownAt ?: first.shownAt) + offset
-        stretches.split(here, following, minOf(first.pos, sound?.pos ?: first.pos), offset, begins)
     }
 
-    /** Takes [packet] as it is, in the stretch its byte is in. */
-    fun accept(packet: PacketTime): Stretch = stretches.at(packet.pos).also { note(packet, it) }
+    /**
+     * Whether the times of a stream start over with [packet], as far as the
+     * stream alone can tell. They fall, or they leap ahead. The leap is there
+     * for FFmpeg: a clock that starts over far below where it was looks to it
+     * like one that ran out of bits, and it adds what the bits hold, which for a
+     * transport stream is twenty six hours.
+     *
+     * Held against the time of the packet before and not against its end, since
+     * how long a packet lasts is what a header says of it, and headers are wrong.
+     */
+    private fun jumps(packet: PacketTime, before: Progress): Boolean {
+        // Back from one bad time that was not far enough off to be asked about.
+        if (packet.decodedAt - before.priorNanos in 1..FALL_NANOS) return false
+        val by = packet.decodedAt - before.atNanos
+        // Past a survey a smaller leap is one it did not find. The timeline was
+        // shown with it, and closed now, every place behind it would become
+        // another one.
+        return by < -FALL_NANOS || by > if (stretches.surveyed) HOUR_NANOS else LEAP_NANOS
+    }
+
+    /**
+     * Decides whether there is a seam at [first], a packet that [jumps] from
+     * where its stream [own] stood in [here], and splits that ahead of
+     * [following] where there is. With [known] there is one, which starts that
+     * stretch, and only its place is asked for.
+     *
+     * A clock that starts over does so for all there is. So the packet after it
+     * in the same stream has to stay where it went, or it was one bad time, and
+     * every other stream has to jump as well. One that has a packet behind the
+     * seam and goes on as before proves there is none. One that was heard lately
+     * and has no more packets says nothing: the part before may have been its
+     * last.
+     *
+     * With no other stream to ask, a leap of less than an hour is left alone. It
+     * may be all there is between two pictures.
+     */
+    private fun settle(
+        first: PacketTime,
+        own: Progress,
+        here: Stretch,
+        following: Stretch?,
+        known: Stretch?,
+        behind: Iterator<PacketTime>,
+    ): Verdict {
+        val by = first.decodedAt - own.atNanos
+        val lately = streams.filter { (stream, it) -> stream != first.stream && it.from == here.from && heard - it.heard < LATELY_PACKETS }.keys
+        val ends = HashMap<Int, Long>()
+        for ((stream, it) in streams) if (it.from == here.from) ends[stream] = it.endNanos
+        val jumped = LinkedHashMap<Int, PacketTime>()
+        var from = first.pos
+        var stays = false
+        while (!(stays && jumped.keys.containsAll(lately)) && behind.hasNext()) {
+            val packet = behind.next()
+            if (!packet.steady || packet.stream in jumped) continue
+            val since = packet.decodedAt - first.decodedAt
+            val before = streams[packet.stream]?.takeIf { it.from == here.from }
+            when {
+                packet.stream == first.stream -> {
+                    if (known == null && !stays && abs(packet.decodedAt - own.atNanos) < abs(since)) return Verdict.BAD_TIME
+                    stays = true
+                    // Whoever has not been heard by now is not in the new stretch.
+                    if (since > SILENT_NANOS) break
+                }
+                // Not heard before the seam, and found to start ahead of it.
+                before == null -> if (packet.pos < from && abs(since) < SILENT_NANOS) from = packet.pos
+                if (known != null) packet.pos >= known.from else jumps(packet, before) -> jumped[packet.stream] = packet
+                known == null && packet.pos >= first.pos -> return Verdict.SETTLED
+                // What was left of the old stretch, handed out when it had ended.
+                else -> ends.merge(packet.stream, packet.shownAt + lasting(packet, before.stepNanos), ::maxOf)
+            }
+        }
+        if (known == null && jumped.isEmpty() && (!stays || by in 1..HOUR_NANOS)) return Verdict.SETTLED
+
+        // The sound decides, because it is played without a look at its times
+        // and everything else is shown by it: a stretch placed by the picture
+        // would leave the two apart by what one outlasts the other, and by as
+        // much again at every seam. Where a sound is long over when the picture
+        // ends, or there is none, whatever ends last decides.
+        val last = ends.values.max()
+        val all = jumped.values + first
+        val sound = all.filter { it.sound }.minByOrNull { it.stream }
+        val soundEnd = sound?.let { ends[it.stream] }?.takeIf { last - it <= OVERLAP_NANOS }
+        val offset = here.offsetNanos + if (sound != null && soundEnd != null) soundEnd - sound.shownAt else last - first.shownAt
+        val settled = if (known != null) {
+            stretches.place(known, offset)
+        } else {
+            stretches.split(here, following, minOf(from, all.minOf { it.pos }), offset, all.minOf { it.shownAt } + offset)
+        }
+        return if (settled) Verdict.SETTLED else Verdict.ASK_AGAIN
+    }
 
     private fun note(packet: PacketTime, stretch: Stretch) {
-        val before = streams[packet.stream]?.takeIf { it.stretch.from == stretch.from }
-        val end = packet.shownAt + packet.lasts + stretch.offsetNanos
-        streams[packet.stream] = Progress(
-            stretch,
-            packet.decodedAt + packet.lasts + stretch.offsetNanos,
-            // Pictures come in the order they are decoded, and the last is not the one shown last.
-            maxOf(end, before?.endNanos ?: end),
+        val before = streams[packet.stream]?.takeIf { it.from == stretch.from }
+        val at = packet.decodedAt
+        val shown = packet.shownAt
+        val step = before?.let { at - it.atNanos }?.takeIf { it > 0 } ?: before?.stepNanos ?: 0L
+        val isLast = before == null || shown >= before.shownNanos
+        val now = Progress(
+            stretch.from, at, before?.atNanos ?: at, step,
+            if (isLast) shown else before.shownNanos,
+            if (isLast) lasting(packet, step) else before.lastsNanos,
+            ++heard,
         )
-        if (stretches.startsOver) stretches.reach(end)
+        streams[packet.stream] = now
+        if (stretches.startsOver) stretches.reach(now.endNanos + stretch.offsetNanos)
+    }
+
+    /**
+     * How long [packet] lasts, [step] behind the one before it. A header may
+     * state too much, and a step may be a gap, so the lesser of the two.
+     */
+    private fun lasting(packet: PacketTime, step: Long): Long = when {
+        step <= 0L -> packet.lasts
+        packet.lasts <= 0L -> step
+        else -> minOf(packet.lasts, step)
     }
 
     companion object {
-        const val FALL_NANOS = 100_000_000L
-        const val LEAP_NANOS = 10_000_000_000L
+        /** Further back than pictures are put in order, and than a guess of FFmpeg's after a seek is off. */
+        const val FALL_NANOS = 500_000_000L
+        const val LEAP_NANOS = 60_000_000_000L
+        const val HOUR_NANOS = 3_600_000_000_000L
 
-        /** How far the streams of a stretch may start and end apart. */
+        /** How many packets ago a stream may have been heard and still be waited for at a seam. */
+        const val LATELY_PACKETS = 128L
+
+        /** How long it is waited for, on the new clock. */
+        const val SILENT_NANOS = 2_000_000_000L
+
+        /** How far the streams of a stretch may end apart for the sound to place the next. */
         const val OVERLAP_NANOS = 1_000_000_000L
     }
 }
