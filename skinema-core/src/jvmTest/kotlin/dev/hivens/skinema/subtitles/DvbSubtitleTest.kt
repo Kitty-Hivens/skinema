@@ -246,4 +246,38 @@ class DvbSubtitleTest {
             pipeline.close()
         }
     }
+
+    /**
+     * A recording joined to one before it has its times start over at the join,
+     * and its cues are read by a demuxer of this side's own. They belong as far
+     * on as the part before them is long.
+     */
+    @Test
+    fun `a DVB cue behind a join is drawn when its part gets there`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeDvbSubtitles()
+        Fixtures.assumeFormats()
+        Fixtures.assumeEncoder("dvbsub")
+        val before = Fixtures.generate(
+            dir.resolve("before.ts"),
+            "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10", "-t", "5",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-f", "mpegts",
+        )
+        val path = dir.resolve("joined.ts")
+        Files.newOutputStream(path).use { out -> listOf(before, dvbTsFixture("after.ts")).forEach { Files.copy(it, out) } }
+        val track = VideoDecoder.open(path).use { it.subtitleTracks().single() }
+        clock.start(0)
+        val pipeline = SubtitlePipeline(ResolvedInput.File(path), clock, track, 320 to 240)
+        try {
+            val latest = Latest()
+            frames.set(framesFor(4_500))
+            assertTrue(awaitTrue { pipeline.lastDemuxedPtsNanos > 9_000_000_000L }, "the file is ten seconds long, read to ${pipeline.lastDemuxedPtsNanos}")
+            latest.poll(pipeline)
+            assertTrue(latest.overlay?.patches.isNullOrEmpty(), "the cue is a second into the second part, and this is the first")
+            frames.set(framesFor(7_000))
+            assertTrue(awaitTrue { latest.poll(pipeline)?.patches?.isNotEmpty() == true }, "and here it is up")
+        } finally {
+            pipeline.close()
+        }
+    }
 }

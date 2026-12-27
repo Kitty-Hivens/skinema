@@ -35,6 +35,13 @@ library reads itself. The
 contract below holds there too, with the differences
 [android.md](android.md) lists.
 
+A transport or program stream whose times start over on the way (files joined
+end to end, a recording across a restart of the broadcaster's clock) plays as one
+on the desktop: the position goes on, seeks and laps find their place, and
+`durationNanos` is the length of all of it. For a stream that can seek that is
+found out as it is read: until then its length is that of one part, and a seek
+can land in the wrong one.
+
 HDR (PQ or HLG over BT.2020) is tone-mapped to SDR on the decode path,
 so it no longer plays washed out. Driving an actual HDR display
 (native-HDR passthrough) is out of scope.

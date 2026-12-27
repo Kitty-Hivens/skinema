@@ -12,6 +12,15 @@ release contains, lives in ROADMAP.md.
 
 ## [Unreleased]
 
+**A recording whose times start over plays to its end.** Transport streams joined
+end to end, a broadcast recorded across a restart of its clock and the cells of a
+DVD are such files. The first part played, and the rest was raced through with a
+picture now and then, or the picture stood still under the sound. Now it is one
+timeline for the picture, the sound and the subtitles: the sound goes on without a
+gap, seeks and laps find their place, and `durationNanos` is the length of all of
+it. For a stream of yours that is found out as it is read, so its duration grows
+while it plays. On the desktop. Android plays such a file as Media3 does.
+
 ## [0.10.2] - 2026-12-27
 
 **`MediaInput.Apart`: a picture from one place with the sound from another.**

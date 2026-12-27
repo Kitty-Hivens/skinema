@@ -702,6 +702,10 @@ frames actually shown. The overshoot is the smaller lie: at the end of a lap
 the position can read tens of milliseconds past `durationNanos`. Clamp it in
 your own progress bar if that matters there.
 
+`durationNanos` can grow while a stream plays: a transport stream whose times
+start over states the length of one part, and is found to be longer as the next
+one is reached. A file has all of it from the start.
+
 `Chapter` carries `startNanos`, `endNanos`, `title`. `coverArt` is the
 container's embedded art as the stored bytes -- decode it with your own
 image stack. A file whose only video stream is the cover plays

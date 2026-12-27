@@ -47,7 +47,7 @@ class RestartedTimesTest {
         assertTrue(steps.all { it in 0L..2 * stepMs }, "$what: $steps")
     }
 
-    private fun assertOneTimeline(file: Path, seconds: Int) {
+    private fun assertOneTimeline(file: Path, seconds: Int, chunkMs: LongRange = 20L..23L) {
         VideoDecoder.open(file).use { d ->
             val times = d.times()
             assertEquals(25 * seconds, times.size)
@@ -65,7 +65,7 @@ class RestartedTimesTest {
         }
         assertNotNull(AudioDecoder.openOrNull(file, null)).use { d ->
             val times = d.times()
-            assertTrue(times.zipWithNext { a, b -> b - a }.all { it in 20_000_000L..23_000_000L }, "a gap in the sound: $times")
+            assertTrue(times.zipWithNext { a, b -> (b - a + 500_000L) / 1_000_000L }.all { it in chunkMs }, "a gap in the sound: $times")
             for (target in times.filterIndexed { i, _ -> i % 7 == 0 }) {
                 d.seekTo(target)
                 val after = d.times()
@@ -95,6 +95,39 @@ class RestartedTimesTest {
         Fixtures.assumeDecodeEnvironment()
         Fixtures.assumeFormats()
         assertOneTimeline(joined("ahead.ts", part("early.ts"), part("late.ts", 3600)), 2)
+    }
+
+    /** What a DVD is cut from: its cells each have a clock of their own. */
+    @Test
+    fun `program streams joined end to end play as one`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeFormats()
+        val one = Fixtures.generate(
+            dir.resolve("one.vob"),
+            "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=25:duration=1",
+            "-f", "lavfi", "-i", "sine=f=440:sample_rate=48000:duration=1",
+            "-c:v", "mpeg2video", "-q:v", "4", "-g", "10", "-bf", "2", "-c:a", "mp2", "-f", "vob",
+        )
+        assertOneTimeline(joined("joined.vob", one, one, one), 3, chunkMs = 23L..25L)
+    }
+
+    @Test
+    fun `a sound alone goes on over the seams`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeFormats()
+        val one = Fixtures.generate(
+            dir.resolve("sound.ts"),
+            "-f", "lavfi", "-i", "sine=f=440:sample_rate=48000:duration=1", "-c:a", "aac", "-f", "mpegts",
+        )
+        assertNotNull(AudioDecoder.openOrNull(joined("sounds.ts", one, one, one), null)).use { d ->
+            assertEquals(3.05, assertNotNull(d.durationNanos) / 1e9, 0.1)
+            val times = d.times()
+            assertTrue(times.zipWithNext { a, b -> b - a }.all { it in 20_000_000L..23_000_000L }, "$times")
+            d.seekTo(2_500_000_000L)
+            val after = d.times()
+            assertTrue(after.first() <= 2_500_000_000L)
+            assertEquals(times.takeLast(after.size), after)
+        }
     }
 
     /** The picture and the sound have a demuxer each, and are shown by one clock. */

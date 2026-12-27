@@ -53,7 +53,8 @@ override fun nextFrame(target: ByteArray?, convert: Boolean): RgbaFrame? {
 }
 ```
 
-`feedOnePacket` reads packets with `av_read_frame`, skips those not on
+`feedOnePacket` reads packets through `PacketTimes` (`av_read_frame`, and the
+section on times that start over below), skips those not on
 the video stream, sends ours to the decoder, and on input EOF sends a
 NULL flush packet so the decoder drains. Packets a software fallback still
 owes (see below) go out first, ahead of anything new from the demuxer. The whole format zoo collapses
@@ -332,6 +333,48 @@ doubling, down to the start of the file.
 
 A picture without a time (the last ones of an MPEG program stream, and of an AVI
 with reordered pictures) comes right behind the one before it (`placePicture`).
+
+### Times that start over
+
+Transport streams joined end to end, a recording across a restart of the
+broadcaster's clock and the cells of a DVD have times that fall on the way.
+FFmpeg hands them on, and where the fall is a deep one it takes it for a clock
+that ran out of bits and adds what the bits hold, twenty six hours in a
+transport stream. Held against a clock that ran on, everything past the seam was
+late and left out, or the picture stood still waiting for tomorrow.
+
+`PacketTimes` stands between a demuxer and everything that reads one: both
+decoders, the subtitles and `SharedDemux`. It changes the times of a packet as it
+is read, so nothing behind it knows of more than one timeline. It watches only
+the `mpegts` and `mpeg` demuxers. Any other gets plain `av_read_frame` and
+`av_seek_frame`.
+
+- **A seam** is a picture or a sound whose decode time falls by more than 100 ms
+  in its own stream, or is more than ten seconds ahead of all of them. Those are
+  the bounds of FFmpeg's command line tool. Subtitles come seconds apart and say
+  nothing.
+- **A stretch is known by its byte** (`AVPacket.pos`), and the list of them
+  (`Stretches`) is shared by the readers of one input. Each has a demuxer of its
+  own and comes to a seam at another moment, and a lap or a seek comes back to
+  it. Bytes also settle what times cannot: a packet is found when it ends, so the
+  last picture before a seam can come after the first sound past it.
+- **The sound places a stretch.** It is played one chunk after another without a
+  look at its times, and the clock runs on it. Placed by the picture, a stretch
+  would leave the two apart by what one outlasts the other, at every seam again.
+  So a reader that finds a seam reads ahead to its first sound, and hands out what
+  it read afterwards. Without a sound, or with one that ended more than a second
+  before the picture, whatever ended last decides.
+- **A seek goes by the byte** once there is more than one stretch: the one that
+  shows the target, halved until 256 KiB are left. FFmpeg looks for a time by
+  halving the whole file and takes the times for rising. `land` then does the rest
+  as for any transport stream.
+- **A survey at the open** finds the seams of a file given by its path. Up to
+  8 MiB are read through. A larger file is asked for its time at 24 places, and
+  where those do not rise as they should the gap is halved down to 4 MiB and read.
+  Without it the length is that of one stretch, and a seek ahead of the first
+  seam goes wrong. A stretch shorter than the gaps can be missed and is found when
+  it is played. A `MediaSource` is not surveyed, since each place is a request to
+  wherever its bytes are.
 
 ### Closed captions come off the frame
 

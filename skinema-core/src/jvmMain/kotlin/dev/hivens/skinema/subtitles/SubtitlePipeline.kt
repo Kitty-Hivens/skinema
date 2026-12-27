@@ -407,13 +407,13 @@ internal class SubtitlePipeline(
                     "avformat_open_input(${from.path})",
                 )
                 fmtCtx = ctxOut.get(ADDRESS, 0).reinterpret(LibavAbi.FormatContext.SIZEOF)
-                ownStream(from.stretches())
+                ownStream(from.stretches(), survey = true)
             }
             is ResolvedInput.Seekable -> {
                 val opened = openInput(arena, from.shared.cursor(), closeArenaOnFailure = false)
                 fmtCtx = opened.fmtCtx
                 avioSource = opened.avioSource
-                ownStream(from.stretches())
+                ownStream(from.stretches(), survey = false)
             }
             is ResolvedInput.Live -> {
                 val demux = from.demux()
@@ -450,9 +450,12 @@ internal class SubtitlePipeline(
     }
 
     /** Finds this track in a demuxer of this pipeline's own and returns its codec parameters. */
-    private fun ownStream(stretches: Stretches): MemorySegment {
+    private fun ownStream(stretches: Stretches, survey: Boolean): MemorySegment {
         Libav.checkAv(Libav.avformatFindStreamInfo(fmtCtx), "avformat_find_stream_info(subs)")
-        packets = PacketTimes(fmtCtx, stretches)
+        val times = PacketTimes(fmtCtx, stretches)
+        packets = times
+        // The picture has been here first as a rule. A subtitle file has not.
+        if (survey) stretches.surveyOnce(times::survey)
         startTimeNanos = formatStartTimeNanos(fmtCtx)
         val streamCount = fmtCtx.get(JAVA_INT, LibavAbi.FormatContext.NB_STREAMS)
         if (track.streamIndex >= streamCount) throw LibavException("stream ${track.streamIndex} is out of range")

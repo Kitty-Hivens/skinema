@@ -2294,6 +2294,31 @@ README once the library is usable.
   came out within a level, on the CPU and on the GPU, and so did every siting
   at the picture's own size.
 
+- **M28 (times that start over, 2026-12-27).** A transport stream joined end to
+  end played its first part and raced through the rest. Found by the consumer with
+  a file made for another check, and as old as the player: a picture is late when
+  its time is behind the clock, and past the seam all of them were.
+
+  **On the packets, not in the player.** The picture, the sound and the subtitles
+  have a demuxer each, and the player only ever sees what comes out of them, so a
+  correction there would have to be made three times and agree. `PacketTimes`
+  makes it as a packet is read. FFmpeg's command line tool does it at the same
+  place and by the same two bounds.
+
+  **What was measured before it was built.** The fall was there at every seam
+  (-960 ms for parts of a second). A clock that went from three hours to zero did
+  not fall at all but leapt ahead by 23.5 hours, since FFmpeg reads it as 33 bits
+  run out, and there the picture would have stood still and not raced. So a leap is
+  a seam as well.
+
+  **What it leans on.** `AVPacket.pos` is the byte a packet starts at in both
+  demuxers it watches, and every reader sees the same packets in the same order,
+  since nothing here discards a stream. A reader that would set `AVStream.discard`
+  breaks the second.
+
+  How it works is in docs/internal/decoding.md. Not looked at: chained
+  Ogg, and Android, where Media3 has the demuxer.
+
 Adoption bar (the primary consumer): the launcher takes skinema as a
 normal published dependency once 0.x is on Maven Central with bundled
 natives for its official platforms, the background harness has survived

@@ -877,6 +877,9 @@ internal class AudioPipeline(
                         // has been seen to reach it.
                         join?.let { advance(it, placed = false) }
                         failure = brokenRead
+                        // Longer than its container says, where its times start
+                        // over and nobody knew before it was read.
+                        decoder?.durationNanos?.let { if (it > (durationNanos ?: it)) durationNanos = it }
                         isEnded = true
                         // The sink is never fed again from here, so its frame
                         // position -- and media time with it -- is frozen. A

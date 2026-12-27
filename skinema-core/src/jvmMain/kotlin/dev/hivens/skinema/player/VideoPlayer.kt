@@ -2429,6 +2429,7 @@ actual class VideoPlayer internal constructor(
                 val pipe = audioPipeline
                 // With another file on its way the one that broke is being left.
                 if (switching == null) pipe?.failure?.takeIf { it !== failureLeft }?.let { throw it }
+                foundLonger(pipe?.durationNanos)
                 if (switching == null && loop && seekable && framelessLapCanTurn()) {
                     // Audio-only, so there is no picture to end the lap: this
                     // side owns it. The landing handshake goes with the seek,
@@ -2560,9 +2561,7 @@ actual class VideoPlayer internal constructor(
 
             val frame = decoder.nextFrame(convert = false)
             if (frame != null) noteCaptions(decoder, frame.ptsNanos)
-            // A file whose times start over states the length of one stretch,
-            // and is found to be longer where that was not seen at the open.
-            decoder.durationNanos()?.let { if (it > (durationNanos ?: it)) durationNanos = it }
+            foundLonger(decoder.durationNanos())
             if (frame == null) {
                 // Some sources (animated webp) cannot report a duration
                 // until a full lap has been decoded; surface it once known.
@@ -2605,6 +2604,15 @@ actual class VideoPlayer internal constructor(
             }
             enqueue(decoder, frame, forced = false)
         }
+    }
+
+    /**
+     * Takes [length] where the file turned out longer than was said at its open:
+     * one whose times start over states the length of a single stretch, and in a
+     * stream that is only known once it was read.
+     */
+    private fun foundLonger(length: Long?) {
+        if (length != null && length > (durationNanos ?: length)) durationNanos = length
     }
 
     /**
