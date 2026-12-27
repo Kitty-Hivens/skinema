@@ -26,11 +26,25 @@ internal sealed interface ResolvedInput {
 
     fun interrupt() {}
 
+    /** What the readers of one input find out about it and use together. Which that is, the platform knows. */
+    class Findings {
+        private var made: Any? = null
+
+        /** What [make] made for whichever reader asked first. */
+        @Suppress("UNCHECKED_CAST")
+        @Synchronized
+        fun <T : Any> once(make: () -> T): T = (made as T?) ?: make().also { made = it }
+    }
+
     class File(val path: Path) : ResolvedInput {
+        val findings = Findings()
+
         override val label: String get() = path.toString()
     }
 
     class Seekable(val shared: SharedSource) : ResolvedInput {
+        val findings = Findings()
+
         override val label: String get() = "the stream"
 
         override fun release() = shared.release()

@@ -2560,6 +2560,9 @@ actual class VideoPlayer internal constructor(
 
             val frame = decoder.nextFrame(convert = false)
             if (frame != null) noteCaptions(decoder, frame.ptsNanos)
+            // A file whose times start over states the length of one stretch,
+            // and is found to be longer where that was not seen at the open.
+            decoder.durationNanos()?.let { if (it > (durationNanos ?: it)) durationNanos = it }
             if (frame == null) {
                 // Some sources (animated webp) cannot report a duration
                 // until a full lap has been decoded; surface it once known.

@@ -354,6 +354,7 @@ internal class SharedDemux private constructor(
 
     private fun run() {
         val packet = Libav.avPacketAlloc()
+        val times = PacketTimes(fmtCtx, Stretches())
         try {
             if (packet == MemorySegment.NULL) throw LibavException("av_packet_alloc(demux) returned NULL")
             val sized = packet.reinterpret(LibavAbi.Packet.SIZEOF)
@@ -363,7 +364,7 @@ internal class SharedDemux private constructor(
                     while (!interrupted && mustWait()) changed.await(WAIT_SLICE_NANOS, TimeUnit.NANOSECONDS)
                 }
                 if (interrupted) break
-                val ret = Libav.avReadFrame(fmtCtx, sized)
+                val ret = times.read(sized)
                 if (ret < 0) {
                     val raised = runCatching { avio.throwIfFailed() }.exceptionOrNull()
                     lock.withLock {
@@ -403,6 +404,7 @@ internal class SharedDemux private constructor(
                 changed.signalAll()
             }
         } finally {
+            times.forget()
             if (packet != MemorySegment.NULL) freePacket(packet)
         }
     }

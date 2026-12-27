@@ -23,6 +23,9 @@ package dev.hivens.skinema.libav
 object LibavAbi {
 
     object FormatContext {
+        /** AVInputFormat* -- the demuxer, where one was opened. */
+        const val IFORMAT = 8L
+
         /** AVOutputFormat* -- the muxer (avformat_alloc_output_context2 sets it). */
         const val OFORMAT = 16L
 
@@ -54,6 +57,12 @@ object LibavAbi {
          * consumer whose system library is still on 9.0 is unaffected.
          */
         const val SIZEOF = 488L
+    }
+
+    /** AVInputFormat: only its name is read. */
+    object InputFormat {
+        const val NAME = 0L
+        const val SIZEOF = 56L
     }
 
     /** AVOutputFormat: only its AVFMT_* flags are read (header/IO gating). */
@@ -110,6 +119,9 @@ object LibavAbi {
         const val SIDE_DATA = 48L
         const val SIDE_DATA_ELEMS = 56L
         const val DURATION = 64L
+
+        /** int64: the byte of the file the packet starts at, -1 where that is not known. */
+        const val POS = 72L
         const val SIZEOF = 104L
 
         /** AV_PKT_FLAG_KEY: the packet holds a keyframe. */
@@ -535,6 +547,9 @@ object LibavAbi {
     const val SWS_CS_SMPTE240M = 7
     const val SWS_CS_BT2020 = 9
     const val AVSEEK_FLAG_BACKWARD = 1
+
+    /** The target of the seek is a byte of the file and not a time. */
+    const val AVSEEK_FLAG_BYTE = 2
     const val AV_CODEC_ID_MPEG2VIDEO = 2
     const val AV_CODEC_ID_MJPEG = 7
     const val AV_CODEC_ID_H264 = 27

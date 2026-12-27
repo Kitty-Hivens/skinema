@@ -32,8 +32,8 @@ actual class AudioDecoder private constructor(
     private val timeBaseNum: Int,
     private val timeBaseDen: Int,
     private val startTimeNanos: Long,
-    /** Same contract as [FrameSource.durationNanos]; audio-only files need it too. */
-    actual val durationNanos: Long?,
+    // As the container states it.
+    private val statedDuration: Long?,
     /** Every audio stream the container carries, [streamIndex] included. */
     actual val tracks: List<AudioTrack>,
     /** Format-level tags; the frameless player serves them from here. */
@@ -48,7 +48,12 @@ actual class AudioDecoder private constructor(
     // Where packets come from when a shared demuxer reads a forward-only
     // stream for every side. Null when this decoder has a demuxer of its own.
     private val lane: SharedDemux.Lane? = null,
+    // The demuxer's packets on one timeline. Null where a lane hands them out.
+    private val packets: PacketTimes? = null,
 ) : AutoCloseable {
+
+    /** Same contract as [FrameSource.durationNanos]; audio-only files need it too. */
+    actual val durationNanos: Long? get() = if (packets == null) statedDuration else packets.lengthNanos(statedDuration, startTimeNanos)
 
     actual class PcmChunk internal constructor(
         /**
@@ -170,7 +175,7 @@ actual class AudioDecoder private constructor(
             val at = if (earlier == FROM_THE_START) startTimeNanos else ptsNanos - earlier + startTimeNanos
             // Below zero is where an encoder's own lead-in lies.
             val unit = if (at < 0) -nanosToPts(-at, timeBaseNum, timeBaseDen) else nanosToPts(at, timeBaseNum, timeBaseDen)
-            val seeked = Libav.avSeekFrame(fmtCtx, streamIndex, unit, LibavAbi.AVSEEK_FLAG_BACKWARD)
+            val seeked = checkNotNull(packets).seek(streamIndex, unit)
             avioSource?.throwIfFailed() // a source error inside the seek upcall, as itself
             if (seeked >= 0) {
                 Libav.avcodecFlushBuffers(codecCtx)
@@ -185,7 +190,7 @@ actual class AudioDecoder private constructor(
     private fun feedOnePacket() {
         if (draining) throw LibavException("audio decoder demanded input while draining")
         while (true) {
-            val ret = lane?.take(packet) ?: Libav.avReadFrame(fmtCtx, packet)
+            val ret = lane?.take(packet) ?: checkNotNull(packets).read(packet)
             if (ret < 0) {
                 // A real EOF, or the AvioSource caught a MediaSource exception
                 // and signalled EOF to get off the native stack; resurface it
@@ -392,6 +397,7 @@ actual class AudioDecoder private constructor(
         if (shared != null) {
             shared.release()
         } else {
+            packets?.forget()
             ptrPtr.set(ADDRESS, 0, fmtCtx)
             Libav.avformatCloseInput(ptrPtr)
             avioSource?.free(ptrPtr)
@@ -444,17 +450,27 @@ actual class AudioDecoder private constructor(
          * no audio at all; an index that exists but is not an audio
          * stream is a caller error and throws.
          */
-        actual fun openOrNull(path: Path, streamIndex: Int?): AudioDecoder? = open(path, streamIndex, Arena.ofConfined())
+        actual fun openOrNull(path: Path, streamIndex: Int?): AudioDecoder? = openOrNull(path, streamIndex, Stretches())
 
         /** [openOrNull] for a session that may be handed to another thread, as [VideoDecoder.openMovable]. */
-        internal fun openMovable(path: Path, streamIndex: Int?): AudioDecoder? = open(path, streamIndex, Arena.ofShared())
+        internal fun openMovable(path: Path, streamIndex: Int?, stretches: Stretches = Stretches()): AudioDecoder? =
+            open(path, streamIndex, Arena.ofShared(), stretches)
 
         /** [openMovable] over a custom byte source. */
-        internal fun openMovable(source: MediaSource, streamIndex: Int?): AudioDecoder? = open(source, streamIndex, Arena.ofShared())
+        internal fun openMovable(source: MediaSource, streamIndex: Int?, stretches: Stretches = Stretches()): AudioDecoder? =
+            open(source, streamIndex, Arena.ofShared(), stretches)
 
-        private fun open(path: Path, streamIndex: Int?, arena: Arena): AudioDecoder? {
+        /** [openOrNull] beside the other readers of the same file, who share [stretches]. */
+        internal fun openOrNull(path: Path, streamIndex: Int?, stretches: Stretches): AudioDecoder? =
+            open(path, streamIndex, Arena.ofConfined(), stretches)
+
+        /** The same over a custom byte source. */
+        internal fun openOrNull(source: MediaSource, streamIndex: Int?, stretches: Stretches): AudioDecoder? =
+            open(source, streamIndex, Arena.ofConfined(), stretches)
+
+        private fun open(path: Path, streamIndex: Int?, arena: Arena, stretches: Stretches): AudioDecoder? {
             val opened = openInput(arena, path)
-            return openAudio(arena, opened.fmtCtx, opened.avioSource, streamIndex, path.toString())
+            return openAudio(arena, opened.fmtCtx, opened.avioSource, streamIndex, path.toString(), stretches, survey = true)
         }
 
         /**
@@ -463,11 +479,11 @@ actual class AudioDecoder private constructor(
          * feed). Same null-on-no-audio contract; skinema does no I/O of its
          * own, the demuxer pulls bytes through [source].
          */
-        actual fun openOrNull(source: MediaSource, streamIndex: Int?): AudioDecoder? = open(source, streamIndex, Arena.ofConfined())
+        actual fun openOrNull(source: MediaSource, streamIndex: Int?): AudioDecoder? = openOrNull(source, streamIndex, Stretches())
 
-        private fun open(source: MediaSource, streamIndex: Int?, arena: Arena): AudioDecoder? {
+        private fun open(source: MediaSource, streamIndex: Int?, arena: Arena, stretches: Stretches): AudioDecoder? {
             val opened = openInput(arena, source)
-            return openAudio(arena, opened.fmtCtx, opened.avioSource, streamIndex, "the stream")
+            return openAudio(arena, opened.fmtCtx, opened.avioSource, streamIndex, "the stream", stretches, survey = false)
         }
 
         /**
@@ -541,7 +557,11 @@ actual class AudioDecoder private constructor(
             avioSource: AvioSource?,
             streamIndex: Int?,
             label: String,
+            stretches: Stretches,
+            // See [VideoDecoder.openVideo].
+            survey: Boolean,
         ): AudioDecoder? {
+            var packets: PacketTimes? = null
             var codecCtx = MemorySegment.NULL
             // Out here so the catch can release them; the same leak the video
             // side carried on every throw past their allocation.
@@ -549,6 +569,9 @@ actual class AudioDecoder private constructor(
             var frame = MemorySegment.NULL
             try {
                 Libav.checkAv(Libav.avformatFindStreamInfo(fmtCtx), "avformat_find_stream_info")
+                val times = PacketTimes(fmtCtx, stretches)
+                packets = times
+                if (survey) stretches.surveyOnce(times::survey)
 
                 val tracks = enumerateTracks(fmtCtx, arena)
                 val chosen: Int
@@ -613,6 +636,7 @@ actual class AudioDecoder private constructor(
                     containerChapters(fmtCtx, arena, startTimeNanos),
                     attachedCoverArt(fmtCtx),
                     avioSource,
+                    packets = times,
                 )
             } catch (t: Throwable) {
                 val ptrPtr = arena.allocate(ADDRESS)
@@ -628,6 +652,7 @@ actual class AudioDecoder private constructor(
                     ptrPtr.set(ADDRESS, 0, codecCtx)
                     Libav.avcodecFreeContext(ptrPtr)
                 }
+                packets?.forget()
                 if (fmtCtx != MemorySegment.NULL) {
                     ptrPtr.set(ADDRESS, 0, fmtCtx)
                     Libav.avformatCloseInput(ptrPtr)

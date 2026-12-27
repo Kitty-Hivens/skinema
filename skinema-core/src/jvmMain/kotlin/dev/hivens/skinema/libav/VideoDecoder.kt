@@ -65,13 +65,16 @@ actual class VideoDecoder private constructor(
     // Where packets come from when a shared demuxer reads a forward-only
     // stream for every side. Null when this decoder has a demuxer of its own.
     private val lane: SharedDemux.Lane? = null,
+    // The demuxer's packets on one timeline, whatever the file's own times do.
+    // Null where a lane hands them out, which are on one already.
+    private var packets: PacketTimes? = null,
 ) : FrameSource {
 
     // The container's duration when it declares one, otherwise what a full
     // decode revealed. Animated WebP declares none -- FFmpeg reports N/A --
     // so the only honest number comes from having played it once, which a
     // looping player pays for anyway.
-    actual override fun durationNanos(): Long? = duration ?: observedDuration
+    actual override fun durationNanos(): Long? = (packets?.lengthNanos(duration, startTimeNanos) ?: duration) ?: observedDuration
 
     @Volatile
     private var observedDuration: Long? = null
@@ -827,6 +830,7 @@ actual class VideoDecoder private constructor(
      * looked at, and a landing that is not one is followed by an earlier one.
      */
     private fun land(ts: Long): Int {
+        val demuxer = checkNotNull(packets)
         var at = ts
         var back = nanosToPts(LANDING_STEP_NANOS, timeBaseNum, timeBaseDen).coerceAtLeast(1)
         val start = nanosToPts(startTimeNanos, timeBaseNum, timeBaseDen)
@@ -836,10 +840,10 @@ actual class VideoDecoder private constructor(
         while (true) {
             forgetLanding()
             restartStage = 0
-            val seeked = Libav.avSeekFrame(fmtCtx, streamIndex, at, LibavAbi.AVSEEK_FLAG_BACKWARD)
+            val seeked = demuxer.seek(streamIndex, at)
             avioSource?.throwIfFailed() // a source error inside the seek upcall, as itself
             // An earlier place refused leaves the first one, which was not.
-            if (seeked < 0) return if (at == ts) seeked else Libav.avSeekFrame(fmtCtx, streamIndex, ts, LibavAbi.AVSEEK_FLAG_BACKWARD)
+            if (seeked < 0) return if (at == ts) seeked else demuxer.seek(streamIndex, ts)
             // Nothing comes before the start, so what is there is it.
             if (at < start) return seeked
             val missed = missedBy(ts) ?: return seeked
@@ -857,7 +861,7 @@ actual class VideoDecoder private constructor(
     private fun missedBy(ts: Long): Long? {
         var first = true
         while (true) {
-            if (Libav.avReadFrame(fmtCtx, packet) < 0) {
+            if (checkNotNull(packets).read(packet) < 0) {
                 avioSource?.throwIfFailed()
                 return ts
             }
@@ -891,7 +895,7 @@ actual class VideoDecoder private constructor(
             forgetLanding()
             return 0
         }
-        return lane?.take(packet) ?: Libav.avReadFrame(fmtCtx, packet)
+        return lane?.take(packet) ?: checkNotNull(packets).read(packet)
     }
 
     /**
@@ -930,6 +934,7 @@ actual class VideoDecoder private constructor(
         avioSource?.throwIfFailed()
         if (sought < 0) return false
         Libav.checkAv(Libav.avformatFlush(fmtCtx), "avformat_flush(rewind)")
+        packets?.forget()
         Libav.avcodecFlushBuffers(codecCtx)
         dropPacketsInFlight()
         draining = false
@@ -960,6 +965,9 @@ actual class VideoDecoder private constructor(
     private fun reopenDemuxer(): Boolean {
         val path = reopenPath ?: return false
         val ptrPtr = reopenScratch
+        val stretches = packets?.stretches ?: Stretches()
+        packets?.forget()
+        packets = null
         ptrPtr.set(ADDRESS, 0, fmtCtx)
         Libav.avformatCloseInput(ptrPtr)
 
@@ -979,6 +987,7 @@ actual class VideoDecoder private constructor(
         }
         fmtCtx = ctxOut.get(ADDRESS, 0).reinterpret(LibavAbi.FormatContext.SIZEOF)
         Libav.checkAv(Libav.avformatFindStreamInfo(fmtCtx), "avformat_find_stream_info(reopen)")
+        packets = PacketTimes(fmtCtx, stretches)
         Libav.avcodecFlushBuffers(codecCtx)
         dropPacketsInFlight()
         draining = false
@@ -1390,6 +1399,7 @@ actual class VideoDecoder private constructor(
         if (shared != null) {
             shared.release()
         } else {
+            packets?.forget()
             ptrPtr.set(ADDRESS, 0, fmtCtx)
             Libav.avformatCloseInput(ptrPtr)
             // After the demuxer let go of the pb, release the custom AVIO (if any).
@@ -1656,21 +1666,34 @@ actual class VideoDecoder private constructor(
         }
 
         /** Opens [path] and prepares a decoder for its best video stream. */
-        actual fun open(path: Path, hardware: HwAccel): VideoDecoder = open(path, hardware, Arena.ofConfined())
+        actual fun open(path: Path, hardware: HwAccel): VideoDecoder = open(path, hardware, Stretches())
 
         /**
          * [open] for a session that may be opened on one thread and decoded on
          * another, handed over once: never used by two at a time. What a player
          * needs to have the next file ready before the current one ends.
          */
-        internal fun openMovable(path: Path, hardware: HwAccel): VideoDecoder = open(path, hardware, Arena.ofShared())
+        internal fun openMovable(path: Path, hardware: HwAccel, stretches: Stretches = Stretches()): VideoDecoder =
+            open(path, hardware, Arena.ofShared(), stretches)
 
         /** [openMovable] over a custom byte source. */
-        internal fun openMovable(source: MediaSource, hardware: HwAccel): VideoDecoder = open(source, hardware, Arena.ofShared())
+        internal fun openMovable(source: MediaSource, hardware: HwAccel, stretches: Stretches = Stretches()): VideoDecoder =
+            open(source, hardware, Arena.ofShared(), stretches)
 
-        private fun open(path: Path, hardware: HwAccel, arena: Arena): VideoDecoder {
+        /** [open] beside the other readers of the same file, who share [stretches]. */
+        internal fun open(path: Path, hardware: HwAccel, stretches: Stretches): VideoDecoder =
+            open(path, hardware, Arena.ofConfined(), stretches)
+
+        /** The same over a custom byte source. */
+        internal fun open(source: MediaSource, hardware: HwAccel, stretches: Stretches): VideoDecoder =
+            open(source, hardware, Arena.ofConfined(), stretches)
+
+        private fun open(path: Path, hardware: HwAccel, arena: Arena, stretches: Stretches): VideoDecoder {
             val opened = openInput(arena, path)
-            return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, path.toString(), path.toString())
+            return openVideo(
+                arena, opened.fmtCtx, opened.avioSource, hardware, path.toString(), path.toString(),
+                stretches = stretches, survey = true,
+            )
         }
 
         /**
@@ -1679,11 +1702,11 @@ actual class VideoDecoder private constructor(
          * the demuxer pulls bytes through [source]'s callbacks, so
          * --disable-network is untouched.
          */
-        actual fun open(source: MediaSource, hardware: HwAccel): VideoDecoder = open(source, hardware, Arena.ofConfined())
+        actual fun open(source: MediaSource, hardware: HwAccel): VideoDecoder = open(source, hardware, Stretches())
 
-        private fun open(source: MediaSource, hardware: HwAccel, arena: Arena): VideoDecoder {
+        private fun open(source: MediaSource, hardware: HwAccel, arena: Arena, stretches: Stretches): VideoDecoder {
             val opened = openInput(arena, source)
-            return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, "the stream")
+            return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, "the stream", stretches = stretches)
         }
 
         /**
@@ -1839,7 +1862,12 @@ actual class VideoDecoder private constructor(
             // The same. NULL everywhere but there.
             deviceGetFormat: MemorySegment = MemorySegment.NULL,
             deviceFormat: Int = LibavAbi.AV_PIX_FMT_NONE,
+            stretches: Stretches = Stretches(),
+            // Not for a source of the caller's: it may be a server away, and
+            // each place looked at is a request to it.
+            survey: Boolean = false,
         ): VideoDecoder {
+            var packets: PacketTimes? = null
             var codecCtx = MemorySegment.NULL
             var hwDevice = MemorySegment.NULL
             // Declared out here so the catch can release them: every throw
@@ -1849,6 +1877,9 @@ actual class VideoDecoder private constructor(
             var frame = MemorySegment.NULL
             try {
                 Libav.checkAv(Libav.avformatFindStreamInfo(fmtCtx), "avformat_find_stream_info")
+                val times = PacketTimes(fmtCtx, stretches)
+                packets = times
+                if (survey) stretches.surveyOnce(times::survey)
 
                 val decoderOut = arena.allocate(ADDRESS)
                 val best = Libav.avFindBestStream(fmtCtx, LibavAbi.AVMEDIA_TYPE_VIDEO, decoderOut)
@@ -1938,6 +1969,7 @@ actual class VideoDecoder private constructor(
                     hw.offered,
                     avioSource,
                     reopenPath,
+                    packets = times,
                 )
             } catch (t: Throwable) {
                 val ptrPtr = arena.allocate(ADDRESS)
@@ -1958,6 +1990,7 @@ actual class VideoDecoder private constructor(
                     ptrPtr.set(ADDRESS, 0, hwDevice)
                     Libav.avBufferUnref(ptrPtr)
                 }
+                packets?.forget()
                 if (fmtCtx != MemorySegment.NULL) {
                     ptrPtr.set(ADDRESS, 0, fmtCtx)
                     Libav.avformatCloseInput(ptrPtr)

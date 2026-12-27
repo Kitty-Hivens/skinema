@@ -13,12 +13,15 @@ import dev.hivens.skinema.libav.demux
 import dev.hivens.skinema.libav.Libav
 import dev.hivens.skinema.libav.LibavAbi
 import dev.hivens.skinema.libav.LibavException
+import dev.hivens.skinema.libav.PacketTimes
 import dev.hivens.skinema.libav.ResolvedInput
+import dev.hivens.skinema.libav.Stretches
 import dev.hivens.skinema.libav.SubtitleTrack
 import dev.hivens.skinema.libav.dictValue
 import dev.hivens.skinema.libav.formatStartTimeNanos
 import dev.hivens.skinema.libav.openInput
 import dev.hivens.skinema.libav.streamAt
+import dev.hivens.skinema.libav.stretches
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.ADDRESS
@@ -170,6 +173,9 @@ internal class SubtitlePipeline(
     // Container start_time; subtracted so subtitle times share the video
     // and audio zero origin (see formatStartTimeNanos).
     private var startTimeNanos = 0L
+
+    // The packets of [fmtCtx] on the timeline the clock runs on. Null without a demuxer of this side's own.
+    private var packets: PacketTimes? = null
 
     // The bitmap branch's display schedule: pixels convert ONCE at
     // decode time, windows close at their own end or at the next event,
@@ -401,13 +407,13 @@ internal class SubtitlePipeline(
                     "avformat_open_input(${from.path})",
                 )
                 fmtCtx = ctxOut.get(ADDRESS, 0).reinterpret(LibavAbi.FormatContext.SIZEOF)
-                ownStream()
+                ownStream(from.stretches())
             }
             is ResolvedInput.Seekable -> {
                 val opened = openInput(arena, from.shared.cursor(), closeArenaOnFailure = false)
                 fmtCtx = opened.fmtCtx
                 avioSource = opened.avioSource
-                ownStream()
+                ownStream(from.stretches())
             }
             is ResolvedInput.Live -> {
                 val demux = from.demux()
@@ -444,8 +450,9 @@ internal class SubtitlePipeline(
     }
 
     /** Finds this track in a demuxer of this pipeline's own and returns its codec parameters. */
-    private fun ownStream(): MemorySegment {
+    private fun ownStream(stretches: Stretches): MemorySegment {
         Libav.checkAv(Libav.avformatFindStreamInfo(fmtCtx), "avformat_find_stream_info(subs)")
+        packets = PacketTimes(fmtCtx, stretches)
         startTimeNanos = formatStartTimeNanos(fmtCtx)
         val streamCount = fmtCtx.get(JAVA_INT, LibavAbi.FormatContext.NB_STREAMS)
         if (track.streamIndex >= streamCount) throw LibavException("stream ${track.streamIndex} is out of range")
@@ -667,7 +674,7 @@ internal class SubtitlePipeline(
             // track simply dies. Read-ahead is the right thing to give up
             // here: the clock evicts as it advances and the refill resumes.
             if (scheduledBitmapBytes > maxScheduledBitmapBytes) return
-            if (Libav.avReadFrame(fmtCtx, packet) < 0) {
+            if (checkNotNull(packets).read(packet) < 0) {
                 eofReached = true
                 return
             }
@@ -986,11 +993,10 @@ internal class SubtitlePipeline(
         // it carries on from where the stream is, like a demuxer that refused.
         val moved = lane == null && runCatching {
             Libav.checkAv(
-                Libav.avSeekFrame(
-                    fmtCtx, track.streamIndex,
+                checkNotNull(packets).seek(
+                    track.streamIndex,
                     // Re-apply the container start_time after the preroll math.
                     nanosToPts(preroll + startTimeNanos, timeBaseNum, timeBaseDen),
-                    LibavAbi.AVSEEK_FLAG_BACKWARD,
                 ),
                 "av_seek_frame(subs)",
             )
@@ -1058,6 +1064,7 @@ internal class SubtitlePipeline(
                 ptrPtr.set(ADDRESS, 0, codecCtx)
                 Libav.avcodecFreeContext(ptrPtr)
             }
+            packets?.forget()
             if (fmtCtx != MemorySegment.NULL) {
                 ptrPtr.set(ADDRESS, 0, fmtCtx)
                 Libav.avformatCloseInput(ptrPtr)
