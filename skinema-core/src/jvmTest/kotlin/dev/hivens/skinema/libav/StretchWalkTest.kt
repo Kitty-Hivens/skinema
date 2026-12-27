@@ -61,6 +61,37 @@ class StretchWalkTest {
         }
     }
 
+    /** With nobody else to ask, the packet after it is what tells. */
+    @Test
+    fun `one bad time in a picture alone is not a seam either`() {
+        for (bad in listOf(0L, 1_200L, 5_000L, 90_000L, 90_000_000L)) {
+            val stretches = Stretches()
+            val times = StretchWalk(stretches).play(
+                picture(2_000, 0), picture(2_040, 10), picture(bad, 20), picture(2_120, 30), picture(2_160, 40),
+                picture(0, 100), picture(40, 110),
+            )
+            assertEquals(listOf(2_000L, 2_040L, bad, 2_120L, 2_160L, 2_200L, 2_240L), times, "and a seam behind it is where it was")
+            assertEquals(2, stretches.all.size)
+        }
+    }
+
+    /** The file is as long as what is in it, and not as the one time that is wrong. */
+    @Test
+    fun `a bad time does not make a joined file longer`() {
+        val stretches = Stretches()
+        StretchWalk(stretches).play(
+            picture(2_000, 0), picture(2_040, 10), picture(0, 100), picture(40, 110), picture(90_000_000, 120), picture(120, 130), picture(160, 140),
+        )
+        assertEquals(2_280L * ms, stretches.reachedNanos)
+    }
+
+    @Test
+    fun `a stretch goes on from the last picture by how far pictures are apart, whatever the header says`() {
+        fun lying(at: Long, pos: Long) = PacketTime(0, true, false, at * ms, at * ms, 500 * ms, pos)
+        val times = StretchWalk(Stretches()).play(lying(2_000, 0), lying(2_040, 10), lying(2_080, 20), lying(0, 100), lying(40, 110))
+        assertEquals(listOf(2_120L, 2_160L), times.takeLast(2))
+    }
+
     /** A clock that starts over does so for everything there is. */
     @Test
     fun `a stream that jumps alone is no seam`() {
@@ -145,6 +176,9 @@ class StretchWalkTest {
         val stretches = Stretches()
         val times = StretchWalk(stretches).play(picture(0, 0), words(60_000, 10), picture(40, 20), words(20, 30), picture(80, 40))
         assertEquals(listOf(0L, 60_000L, 40L, 20L, 80L), times)
+        assertEquals(false, stretches.startsOver)
+        // At the end of a file there is no picture left to say otherwise.
+        assertEquals(listOf(0L, 40L, 60_000L, 20L, 40L), StretchWalk(stretches).play(picture(0, 0), picture(40, 10), words(60_000, 20), words(20, 30), words(40, 40)))
         assertEquals(false, stretches.startsOver)
     }
 

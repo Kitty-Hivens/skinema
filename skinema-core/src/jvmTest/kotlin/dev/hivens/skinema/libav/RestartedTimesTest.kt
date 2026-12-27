@@ -277,15 +277,27 @@ class RestartedTimesTest {
             assertEquals(150, d.times().size, "a file with nothing wrong with it")
             assertEquals(6.0, assertNotNull(d.durationNanos()) / 1e9, 0.2)
         }
-        val file = joined("large-joined.ts", large, large, noise(3))
+        // Of moderate size it is read through, and only then is the short part at
+        // the start found: at the first place that is looked at, its time was passed.
+        val faint = Fixtures.generate(
+            dir.resolve("faint.ts"),
+            "-f", "lavfi", "-i", "color=c=gray:size=640x360:rate=25:duration=1",
+            "-f", "lavfi", "-i", "sine=f=440:sample_rate=48000:duration=1",
+            "-c:v", "mpeg2video", "-q:v", "2", "-g", "10", "-bf", "2", "-c:a", "mp2", "-f", "mpegts",
+        )
+        VideoDecoder.open(joined("hiding.ts", faint, large, noise(3))).use { d ->
+            assertEquals(10.0, assertNotNull(d.durationNanos()) / 1e9, 0.3)
+        }
+        val file = joined("large-joined.ts", large, large, large, noise(3))
+        assertTrue(Files.size(file) > 130L shl 20, "${Files.size(file)} bytes are read through")
         VideoDecoder.open(file).use { d ->
-            assertEquals(15.0, assertNotNull(d.durationNanos()) / 1e9, 0.3, "before anything is decoded")
+            assertEquals(21.0, assertNotNull(d.durationNanos()) / 1e9, 0.3, "before anything is decoded")
             d.seekTo(13_000_000_000L)
             val first = assertNotNull(d.nextFrame(convert = false)).ptsNanos
             assertTrue(first in 12_000_000_000L..13_000_000_000L, "a seek to 13 s starts at $first")
             d.seekTo(0L)
             val times = d.times()
-            assertEquals(375, times.size)
+            assertEquals(525, times.size)
             assertRises("pictures", times, 40L)
         }
     }
@@ -298,14 +310,15 @@ class RestartedTimesTest {
     fun `a seek right after a seam leaves what was read ahead behind`() {
         Fixtures.assumeDecodeEnvironment()
         Fixtures.assumeFormats()
+        // The sound is in the first part only, so at the seam it is waited for.
         val silent = Fixtures.generate(
             dir.resolve("silent.ts"),
             "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=25:duration=1",
             "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "10", "-bf", "0", "-f", "mpegts",
         )
-        val file = Files.readAllBytes(joined("silent-joined.ts", silent, silent, silent))
+        val file = Files.readAllBytes(joined("silent-joined.ts", part("heard.ts"), silent, silent, silent))
         val all = VideoDecoder.open(BytesSource(file)).use { it.times() }
-        assertEquals(75, all.size)
+        assertEquals(100, all.size)
         VideoDecoder.open(BytesSource(file)).use { d ->
             // Far enough for the seam to have been read on any number of frame threads.
             repeat(30) { assertNotNull(d.nextFrame(convert = false)) }

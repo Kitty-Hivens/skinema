@@ -284,7 +284,8 @@ internal class StretchWalk(private val stretches: Stretches) {
         val at = packet.decodedAt
         val shown = packet.shownAt
         val step = before?.let { at - it.atNanos }?.takeIf { it > 0 } ?: before?.stepNanos ?: 0L
-        val isLast = before == null || shown >= before.shownNanos
+        // Shown last, or what was is so far ahead that it was a bad time.
+        val isLast = before == null || shown >= before.shownNanos || before.shownNanos - at > SILENT_NANOS
         val now = Progress(
             stretch.from, at, before?.atNanos ?: at, step,
             if (isLast) shown else before.shownNanos,
