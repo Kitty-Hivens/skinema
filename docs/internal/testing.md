@@ -34,11 +34,16 @@ false green hid exactly that (Linux libass loaded but exported zero
 symbols; the subtitle suites had been skipping all along).
 
 The fix is `SKINEMA_REQUIRE_CAPS` -- a comma-separated list (from
-`decode`, `subs`, `dvbsub`, `webp`, `encode`, `encav1`, `encopus`,
-`formats`, `audio`) the bundle under test must load. Each name asks the
-bundle a question it cannot answer by accident: `encav1` is
+`decode`, `subs`, `dvbsub`, `cea608`, `webp`, `encode`, `encav1`, `encopus`,
+`formats`, `hwaccel`, `audio`) the bundle under test must load. Each name asks
+the bundle a question it cannot answer by accident: `encav1` is
 `libavHasEncoder("libsvtav1")`, `dvbsub` is `libavHasDecoder("dvbsub")`,
-`audio` is whether an output line actually opens.
+`audio` is whether an output line actually opens. `hwaccel` is whether every
+decoder offers every kind of device the platform's bundle is built for. It
+takes no card to ask and says nothing about one, and it is there because a
+hwaccel can be enabled, verified by the build script and listed in the
+manifest under a name that takes no device, which is how the Windows bundles
+went without D3D11VA.
 
 ```kotlin
 // Fixtures.kt
@@ -66,10 +71,11 @@ and never exercising the library at all.
 Both `build.yml` and `natives.yml` set the caps per row, so a broken
 bundle fails *before it uploads*, in the workflow that built it.
 `natives.yml` requires what the tier is supposed to carry -- `core` takes
-`decode,webp`; `decode` adds `subs,formats,encav1,encopus`, the last two
-since it learned to write (M18); `full` adds `encode`, which is the GPL
+`decode,webp`; `decode` adds `subs,formats,encav1,encopus,cea608,hwaccel`, the
+encoders since it learned to write (M18); `full` adds `encode`, which is the GPL
 software pair and the only thing that tier buys. A tier that quietly lost a
-capability cannot upload.
+capability cannot upload. `hwaccel` is asked there alone: `build.yml` tests the
+bundles that are out, and those for Windows answer no until they are built anew.
 
 `build.yml` runs eight rows. Seven dogfood the `full` tier and hold
 `decode,subs,dvbsub,webp,encode,encav1,encopus,formats` mandatory. The eighth
@@ -129,7 +135,8 @@ SCENARIO is weak rather than that the threshold needs loosening.
 Hardware decode is tried here on one Intel GPU over VAAPI, and the hosted
 runners have no card that decodes. For the rest there is a program to hand to
 somebody: `:skinema-core:gpuCheckZip` packs `GpuCheck` as a native image with ten
-clips, the natives as they are on Central and a page in Russian and English. Its
+clips, the natives as they are on Central (or those in `-PgpuCheckBundle=<folder>`,
+to try a build before it is published) and a page in Russian and English. Its
 user unpacks it, starts it and sends back `gpu-report.txt`. The `native` job in
 CI builds it on Windows and keeps the zip as an artifact for ninety days. An
 artifact takes a GitHub account to download, so a zip meant for anyone goes out
@@ -138,10 +145,12 @@ licences of everything in it are in its `licenses` folder, those of the JDK's
 own code among them, taken from the GraalVM that built the image.
 
 It decodes each clip on the card and on the CPU, compares every picture, does it
-again after four seeks, and opens the clip twenty times more. Each clip has a
-process of its own, so a driver that ends one is a line in the report rather than
-the end of it. The report names the cards and their driver versions, leaves out
-every folder, and goes nowhere by itself.
+again after four seeks, and opens the clip twenty times more. It does all of that
+by each way to a card the platform has, D3D11VA and DXVA2 on Windows, where a
+player would take the first that opens. Each clip and way has a process of its
+own, so a driver that ends one is a line in the report rather than the end of it.
+The report names the cards with their driver versions and which of them each way
+goes to, leaves out every folder, and goes nowhere by itself.
 
 What to read in it: `BAD` is a crash, a hang or a picture that is not the CPU's.
 The Intel GPU here gives every picture the same to the last bit, so any

@@ -3,7 +3,9 @@
 
 Программа проверяет, правильно ли видеокарта декодирует видео. Она
 проигрывает десять коротких роликов из папки clips на видеокарте и на
-процессоре и сравнивает картинки. На экран она ничего не рисует, окна с видео не будет.
+процессоре и сравнивает картинки. К видеокарте в Windows ведут два пути,
+Direct3D 11 (D3D11VA) и DXVA2, и каждый ролик проходит оба. На экран программа
+ничего не рисует, окна с видео не будет.
 
 Как запустить
 
@@ -11,7 +13,7 @@
 2. Запустите skinema-gpu-check.exe. Windows может предупредить, что издатель
    неизвестен: программа не подписана. Нажмите "Подробнее", затем
    "Выполнить в любом случае".
-3. Подождите. Обычно хватает пары минут. На это время лучше закрыть игры.
+3. Подождите. Обычно хватает пяти минут. На это время лучше закрыть игры.
    Экран может мигнуть, если драйвер видеокарты споткнётся. Это и ищем.
 4. Рядом появится файл gpu-report.txt. Откройте его, посмотрите и отправьте
    тому, кто дал вам программу. Если вы скачали её с GitHub, там же сказано,
@@ -20,7 +22,7 @@
 Что попадает в отчёт
 
 Версия Windows, число процессоров, названия видеокарт и версии их драйверов,
-результат по каждому ролику. Имени пользователя и путей к папкам там нет.
+какая из карт декодирует, результат по каждому ролику. Имени пользователя и путей к папкам там нет.
 
 Программа ничего не отправляет в интернет, ничего не устанавливает и не
 меняет в системе. Удалить её можно вместе с папкой.
@@ -31,14 +33,16 @@ The skinema graphics card check
 
 This program checks whether a graphics card decodes video correctly. It plays
 ten short clips from the clips folder on the card and on the CPU and compares
-the pictures. It draws nothing, so there is no window with a video.
+the pictures. Windows has two ways to a card, Direct3D 11 (D3D11VA) and DXVA2,
+and every clip goes through both. The program draws nothing, so there is no
+window with a video.
 
 How to run it
 
 1. Unpack the whole archive into any folder.
 2. Start skinema-gpu-check.exe. Windows may warn about an unknown publisher,
    because the program is not signed. Choose "More info", then "Run anyway".
-3. Wait. A couple of minutes is usual. Close any game first. The screen may
+3. Wait. Five minutes is usual. Close any game first. The screen may
    blink if the graphics driver stumbles, and that is what this looks for.
 4. A file named gpu-report.txt appears next to the program. Open it, read it,
    and send it to whoever gave you the program. If you downloaded it from
@@ -48,8 +52,8 @@ How to run it
 What the report holds
 
 The version of Windows, the number of processors, the names of the graphics
-cards and the versions of their drivers, and the result for each clip. No user
-name and no folder paths.
+cards and the versions of their drivers, which of them decodes, and the result
+for each clip. No user name and no folder paths.
 
 The program sends nothing over the network, installs nothing and changes
 nothing in the system. To remove it, delete the folder.
