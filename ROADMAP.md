@@ -814,7 +814,7 @@ README once the library is usable.
   REQUIRE), threaded through FrameSources and a VideoPlayer `hardware`
   parameter; `VideoPlayer.hardwareActive` (and `FrameSource.hardwareActive`)
   report whether it engaged, the only signal for a feature a GPU-less CI
-  cannot test. AUTO tries VAAPI then NVDEC (Linux), D3D11VA then DXVA2
+  cannot test. AUTO tries VAAPI then NVDEC (Linux), DXVA2 then D3D11VA
   (Windows), VideoToolbox (macOS): a decoder hw config is matched with
   avcodec_get_hw_config, the device created with av_hwdevice_ctx_create, and
   skinema's FIRST upcall-carrying-logic installed at AVCodecContext.get_format
@@ -937,10 +937,17 @@ README once the library is usable.
   on the way to the next, so nothing said a word. The decoders of a fresh bundle
   are now asked which devices they take (the `hwaccel` capability, in
   natives.yml), and the graphics card check goes by each way apart. The bundles
-  up to 9.1-1 offer DXVA2 alone. What D3D11VA makes of a file on a real card is
-  not known yet. Under Wine the device opens and the decoder settles on D3D11
-  surfaces, and there it ends, because Wine's answer about decoder formats is a
-  stub.
+  up to 9.1-1 offer DXVA2 alone.
+
+  Then a Windows laptop with two cards ran the check on each of them, an
+  integrated AMD Radeon and an RTX 3050 Ti, and it did not come out as expected.
+  Both ways took the same clips on either card, and every picture was the CPU's
+  to the last bit. AV1 was a matter of the card and not of the way to it: the
+  RTX took it through DXVA2 as well, the Radeon by neither. A picture through
+  D3D11VA took 2 to 21 % longer on the Radeon and 72 % where the size changes,
+  and between 3 % less and 12 % more on the RTX, one run each. So D3D11VA, first
+  in the order since this landed, goes second, and stands in where DXVA2 does
+  not open. Natives are not released for its sake.
 
   Building those natives found that none could be built. Taking the Intel mac
   out of the script had left a backslash in front of eight build commands, and

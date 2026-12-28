@@ -187,9 +187,14 @@ pictures by themselves, nor is JPEG, which has nothing before it to lose.
 `FrameSources.open(path, hardware)` carries an `HwAccel` policy, and when a
 device negotiates, decoded frames land in GPU memory instead of system
 memory. The platform order is fixed and best-first: VAAPI then CUDA on
-Linux, D3D11VA then DXVA2 on Windows, VideoToolbox on macOS. The natives up
-to 9.1-1 offer no D3D11VA, so on Windows they decode through DXVA2 or on the
-CPU.
+Linux, DXVA2 then D3D11VA on Windows, VideoToolbox on macOS. The next one is
+asked where a device does not open, and not where it opens and declines the
+file. The natives up to 9.1-1 offer no D3D11VA.
+
+On a Windows laptop with two cards the system chooses the one that decodes,
+usually the integrated one, and a codec that one lacks is decoded on the CPU
+however much the other could do. Settings, Display, Graphics gives a program
+the other card.
 
 Two things about it are easy to get wrong, and both are about what
 "hardware decode" means once a frame exists.

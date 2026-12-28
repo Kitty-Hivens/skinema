@@ -5,7 +5,7 @@ package dev.hivens.skinema.libav
  *
  * [OFF] is pure software decode -- the historical behaviour and the only
  * CI-tested path (a headless runner has no GPU). [AUTO] tries the
- * platform's GPU decoder (VAAPI/NVDEC on Linux, D3D11VA/DXVA2 on Windows,
+ * platform's GPU decoder (VAAPI/NVDEC on Linux, DXVA2/D3D11VA on Windows,
  * VideoToolbox on macOS) and falls back to software per file when no
  * device or codec support is present. That fallback is decided at the open
  * or, at the latest, before the first frame: a device can accept a stream

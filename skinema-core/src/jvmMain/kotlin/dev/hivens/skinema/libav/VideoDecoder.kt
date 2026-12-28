@@ -1539,7 +1539,7 @@ actual class VideoDecoder private constructor(
          * The platform's hw device types, best first (see [HwAccel]).
          *
          * The list is forward-looking: the prebuilt natives bundle currently
-         * carries only VAAPI (Linux), D3D11VA + DXVA2 (Windows) and
+         * carries only VAAPI (Linux), DXVA2 + D3D11VA (Windows) and
          * VideoToolbox (macOS) -- NVDEC/CUDA and QSV need extra SDKs and are a
          * build follow-up (ROADMAP M11). CUDA stays listed so a consumer's own
          * bundle (custom FEATURES) or a system FFmpeg that builds it works
@@ -1552,7 +1552,10 @@ actual class VideoDecoder private constructor(
         internal fun preferredHwTypes(): IntArray = when (Os.current()) {
             // VAAPI before NVDEC on Linux: Intel/AMD, no proprietary driver.
             Os.LINUX -> intArrayOf(LibavAbi.AV_HWDEVICE_TYPE_VAAPI, LibavAbi.AV_HWDEVICE_TYPE_CUDA)
-            Os.WINDOWS -> intArrayOf(LibavAbi.AV_HWDEVICE_TYPE_D3D11VA, LibavAbi.AV_HWDEVICE_TYPE_DXVA2)
+            // The older of the two first. Both gave the same pictures on the
+            // two cards tried, D3D11VA took no codec DXVA2 did not, and it
+            // was mostly the slower one.
+            Os.WINDOWS -> intArrayOf(LibavAbi.AV_HWDEVICE_TYPE_DXVA2, LibavAbi.AV_HWDEVICE_TYPE_D3D11VA)
             Os.MAC -> intArrayOf(LibavAbi.AV_HWDEVICE_TYPE_VIDEOTOOLBOX)
         }
 
