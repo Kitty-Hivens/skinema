@@ -45,6 +45,7 @@ class StretchWalkTest {
         assertLeftAlone("a picture every quarter of an hour", picture(0, 0), picture(900_000, 10), picture(1_800_000, 20), picture(2_700_000, 30))
         assertLeftAlone("pictures out of order after a seek", picture(1_000, 0), picture(880, 10), picture(920, 20), picture(1_040, 30))
         assertLeftAlone("a header that states half a second a picture", *Array(20) { PacketTime(0, true, false, it * 40 * ms, it * 40 * ms, 500 * ms, it * 10L) })
+        assertLeftAlone("a picture alone with five minutes missing", picture(0, 0), picture(40, 10), picture(300_000, 20), picture(300_040, 30), picture(300_080, 40))
         // Two programs with clocks of their own, a day apart.
         assertLeftAlone("two programs", picture(0, 0), sound(80_000_000, 10), picture(40, 20), sound(80_000_020, 30), picture(80, 40))
     }

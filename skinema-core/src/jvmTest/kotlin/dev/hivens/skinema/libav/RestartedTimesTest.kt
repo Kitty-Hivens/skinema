@@ -47,6 +47,35 @@ class RestartedTimesTest {
         assertTrue(steps.all { it in 0L..2 * stepMs }, "$what: $steps")
     }
 
+    /** Not looked over at the open, so nobody knows of the parts ahead. Those behind were read. */
+    @Test
+    fun `a seek in a stream to a place that was read stays there`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeFormats()
+        val two = part("two.ts", seconds = 2)
+        val bytes = Files.readAllBytes(joined("resumed.ts", two, two, two, two, two, two))
+        val all = VideoDecoder.open(BytesSource(bytes)).use { it.times() }
+        VideoDecoder.open(BytesSource(bytes)).use { d ->
+            var length = 0L
+            repeat(80) {
+                assertNotNull(d.nextFrame(convert = false))
+                val now = assertNotNull(d.durationNanos())
+                assertTrue(now >= length, "the length falls from $length to $now")
+                length = now
+            }
+            // Three seconds and more are read, and ten are not.
+            for (target in listOf(all[60], all[20], all[74], all[55])) {
+                d.seekTo(target)
+                var frame = assertNotNull(d.nextFrame(convert = false))
+                assertTrue(frame.ptsNanos <= target)
+                while (frame.ptsNanos < target) frame = assertNotNull(d.nextFrame(convert = false))
+                assertEquals(target, frame.ptsNanos)
+            }
+            // Had one of them gone to a part ahead, what follows would be less than is left.
+            assertEquals(all.drop(56), d.times())
+        }
+    }
+
     private fun assertOneTimeline(file: Path, seconds: Int, chunkMs: LongRange = 20L..23L) {
         VideoDecoder.open(file).use { d ->
             val times = d.times()
