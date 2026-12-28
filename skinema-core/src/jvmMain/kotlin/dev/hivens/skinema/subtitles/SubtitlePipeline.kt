@@ -454,8 +454,6 @@ internal class SubtitlePipeline(
         Libav.checkAv(Libav.avformatFindStreamInfo(fmtCtx), "avformat_find_stream_info(subs)")
         val times = PacketTimes(fmtCtx, stretches)
         packets = times
-        // The picture has been here first as a rule. A subtitle file has not.
-        if (survey) stretches.surveyOnce(times::survey)
         startTimeNanos = formatStartTimeNanos(fmtCtx)
         val streamCount = fmtCtx.get(JAVA_INT, LibavAbi.FormatContext.NB_STREAMS)
         if (track.streamIndex >= streamCount) throw LibavException("stream ${track.streamIndex} is out of range")
@@ -467,6 +465,8 @@ internal class SubtitlePipeline(
         }
         timeBaseNum = stream.get(JAVA_INT, LibavAbi.Stream.TIME_BASE)
         timeBaseDen = stream.get(JAVA_INT, LibavAbi.Stream.TIME_BASE + 4)
+        // The picture has been here first as a rule. A subtitle file has not.
+        if (survey) stretches.surveyOnce(times::survey)
         return codecpar
     }
 

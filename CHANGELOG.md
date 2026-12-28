@@ -21,6 +21,10 @@ gap, seeks and laps find their place, and `durationNanos` is the length of all o
 it. For a stream of yours that is found out as it is read, so its duration grows
 while it plays. On the desktop. Android plays such a file as Media3 does.
 
+**A damaged sound frame costs itself.** AC-3 and AAC have error codes of their own
+for a header they cannot read, and one of those ended the sound for the rest of the
+file. A recording cut in the middle of a frame and joined to another lost it there.
+
 **The tags of an Ogg file are there.** Opus, Vorbis and FLAC in Ogg keep the title,
 the artist and the rest with the sound and not with the file, and `tags` was empty
 for them. A film in Ogg answers with the tags of its picture.

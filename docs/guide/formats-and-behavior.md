@@ -40,7 +40,7 @@ end to end, a recording across a restart of the broadcaster's clock) plays as on
 on the desktop: the position goes on, seeks and laps find their place, and
 `durationNanos` is the length of all of it. For a stream that can seek that is
 found out as it is read: until then its length is that of one part, and a seek
-can land in the wrong one.
+can land in the wrong one. The parts have to be of the same codecs.
 
 HDR (PQ or HLG over BT.2020) is tone-mapped to SDR on the decode path,
 so it no longer plays washed out. Driving an actual HDR display

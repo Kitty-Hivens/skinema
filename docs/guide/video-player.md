@@ -704,7 +704,8 @@ your own progress bar if that matters there.
 
 `durationNanos` can grow while a stream plays: a transport stream whose times
 start over states the length of one part, and is found to be longer as the next
-one is reached. A file has all of it from the start.
+one is reached. A file has all of it from the start, but for a large one joined of
+many short parts.
 
 `tags` are the file's. What a stream says of itself, such as the title of a sound
 track, is in `audioTracks` and `subtitleTracks`. An Ogg file has tags on its
