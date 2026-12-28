@@ -184,9 +184,9 @@ jobs:
           # against 60 and 50, so moving them would be noise rather than
           # measurement.
           case "${{ matrix.tier }}" in
-            core)   caps="decode,webp";                                  skipped=115 ;;
-            decode) caps="decode,webp,subs,formats,encav1,encopus,cea608";      skipped=60 ;;
-            full)   caps="decode,webp,subs,formats,encav1,encopus,cea608,encode"; skipped=50 ;;
+            core)   caps="decode,webp";                                                   skipped=115 ;;
+            decode) caps="decode,webp,subs,formats,encav1,encopus,cea608,hwaccel";        skipped=60 ;;
+            full)   caps="decode,webp,subs,formats,encav1,encopus,cea608,hwaccel,encode"; skipped=50 ;;
           esac
           echo "caps=$caps" >> "$GITHUB_OUTPUT"
           echo "skipped=$skipped" >> "$GITHUB_OUTPUT"

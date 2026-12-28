@@ -888,8 +888,14 @@ case "$HOST_OS" in
             --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox)
         ;;
     windows)
+        # D3D11VA goes by two names, and one without the other decodes nothing.
+        # A decoder lists D3D11 surfaces under the first and takes a device
+        # under the second, so with the first alone the build is green and no
+        # card is ever offered D3D11.
         HWACCEL=(--enable-d3d11va --enable-dxva2
-            --enable-hwaccel=h264_d3d11va,hevc_d3d11va,vp9_d3d11va,av1_d3d11va,h264_dxva2,hevc_dxva2,vp9_dxva2,av1_dxva2)
+            --enable-hwaccel=h264_d3d11va,hevc_d3d11va,vp9_d3d11va,av1_d3d11va
+            --enable-hwaccel=h264_d3d11va2,hevc_d3d11va2,vp9_d3d11va2,av1_d3d11va2
+            --enable-hwaccel=h264_dxva2,hevc_dxva2,vp9_dxva2,av1_dxva2)
         ;;
 esac
 fi

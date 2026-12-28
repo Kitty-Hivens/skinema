@@ -2,6 +2,7 @@ package dev.hivens.skinema
 
 import dev.hivens.skinema.libav.Fixtures
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -27,6 +28,9 @@ class CapabilitiesTest {
         for (cap in Fixtures.requiredCaps) {
             if (cap !in Fixtures.knownCaps) {
                 fail("SKINEMA_REQUIRE_CAPS lists unknown capability '$cap' -- known: ${Fixtures.knownCaps}")
+            }
+            if (cap == "hwaccel") {
+                assertEquals(emptyList(), Fixtures.hardwareGaps(), "the bundle under test offers no graphics card these")
             }
             assertTrue(
                 Fixtures.capLoads(cap),
