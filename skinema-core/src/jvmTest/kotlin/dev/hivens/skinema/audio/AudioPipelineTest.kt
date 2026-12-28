@@ -975,19 +975,20 @@ class AudioPipelineTest {
     @Test
     fun `a line the device narrowed is kept for the next file of that shape`() {
         Fixtures.assumeDecodeEnvironment()
-        Fixtures.assumeEncoder("libmp3lame")
+        // AAC, which every tier decodes to floats. MP3 comes out of the core
+        // tier in sixteen bits, and then there is nothing to narrow.
         fun song(name: String) = Fixtures.generate(
             dir.resolve(name),
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "1", "-c:a", "libmp3lame",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "1", "-c:a", "aac",
         )
         val sink = FakePcmSink().apply { accepts = { it.encoding == PcmEncoding.S16LE } }
-        val pipeline = AudioPipeline(ResolvedInput.File(song("one.mp3")), sink)
+        val pipeline = AudioPipeline(ResolvedInput.File(song("one.m4a")), sink)
         try {
             assertNotNull(pipeline.clockFuture.get(10, TimeUnit.SECONDS))
             assertTrue(sink.offered.size > 1, "the file must have been offered wider first, got ${sink.offered}")
             val offered = sink.offered.size
 
-            assertNull(pipeline.setSource(ResolvedInput.File(song("two.mp3")), alone = true).get(5, TimeUnit.SECONDS))
+            assertNull(pipeline.setSource(ResolvedInput.File(song("two.m4a")), alone = true).get(5, TimeUnit.SECONDS))
             assertEquals(offered, sink.offered.size, "nothing is left to negotiate")
             val before = sink.totalBytes
             pipeline.videoLanded(0)

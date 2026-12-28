@@ -137,7 +137,7 @@ class FileChangeTest {
     @Test
     fun `a WAV keeps its sound at another speed`() {
         Fixtures.assumeDecodeEnvironment()
-        for (codec in listOf("pcm_s16le", "pcm_u8")) {
+        for (codec in listOf("pcm_s16le", "pcm_u8").filter(Fixtures::libraryHasDecoder)) {
             val sink = RecordingSink()
             player(file(tone("$codec.wav", "1.5", codec = codec)), sink).use { p ->
                 p.setRate(2f)
