@@ -25,7 +25,7 @@ import kotlin.math.abs
  */
 internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Stretches) {
 
-    private val watched = keepsClock(fmtCtx)
+    private val watched = demuxerName(fmtCtx) in CONTAINERS
     private val walk = StretchWalk(stretches)
 
     // Read ahead to see whether a jump of the times is a seam, and still to be
@@ -320,12 +320,5 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
 
         /** What is read on either side of a seam, and of the end. */
         const val SEAM_BYTES = 4L shl 20
-
-        fun keepsClock(fmtCtx: MemorySegment): Boolean {
-            val format = fmtCtx.get(ADDRESS, LibavAbi.FormatContext.IFORMAT)
-            if (format == MemorySegment.NULL) return false
-            return format.reinterpret(LibavAbi.InputFormat.SIZEOF).get(ADDRESS, LibavAbi.InputFormat.NAME)
-                .reinterpret(Long.MAX_VALUE).getString(0) in CONTAINERS
-        }
     }
 }

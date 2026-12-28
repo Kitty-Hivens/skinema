@@ -25,6 +25,10 @@ while it plays. On the desktop. Android plays such a file as Media3 does.
 for a header they cannot read, and one of those ended the sound for the rest of the
 file. A recording cut in the middle of a frame and joined to another lost it there.
 
+**The tags of an Ogg file are there.** Opus, Vorbis and FLAC in Ogg keep the title,
+the artist and the rest with the sound and not with the file, and `tags` was empty
+for them. A film in Ogg answers with the tags of its picture.
+
 ## [0.10.2] - 2026-12-27
 
 **`MediaInput.Apart`: a picture from one place with the sound from another.**

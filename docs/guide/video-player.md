@@ -707,6 +707,11 @@ start over states the length of one part, and is found to be longer as the next
 one is reached. A file has all of it from the start, but for a large one joined of
 many short parts.
 
+`tags` are the file's. What a stream says of itself, such as the title of a sound
+track, is in `audioTracks` and `subtitleTracks`. An Ogg file has tags on its
+streams alone, and there `tags` are those of the picture, or of the sound where it
+has none.
+
 `Chapter` carries `startNanos`, `endNanos`, `title`. `coverArt` is the
 container's embedded art as the stored bytes -- decode it with your own
 image stack. A file whose only video stream is the cover plays

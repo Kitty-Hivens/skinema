@@ -2270,9 +2270,37 @@ internal fun dictValue(dict: MemorySegment, key: MemorySegment): String? {
     return if (value == MemorySegment.NULL) null else value.reinterpret(Long.MAX_VALUE).getString(0)
 }
 
-/** The container's format-level tags (title, artist, ...), demuxer-cased. */
+/** What FFmpeg calls the demuxer that opened [fmtCtx], empty where none did. */
+internal fun demuxerName(fmtCtx: MemorySegment): String {
+    val format = fmtCtx.get(ADDRESS, LibavAbi.FormatContext.IFORMAT)
+    if (format == MemorySegment.NULL) return ""
+    return format.reinterpret(LibavAbi.InputFormat.SIZEOF).get(ADDRESS, LibavAbi.InputFormat.NAME)
+        .reinterpret(Long.MAX_VALUE).getString(0)
+}
+
+/**
+ * The container's format-level tags (title, artist, ...), demuxer-cased.
+ *
+ * Ogg has no such level. Each of its streams carries a comment header, and what
+ * a song or a film is called is in the one of the stream the file is about: the
+ * picture where there is one, and the sound otherwise. Elsewhere a stream's own
+ * tags are about the stream (its language, the name of a track) and stay out.
+ */
 internal fun containerTags(fmtCtx: MemorySegment, arena: Arena): Map<String, String> {
-    val dict = fmtCtx.get(ADDRESS, LibavAbi.FormatContext.METADATA)
+    val own = dictionary(fmtCtx.get(ADDRESS, LibavAbi.FormatContext.METADATA), arena)
+    if (own.isNotEmpty() || demuxerName(fmtCtx) != "ogg") return own
+    val streams = (0 until fmtCtx.get(JAVA_INT, LibavAbi.FormatContext.NB_STREAMS)).map { streamAt(fmtCtx, it) }
+        .filter { it.get(JAVA_INT, LibavAbi.Stream.DISPOSITION) and LibavAbi.AV_DISPOSITION_ATTACHED_PIC == 0 }
+    fun first(type: Int) = streams.firstOrNull {
+        it.get(ADDRESS, LibavAbi.Stream.CODECPAR).reinterpret(LibavAbi.CodecParameters.SIZEOF)
+            .get(JAVA_INT, LibavAbi.CodecParameters.CODEC_TYPE) == type
+    }
+    val about = first(LibavAbi.AVMEDIA_TYPE_VIDEO) ?: first(LibavAbi.AVMEDIA_TYPE_AUDIO) ?: return own
+    return dictionary(about.get(ADDRESS, LibavAbi.Stream.METADATA), arena)
+}
+
+/** All of an AVDictionary, empty for NULL. */
+private fun dictionary(dict: MemorySegment, arena: Arena): Map<String, String> {
     if (dict == MemorySegment.NULL) return emptyMap()
     val emptyKey = arena.allocateFrom("")
     val tags = mutableMapOf<String, String>()
