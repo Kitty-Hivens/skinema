@@ -53,7 +53,8 @@ override fun nextFrame(target: ByteArray?, convert: Boolean): RgbaFrame? {
 }
 ```
 
-`feedOnePacket` reads packets with `av_read_frame`, skips those not on
+`feedOnePacket` reads packets through `PacketTimes` (`av_read_frame`, and the
+section on times that start over below), skips those not on
 the video stream, sends ours to the decoder, and on input EOF sends a
 NULL flush packet so the decoder drains. Packets a software fallback still
 owes (see below) go out first, ahead of anything new from the demuxer. The whole format zoo collapses
@@ -332,6 +333,84 @@ doubling, down to the start of the file.
 
 A picture without a time (the last ones of an MPEG program stream, and of an AVI
 with reordered pictures) comes right behind the one before it (`placePicture`).
+
+### Times that start over
+
+Transport streams joined end to end, a recording across a restart of the
+broadcaster's clock and the cells of a DVD have times that fall on the way.
+FFmpeg hands them on, and where the fall is a deep one it takes it for a clock
+that ran out of bits and adds what the bits hold, twenty six hours in a
+transport stream. Held against a clock that ran on, everything past the seam was
+late and left out, or the picture stood still waiting for tomorrow.
+
+`PacketTimes` stands between a demuxer and everything that reads one: both
+decoders, the subtitles and `SharedDemux`. It changes the times of a packet as it
+is read, so nothing behind it knows of more than one timeline. It watches only
+the `mpegts` and `mpeg` demuxers. Any other gets plain `av_read_frame` and
+`av_seek_frame`.
+
+- **A seam not found is better than one that is not there.** Good files are full of
+  times that look odd: a sound that is over long before the picture, a picture
+  every fifteen seconds, two programs with clocks of their own, one packet with a
+  damaged time, a header that states half the rate. The first rule here held the
+  streams against each other and took each of those for a seam, which put the rest
+  of the file somewhere else. So a stream is held against itself alone. Where its
+  decode time falls by a tenth of a second (`STIR_NANOS`) or leaps a minute ahead
+  (`LEAP_NANOS`), the packets behind it are asked (`StretchWalk.settle`).
+- **What bears a seam out.** The streams share the clock, so all of them go to the
+  new one. Each is asked where it is: near the first on its new clock, or where the
+  old one would have it. One that is still on the old when the first has run on for
+  two seconds proves there is no seam, and one that says nothing by then has ended.
+  The first has to stay where it went, or it was one bad time. With no other stream
+  to ask, a fall has to be half a second and a leap an hour, and a fall smaller than
+  that counts only when every other stream falls as far. Subtitles come seconds
+  apart and are not asked.
+- **Coming back is a jump too.** A time stamp that is wrong takes a stream away for
+  as long as it goes by that one. Its `homeNanos` runs on meanwhile, and a stream
+  that lands there has come home and not to a new clock.
+- **After a survey no smaller leap counts than an hour.** One it missed was part of
+  the timeline the consumer was shown, and closed later, every place behind it would
+  mean another picture. Such a hole stands still for its length, as it always did.
+- **A stretch is known by its byte** (`AVPacket.pos`), and the list of them
+  (`Stretches`) is shared by the readers of one input. Each has a demuxer of its
+  own and comes to a seam at another moment, and a lap or a seek comes back to
+  it. Bytes also settle what times cannot: a packet is found when it ends, so the
+  last picture before a seam can come after the first sound past it, and parts made
+  alike all start at one time. Each stream has a start of its own in a stretch
+  (`Stretch.starts`). A clock is started over at a moment, and the picture is sent
+  ahead of its sound, so old and new lie over each other for up to a second. A sound
+  frame that ends where the next one starts comes without a byte, and gets the last
+  one of its own stream.
+- **The sound places a stretch.** It is played one chunk after another without a
+  look at its times, and the clock runs on it. Placed by the picture, a stretch
+  would leave the two apart by what one outlasts the other, at every seam again.
+  Without a sound, or with one that ended more than a second before the picture,
+  whatever ended last decides. A stretch that was found before the one ahead of it
+  is `loose`: it stands by the end of another one, and is placed again when somebody
+  reads into it from there.
+- **A seek goes by the byte** once there is more than one stretch: the one that
+  shows the target, halved until 256 KiB are left. FFmpeg looks for a time by
+  halving the whole file and takes the times for rising. `land` then does the rest
+  as for any transport stream, but for one thing. A byte lies inside a picture as a
+  rule, and what is left of that one has no time, so there a packet without a time
+  is passed over and not taken for a keyframe.
+- **A survey at the open** finds the seams of a file given by its path. Up to
+  8 MiB are read through. A larger file is asked for its time at 25 places, and
+  where those do not rise as they should the gap is halved until it can be read.
+  With a seam found, a file of up to 256 MiB is read through after all, since many
+  short parts hide between those places. In a larger one some may stay hidden until
+  they are played. Without a survey the length is that of one
+  stretch, and a seek ahead of the first seam goes wrong. It runs after the streams
+  and the tags were listed, because a demuxer learns of streams that start late as
+  it reads. A `MediaSource` is not surveyed, since each place is a request to
+  wherever its bytes are.
+- **Not done:** a gap in the sound is not heard as one, here or in any other file. So
+  behind a part without sound the sound runs ahead of its picture, and a part whose
+  sound starts late loses as much of its first pictures. The decoder is the one of
+  the first part: a part in another codec ends the player, as before. A file with
+  several damaged time stamps close together can still be given a seam it has not.
+  And a subtitle that lies between the last packet of one part and the first of the
+  next is taken for one of the former.
 
 ### Closed captions come off the frame
 

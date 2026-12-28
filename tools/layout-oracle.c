@@ -299,6 +299,9 @@ int main(void) {
     P(offsetof(AVStream, index));
     P(offsetof(AVStream, id));
 
+    P(offsetof(AVFormatContext, iformat));
+    P(offsetof(AVInputFormat, name));
+    P(sizeof(AVInputFormat));
     P(offsetof(AVFormatContext, oformat));
     P(offsetof(AVFormatContext, pb));
     P(offsetof(AVFormatContext, url));
