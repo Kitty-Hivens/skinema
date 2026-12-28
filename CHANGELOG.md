@@ -12,6 +12,8 @@ release contains, lives in ROADMAP.md.
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-28
+
 **A recording whose times start over plays to its end.** Transport streams joined
 end to end, a broadcast recorded across a restart of its clock and the cells of a
 DVD are such files. The first part played, and the rest was raced through with a
@@ -28,6 +30,9 @@ file. A recording cut in the middle of a frame and joined to another lost it the
 **The tags of an Ogg file are there.** Opus, Vorbis and FLAC in Ogg keep the title,
 the artist and the rest with the sound and not with the file, and `tags` was empty
 for them. A film in Ogg answers with the tags of its picture.
+
+No API changes. `skinema-natives` stays at `9.1-1`, so pair this release with the
+bundles you already have.
 
 ## [0.10.2] - 2026-12-27
 
