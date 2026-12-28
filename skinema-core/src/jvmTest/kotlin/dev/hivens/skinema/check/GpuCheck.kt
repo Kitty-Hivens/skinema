@@ -70,8 +70,8 @@ private const val LIBRARIES = "libraries"
 /** The ways to a card on this system, in the order the library tries them. */
 private val ways = VideoDecoder.preferredHwTypes().toList()
 
-/** What a card that takes a clip as little as no card at all comes to. */
 private const val DECLINED = "OK, decoded on the CPU: the card does not take this one"
+private const val NO_CARD = "OK, decoded on the CPU: no card opens this way"
 private const val REPORT_SAYS_NOTHING =
     "No clip was decoded on a graphics card, so this says nothing about one. A card that plays videos in a browser should have taken most of them."
 
@@ -119,7 +119,7 @@ private fun checkFolder(folder: Path): Boolean {
         }
         out.line("")
         for ((name, result) in results) out.line("$name: $result")
-        if (results.values.all { it == DECLINED }) out.line(REPORT_SAYS_NOTHING)
+        if (results.values.all { it == DECLINED || it == NO_CARD }) out.line(REPORT_SAYS_NOTHING)
     }
     println()
     println("The report is in $REPORT, next to this program.")
@@ -220,6 +220,8 @@ private fun say(label: String, text: String) {
 private fun checkClip(clip: Path, way: Int) {
     try {
         say(LIBRARIES, Libav.versions.entries.joinToString { "${it.key.baseName} ${it.value}" })
+        val refusal = openingRefusal(way)
+        say("the card", if (refusal == null) "opens" else "does not open: $refusal")
         val whole = VideoDecoder.open(clip, HwAccel.OFF).use { cpu ->
             VideoDecoder.openOn(clip, HwAccel.AUTO, way).use { card ->
                 val all = compare({ cpu.nextFrame() }, { card.nextFrame() }, card::hardwareActive)
@@ -238,7 +240,7 @@ private fun checkClip(clip: Path, way: Int) {
             VideoDecoder.openOn(clip, HwAccel.AUTO, way).use { d -> repeat(3) { d.nextFrame() } }
         }
         say("opened again", "$REOPENS times")
-        println(RESULT + verdict(whole, seeks))
+        println(RESULT + verdict(whole, seeks, opens = refusal == null))
     } catch (t: Throwable) {
         println("$RESULT$BAD: ${t.javaClass.simpleName}: ${t.message}")
     }
@@ -247,8 +249,22 @@ private fun checkClip(clip: Path, way: Int) {
 
 private const val REOPENS = 20
 
-internal fun verdict(whole: Comparison, seeks: Comparison): String = when {
+/**
+ * Why no card opens by [way], or null for one that does. The decoder goes on to
+ * the CPU either way, and FFmpeg can refuse a card without a line in its log, so
+ * a report would otherwise tell this from a card that declined the clip by nothing.
+ */
+private fun openingRefusal(way: Int): String? = Arena.ofConfined().use { arena ->
+    val device = arena.allocate(ADDRESS)
+    val answer = Libav.avHwdeviceCtxCreate(device, way)
+    if (answer < 0) return Libav.errorText(answer)
+    Libav.avBufferUnref(device)
+    null
+}
+
+internal fun verdict(whole: Comparison, seeks: Comparison, opens: Boolean = true): String = when {
     !whole.same || !seeks.same -> "$BAD: the card's pictures are not the CPU's"
+    whole.onCard == 0 && !opens -> NO_CARD
     whole.onCard == 0 -> DECLINED
     whole.onCard < whole.pictures -> "OK, and moved to the CPU part way"
     else -> "OK"

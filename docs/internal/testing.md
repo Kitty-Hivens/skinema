@@ -155,8 +155,9 @@ goes to, leaves out every folder, and goes nowhere by itself.
 What to read in it: `BAD` is a crash, a hang or a picture that is not the CPU's.
 The Intel GPU here gives every picture the same to the last bit, so any
 difference is worth a look even where it is too small to be called `BAD`.
-`decoded on the CPU` is a card that declined the clip, which for `08-h264-444` is
-every card. What it does not try is drawing, planes included, and hours of
+`the card does not take this one` is a card that declined the clip, which for
+`08-h264-444` is every card. `no card opens this way` is a machine without that
+way to a card, as a server or a virtual one can be. What it does not try is drawing, planes included, and hours of
 playing.
 
 `java -cp <classes> dev.hivens.skinema.check.GpuCheckKt <folder with clips/>` is

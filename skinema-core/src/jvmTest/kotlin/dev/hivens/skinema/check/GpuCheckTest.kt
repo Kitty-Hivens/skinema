@@ -74,7 +74,8 @@ class GpuCheckTest {
     @Test
     fun `what the card declines is not held against it`() {
         val none = compare(pictures(0, 1), pictures(0, 1)) { false }
-        assertTrue(verdict(none, none).startsWith("OK, decoded on the CPU"))
+        assertEquals("OK, decoded on the CPU: the card does not take this one", verdict(none, none))
+        assertEquals("OK, decoded on the CPU: no card opens this way", verdict(none, none, opens = false))
         var asked = 0
         val some = compare(pictures(0, 1), pictures(0, 1)) { asked++ == 0 }
         assertTrue(verdict(some, some).startsWith("OK, and moved to the CPU"))
