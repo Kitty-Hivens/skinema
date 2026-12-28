@@ -2323,8 +2323,13 @@ README once the library is usable.
   put in order, two programs in one stream. A tool that is told to convert a file
   may guess, and a player that showed the file right yesterday may not. What came of
   it is a rule that asks for proof, and a check worth repeating for any change below
-  the decoders: 67 files with one clock, every picture, every chunk of sound and
-  forty seeks in each, held against the release before. All the same.
+  the decoders: a hundred files with one clock, every picture, every chunk of sound
+  and forty seeks in each, held against the release before. All the same.
+
+  The same reader went over the second rule and found it too shy: no seam with AC-3
+  sound at all, whose last frame comes without a byte, and most broadcasts have it. A
+  clock restarted in the middle of a recording changes each stream at a byte of its
+  own, which one boundary for all could not say.
 
   How it works is in docs/internal/decoding.md. Not looked at: chained
   Ogg, and Android, where Media3 has the demuxer.

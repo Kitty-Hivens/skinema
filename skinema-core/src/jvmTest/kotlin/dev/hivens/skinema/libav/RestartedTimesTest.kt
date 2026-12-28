@@ -127,6 +127,44 @@ class RestartedTimesTest {
         assertOneTimeline(joined("joined.vob", one, one, one), 3, chunkMs = 23L..25L)
     }
 
+    /** What broadcasts are heard in. Its last frame before a seam is handed out after it, without a byte of its own. */
+    @Test
+    fun `recordings with AC-3 sound joined end to end play as one`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeFormats()
+        fun recording(name: String, seconds: Int, vararg format: String) = Fixtures.generate(
+            dir.resolve(name),
+            "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=25:duration=$seconds",
+            "-f", "lavfi", "-i", "sine=f=440:sample_rate=48000:duration=$seconds", "-c:a", "ac3", *format,
+        )
+        val x264 = arrayOf("-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "10", "-bf", "2", "-f", "mpegts")
+        val parts = listOf(recording("ac3-2.ts", 2, *x264), recording("ac3-3.ts", 3, *x264), recording("ac3-1.ts", 1, *x264))
+        assertOneTimeline(joined("ac3.ts", *parts.toTypedArray()), 6, chunkMs = 31L..33L)
+        val dvd = arrayOf("-c:v", "mpeg2video", "-q:v", "4", "-g", "10", "-bf", "2", "-f", "vob")
+        val cells = listOf(recording("ac3-2.vob", 2, *dvd), recording("ac3-1.vob", 1, *dvd))
+        assertOneTimeline(joined("ac3.vob", *cells.toTypedArray()), 3, chunkMs = 31L..33L)
+    }
+
+    /** A recorder stops where it stops, in the middle of a frame as a rule. */
+    @Test
+    fun `a frame cut where two recordings were joined costs itself and not the sound behind it`() {
+        Fixtures.assumeDecodeEnvironment()
+        Fixtures.assumeFormats()
+        val one = Files.readAllBytes(
+            Fixtures.generate(
+                dir.resolve("cut.vob"),
+                "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=25:duration=3", "-f", "lavfi", "-i", "sine=f=440:sample_rate=48000:duration=3",
+                "-c:v", "mpeg2video", "-q:v", "4", "-c:a", "ac3", "-f", "vob",
+            ),
+        )
+        for (cut in listOf(1, 700, 1_500, 5_000)) {
+            assertNotNull(AudioDecoder.openOrNull(BytesSource(one.copyOf(one.size - 2_048 - cut) + one), null)).use { d ->
+                val chunks = d.times().size
+                assertTrue(chunks > 170, "$chunks chunks of 188, with $cut bytes gone")
+            }
+        }
+    }
+
     @Test
     fun `a sound alone goes on over the seams`() {
         Fixtures.assumeDecodeEnvironment()

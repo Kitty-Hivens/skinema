@@ -704,7 +704,8 @@ your own progress bar if that matters there.
 
 `durationNanos` can grow while a stream plays: a transport stream whose times
 start over states the length of one part, and is found to be longer as the next
-one is reached. A file has all of it from the start.
+one is reached. A file has all of it from the start, but for a large one joined of
+many short parts.
 
 `Chapter` carries `startNanos`, `endNanos`, `title`. `coverArt` is the
 container's embedded art as the stored bytes -- decode it with your own

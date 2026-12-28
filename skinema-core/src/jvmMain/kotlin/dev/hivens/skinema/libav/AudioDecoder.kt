@@ -141,8 +141,7 @@ actual class AudioDecoder private constructor(
                 LibavAbi.AVERROR_EAGAIN -> feedOnePacket()
                 LibavAbi.AVERROR_EOF -> return null
                 // A packet that does not decode costs itself: see [feedOnePacket].
-                LibavAbi.AVERROR_INVALIDDATA -> continue
-                else -> Libav.checkAv(ret, "avcodec_receive_frame(audio)")
+                else -> if (!isDamage(ret)) Libav.checkAv(ret, "avcodec_receive_frame(audio)")
             }
         }
     }
@@ -210,7 +209,7 @@ actual class AudioDecoder private constructor(
             // not the rest, which is what every other player and FFmpeg's own
             // tools make of them. The packets that follow carry their own times,
             // so nothing after the gap moves. Ends with the file at the latest.
-            if (sent == LibavAbi.AVERROR_INVALIDDATA) continue
+            if (isDamage(sent)) continue
             Libav.checkAv(sent, "avcodec_send_packet(audio)")
             return
         }
@@ -408,6 +407,15 @@ actual class AudioDecoder private constructor(
     actual companion object {
 
         private const val FROM_THE_START = Long.MAX_VALUE
+
+        /**
+         * Whether a decoder answered [ret] because of what is in the packet. The
+         * codes of its own for that are many: AC-3 and AAC have one for each
+         * thing a header can get wrong, and a frame cut where two recordings were
+         * joined meets them. They are far below those of the system, which are
+         * small numbers and say that something is wrong here.
+         */
+        internal fun isDamage(ret: Int): Boolean = ret < -1_000 && ret != LibavAbi.AVERROR_EOF
 
         /**
          * How far ahead of its target a seek lands, and where it goes when that

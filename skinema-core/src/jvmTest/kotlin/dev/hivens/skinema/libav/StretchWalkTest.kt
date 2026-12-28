@@ -120,7 +120,7 @@ class StretchWalkTest {
     @Test
     fun `a seam found ahead of a known one starts a stretch of its own`() {
         val stretches = Stretches()
-        fun part(at: Long, last: Long) = arrayOf(picture(1_000, at), picture(1_040, at + 10), picture(last, at + 20))
+        fun part(at: Long, last: Long) = Array(((last - 1_000) / 40 + 1).toInt()) { picture(1_000 + it * 40L, at + it) }
         val first = part(0, 2_000)
         val third = part(200, 4_000)
         // A reader that came past the second part by a seek, and knows the third.
@@ -129,7 +129,7 @@ class StretchWalkTest {
         assertEquals(3, stretches.all.size)
         assertTrue(times.zipWithNext().all { (a, b) -> b > a }, "$times")
         assertEquals(listOf(Long.MIN_VALUE, 100L, 200L), stretches.all.map { it.from })
-        assertEquals(listOf(4_080L, 4_120L), times.takeLast(3).take(2), "the third goes on from the end of the second")
+        assertTrue(times.zipWithNext { a, b -> b - a }.all { it == 40L }, "each goes on from the end of the one before: $times")
     }
 
     /** What a camera has not sent yet cannot be waited for without the picture standing still. */
@@ -281,18 +281,126 @@ class StretchWalkTest {
     fun `a stretch found between two known ones moves what comes after it`() {
         val stretches = Stretches()
         val first = stretches.all.single()
-        assertTrue(stretches.split(first, null, from = 1_000, offsetNanos = 100, beginsNanos = 100))
+        assertTrue(stretches.split(first, null, Stretch(1_000, offsetNanos = 100, beginsNanos = 100)))
         val last = stretches.all.last()
-        stretches.reach(130)
-        assertEquals(false, stretches.split(first, null, from = 500, offsetNanos = 50, beginsNanos = 50), "somebody else was there first")
-        assertTrue(stretches.split(first, last, from = 500, offsetNanos = 50, beginsNanos = 40))
+        stretches.reach(130, 1_010)
+        assertEquals(false, stretches.split(first, null, Stretch(500, offsetNanos = 50, beginsNanos = 50)), "somebody else was there first")
+        assertTrue(stretches.split(first, last, Stretch(500, offsetNanos = 50, beginsNanos = 40)))
         assertEquals(listOf(0L, 50L, 150L), stretches.all.map { it.offsetNanos })
         assertEquals(listOf(40L, 150L), stretches.all.drop(1).map { it.beginsNanos })
-        assertEquals(500L, stretches.at(999).from)
         assertEquals(1_000L, stretches.showing(150).from)
         assertEquals(180L, stretches.reachedNanos, "what was read is in the last one, and moves with it")
         // Found past everything read so far, a seam moves nothing.
-        assertTrue(stretches.split(stretches.all.last(), null, from = 2_000, offsetNanos = 300, beginsNanos = 200))
+        assertTrue(stretches.split(stretches.all.last(), null, Stretch(2_000, offsetNanos = 300, beginsNanos = 200)))
         assertEquals(180L, stretches.reachedNanos)
+    }
+
+    /** A sound that was over in no time says little of the clock by falling, and all by being where the new one is. */
+    @Test
+    fun `a stream that did not fall far is where the new clock has it`() {
+        val stretches = Stretches()
+        val pictures = Array(150) { picture(it * 40L, it * 10L) }
+        val times = StretchWalk(stretches).play(sound(0, 1), sound(20, 2), *pictures, picture(0, 5_000), sound(0, 5_010), picture(40, 5_020), sound(20, 5_030))
+        assertEquals(2, stretches.all.size)
+        assertEquals(listOf(6_000L, 6_000L, 6_040L, 6_020L), times.takeLast(4))
+    }
+
+    @Test
+    fun `parts of a fifth of a second are parts, where the sound says so too`() {
+        val parts = (0 until 5).flatMap { p ->
+            (0 until 5).flatMap { listOf(picture(it * 40L, p * 1_000L + it * 20), sound(it * 40L, p * 1_000L + it * 20 + 10), sound(it * 40L + 20, p * 1_000L + it * 20 + 15)) }
+        }
+        val stretches = Stretches()
+        val times = StretchWalk(stretches).play(*parts.toTypedArray())
+        assertEquals(5, stretches.all.size)
+        assertEquals((0 until 25).map { it * 40L }, times.filterIndexed { i, _ -> i % 3 == 0 })
+        // A picture alone may have been guessed wrong after a seek.
+        val alone = Stretches()
+        StretchWalk(alone).play(*parts.filter { !it.sound }.toTypedArray())
+        assertEquals(1, alone.all.size)
+    }
+
+    /** The picture is sent ahead of its sound, so a clock started over shows in it first. */
+    @Test
+    fun `a clock that starts over at a moment takes each stream at its own byte`() {
+        val stretches = Stretches()
+        val before = (0 until 50).flatMap { listOf(picture(it * 40L + 800, it * 100L), sound(it * 40L, it * 100L + 10), sound(it * 40L + 20, it * 100L + 20)) }
+        // The clock goes from three seconds to zero. The picture gets there 800 ms before the sound.
+        val over = (0 until 75).flatMap {
+            val clock = it * 40L
+            val heard = clock + 2_000 - if (clock >= 800) 2_800 else 0
+            listOf(picture(clock, 5_000L + it * 100L), sound(heard, 5_010L + it * 100L), sound(heard + 20, 5_020L + it * 100L))
+        }
+        val times = StretchWalk(stretches).play(*(before + over).toTypedArray())
+        assertEquals(2, stretches.all.size)
+        val pictures = times.filterIndexed { i, _ -> i % 3 == 0 }
+        val sounds = times.filterIndexed { i, _ -> i % 3 != 0 }
+        assertTrue(pictures.zipWithNext { a, b -> b - a }.all { it == 40L }, "$pictures")
+        assertTrue(sounds.zipWithNext { a, b -> b - a }.all { it == 20L }, "$sounds")
+    }
+
+    /** A camera at a gate. */
+    @Test
+    fun `a picture a second starts over like any other`() {
+        val parts = (0 until 3).flatMap { p -> (0 until 20).map { picture(it * 1_000L, p * 1_000L + it * 10) } }
+        val stretches = Stretches()
+        assertEquals((0 until 60).map { it * 1_000L }.size, StretchWalk(stretches).play(*parts.toTypedArray()).distinct().size)
+        assertEquals(3, stretches.all.size)
+    }
+
+    /** Its going away and its coming back are both jumps, and coming back it meets the others, which are on the clock they always were. */
+    @Test
+    fun `a sound that goes astray for a while and comes back starts nothing`() {
+        for ((off, looked) in listOf(1_491_000L, -1_500L, 1_456L, 46_000L, 93_000L).flatMap { listOf(it to false, it to true) }) {
+            val stretches = Stretches().also { if (looked) it.surveyOnce {} }
+            val packets = (0 until 100).flatMap {
+                val sound = 2_000 + it * 40L + if (it in 20..29) off else 0
+                listOf(picture(2_000 + it * 40L, it * 100L), sound(sound, it * 100L + 10), sound(sound + 20, it * 100L + 20))
+            }
+            assertEquals(packets.map { it.shownAt / ms }, StretchWalk(stretches).play(*packets.toTypedArray()), "off by $off, looked over: $looked")
+            assertEquals(false, stretches.startsOver, "off by $off, looked over: $looked")
+        }
+    }
+
+    /** Nothing is known then of the clock it was on, but the picture is, and goes on as it did. */
+    @Test
+    fun `a sound that was astray where a seek landed comes back and starts nothing`() {
+        for (off in listOf(745_000L, -40_000L, 5_000L)) {
+            val stretches = Stretches().also { it.surveyOnce {} }
+            val packets = (0 until 100).flatMap {
+                val sound = 60_000 + it * 40L + if (it < 10) off else 0
+                listOf(picture(60_000 + it * 40L, it * 100L), sound(sound, it * 100L + 10), sound(sound + 20, it * 100L + 20))
+            }
+            assertEquals(packets.map { it.shownAt / ms }, StretchWalk(stretches).play(*packets.toTypedArray()), "off by $off")
+            assertEquals(false, stretches.startsOver, "off by $off")
+        }
+    }
+
+    /** Each damaged by itself, so they go to different places. */
+    @Test
+    fun `streams that jump to different times are on no new clock`() {
+        val stretches = Stretches()
+        StretchWalk(stretches).play(
+            picture(9_000, 0), sound(9_000, 10), picture(9_040, 20), sound(9_020, 30),
+            sound(47_731_000, 40), sound(47_731_020, 50), picture(754_000, 60), picture(754_040, 70), sound(47_731_040, 80), picture(754_080, 90),
+        )
+        assertEquals(false, stretches.startsOver)
+        val slightly = Stretches()
+        StretchWalk(slightly).play(
+            picture(4_500, 0), sound(4_418, 10), sound(4_086, 20), picture(3_163, 30), sound(4_106, 40), picture(4_580, 50),
+        )
+        assertEquals(false, slightly.startsOver)
+    }
+
+    @Test
+    fun `two bad times close together are no seam`() {
+        val stretches = Stretches()
+        val bad = 3_355_000L
+        val times = StretchWalk(stretches).play(
+            picture(2_000, 0), sound(2_000, 10), picture(2_040, 20), sound(bad, 30), sound(bad + 20, 40), sound(2 * bad, 50), sound(2 * bad + 20, 60),
+            picture(2_080, 70), sound(2_100, 80), picture(2_120, 90), sound(2_120, 100),
+        )
+        assertEquals(false, stretches.startsOver)
+        assertEquals(listOf(2_080L, 2_100L, 2_120L, 2_120L), times.takeLast(4))
     }
 }

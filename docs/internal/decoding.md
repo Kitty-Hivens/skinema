@@ -354,15 +354,20 @@ the `mpegts` and `mpeg` demuxers. Any other gets plain `av_read_frame` and
   every fifteen seconds, two programs with clocks of their own, one packet with a
   damaged time, a header that states half the rate. The first rule here held the
   streams against each other and took each of those for a seam, which put the rest
-  of the file somewhere else. So a stream is held against itself alone. Its decode
-  time has to fall by more than half a second (`FALL_NANOS`) or leap a minute ahead
-  (`LEAP_NANOS`), and then the packets behind it are asked (`StretchWalk.settle`).
-- **What bears a seam out.** The next packet of the same stream stays on the new
-  clock, or it was one bad time. Every other stream jumps too, since they share the
-  clock: one that has a packet behind the seam and goes on as before proves there is
-  none. A stream heard lately is waited for, two seconds on the new clock at most,
-  and one that says nothing by then has ended. With no other stream to ask, a leap
-  has to be an hour. Subtitles come seconds apart and are not asked.
+  of the file somewhere else. So a stream is held against itself alone. Where its
+  decode time falls by a tenth of a second (`STIR_NANOS`) or leaps a minute ahead
+  (`LEAP_NANOS`), the packets behind it are asked (`StretchWalk.settle`).
+- **What bears a seam out.** The streams share the clock, so all of them go to the
+  new one. Each is asked where it is: near the first on its new clock, or where the
+  old one would have it. One that is still on the old when the first has run on for
+  two seconds proves there is no seam, and one that says nothing by then has ended.
+  The first has to stay where it went, or it was one bad time. With no other stream
+  to ask, a fall has to be half a second and a leap an hour, and a fall smaller than
+  that counts only when every other stream falls as far. Subtitles come seconds
+  apart and are not asked.
+- **Coming back is a jump too.** A time stamp that is wrong takes a stream away for
+  as long as it goes by that one. Its `homeNanos` runs on meanwhile, and a stream
+  that lands there has come home and not to a new clock.
 - **After a survey no smaller leap counts than an hour.** One it missed was part of
   the timeline the consumer was shown, and closed later, every place behind it would
   mean another picture. Such a hole stands still for its length, as it always did.
@@ -370,9 +375,12 @@ the `mpegts` and `mpeg` demuxers. Any other gets plain `av_read_frame` and
   (`Stretches`) is shared by the readers of one input. Each has a demuxer of its
   own and comes to a seam at another moment, and a lap or a seek comes back to
   it. Bytes also settle what times cannot: a packet is found when it ends, so the
-  last picture before a seam can come after the first sound past it. A stretch
-  starts at the lowest byte of what jumped. Parts made alike all start at one time,
-  so the time never says which of them a packet is in.
+  last picture before a seam can come after the first sound past it, and parts made
+  alike all start at one time. Each stream has a start of its own in a stretch
+  (`Stretch.starts`). A clock is started over at a moment, and the picture is sent
+  ahead of its sound, so old and new lie over each other for up to a second. A sound
+  frame that ends where the next one starts comes without a byte, and gets the last
+  one of its own stream.
 - **The sound places a stretch.** It is played one chunk after another without a
   look at its times, and the clock runs on it. Placed by the picture, a stretch
   would leave the two apart by what one outlasts the other, at every seam again.
@@ -389,15 +397,18 @@ the `mpegts` and `mpeg` demuxers. Any other gets plain `av_read_frame` and
 - **A survey at the open** finds the seams of a file given by its path. Up to
   8 MiB are read through. A larger file is asked for its time at 25 places, and
   where those do not rise as they should the gap is halved until it can be read.
-  With a seam found, a file of up to 128 MiB is read through after all, since many
-  short parts hide between those places. Without a survey the length is that of one
+  With a seam found, a file of up to 256 MiB is read through after all, since many
+  short parts hide between those places. In a larger one some may stay hidden until
+  they are played. Without a survey the length is that of one
   stretch, and a seek ahead of the first seam goes wrong. It runs after the streams
   and the tags were listed, because a demuxer learns of streams that start late as
   it reads. A `MediaSource` is not surveyed, since each place is a request to
   wherever its bytes are.
-- **Not done:** a gap in the sound is not heard as one, here or in any other file, so
-  behind a part without sound the sound runs ahead of its picture. And the decoder is
-  the one of the first part: a part in another codec ends the player, as before.
+- **Not done:** a gap in the sound is not heard as one, here or in any other file. So
+  behind a part without sound the sound runs ahead of its picture, and a part whose
+  sound starts late loses as much of its first pictures. The decoder is the one of
+  the first part: a part in another codec ends the player, as before. A file with
+  several damaged time stamps close together can still be given a seam it has not.
 
 ### Closed captions come off the frame
 

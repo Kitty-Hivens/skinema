@@ -30,14 +30,16 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
 
     // Read ahead to see whether a jump of the times is a seam, and still to be
     // handed out. As the demuxer gave them, oldest first.
-    private val ahead = ArrayDeque<MemorySegment>()
+    private class Waiting(val packet: MemorySegment, val time: PacketTime?)
+
+    private val ahead = ArrayDeque<Waiting>()
 
     /** What comes after the packet in hand, read ahead for as far as it is asked for, and kept. */
     private val behind: Sequence<PacketTime> = sequence {
         var i = 0
         while (true) {
             if (i == ahead.size && !readAhead()) return@sequence
-            timeOf(ahead[i++])?.let { yield(it) }
+            ahead[i++].time?.let { yield(it) }
         }
     }
 
@@ -47,21 +49,28 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
 
     private val tracks = HashMap<Int, Track>()
 
-    // What a packet without a place of its own is taken to be at.
+    // Where the demuxer is, by the last packet that says so.
     private var lastPos = 0L
+
+    // The same for each stream. A sound frame that is found to have ended when
+    // the next one starts comes without a byte, and is the rest of its own
+    // stream: at a seam it is of the old stretch, with the new one read already.
+    private val lastPosOf = HashMap<Int, Long>()
 
     /** Moves the next packet of the demuxer into [packet]: 0, or what av_read_frame answers. */
     fun read(packet: MemorySegment): Int {
         if (!watched) return Libav.avReadFrame(fmtCtx, packet)
         val waiting = ahead.removeFirstOrNull()
-        if (waiting != null) {
-            Libav.avPacketMoveRef(packet, waiting)
-            free(waiting)
+        val placed = if (waiting != null) {
+            Libav.avPacketMoveRef(packet, waiting.packet)
+            free(waiting.packet)
+            waiting.time
         } else {
             val ret = Libav.avReadFrame(fmtCtx, packet)
             if (ret < 0) return ret
+            timeOf(packet)
         }
-        val time = timeOf(packet) ?: return 0
+        val time = placed ?: return 0
         val offset = walk.stretchOf(time, behind).offsetNanos
         if (offset != 0L) {
             val shift = inUnits(offset, trackOf(time.stream))
@@ -81,8 +90,11 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
         if (!goesByByte) return Libav.avSeekFrame(fmtCtx, stream, ts, LibavAbi.AVSEEK_FLAG_BACKWARD)
         val target = trackOf(stream).let { ptsToNanos(ts, it.num, it.den) }
         val stretch = stretches.showing(target)
-        var low = stretch.from.coerceAtLeast(0L)
-        var high = stretches.after(stretch)?.from ?: size()
+        var low = stretch.startOf(stream).coerceAtLeast(0L)
+        // Past what was read there may be a seam nobody knows, and times that do
+        // not rise. What was shown is not there, and what is up next is read on to.
+        val known = stretches.reachedByte.takeIf { target - StretchWalk.SILENT_NANOS <= (stretches.reachedNanos ?: Long.MIN_VALUE) }
+        var high = stretches.after(stretch)?.startOf(stream) ?: known ?: size()
         while (high - low > CLOSE_BYTES) {
             val middle = low + (high - low) / 2
             val found = firstOf(stream, middle, high)
@@ -96,20 +108,22 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
 
     /** For a caller that moved the demuxer by other means. */
     fun forget() {
-        while (ahead.isNotEmpty()) free(ahead.removeFirst())
+        while (ahead.isNotEmpty()) free(ahead.removeFirst().packet)
         walk.moved()
+        lastPosOf.clear()
         lastPos = 0L
     }
 
     /**
      * How long the file is, where the container states [stated] and starts at
      * [startNanos]. What it states is the length of one stretch, so a file whose
-     * times start over is as long as anybody has read of it.
+     * times start over is as long as anybody has read of it, and before all of it
+     * was looked over no shorter than it says.
      */
     fun lengthNanos(stated: Long?, startNanos: Long): Long? {
         if (!stretches.startsOver) return stated
-        val reached = stretches.reachedNanos ?: return stated
-        return reached - startNanos
+        val reached = (stretches.reachedNanos ?: return stated) - startNanos
+        return if (stretches.surveyed || stated == null) reached else maxOf(reached, stated)
     }
 
     /**
@@ -202,7 +216,7 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
             free(sized)
             return false
         }
-        ahead.addLast(sized)
+        ahead.addLast(Waiting(sized, timeOf(sized)))
         return true
     }
 
@@ -239,13 +253,16 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
 
     /** Null for a packet that says nothing of its time. */
     private fun timeOf(packet: MemorySegment): PacketTime? {
+        val stream = packet.get(JAVA_INT, LibavAbi.Packet.STREAM_INDEX)
         val pos = packet.get(JAVA_LONG, LibavAbi.Packet.POS)
-        if (pos >= 0) lastPos = pos
+        if (pos >= 0) {
+            lastPos = pos
+            lastPosOf[stream] = pos
+        }
         val pts = packet.get(JAVA_LONG, LibavAbi.Packet.PTS)
         val dts = packet.get(JAVA_LONG, LibavAbi.Packet.DTS)
         val decoded = if (dts != LibavAbi.AV_NOPTS_VALUE) dts else pts
         if (decoded == LibavAbi.AV_NOPTS_VALUE) return null
-        val stream = packet.get(JAVA_INT, LibavAbi.Packet.STREAM_INDEX)
         val unit = trackOf(stream)
         return PacketTime(
             stream,
@@ -254,7 +271,7 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
             decodedAt = ptsToNanos(decoded, unit.num, unit.den),
             shownAt = ptsToNanos(if (pts != LibavAbi.AV_NOPTS_VALUE) pts else decoded, unit.num, unit.den),
             lasts = ptsToNanos(packet.get(JAVA_LONG, LibavAbi.Packet.DURATION).coerceAtLeast(0L), unit.num, unit.den),
-            pos = lastPos,
+            pos = lastPosOf[stream] ?: lastPos,
         )
     }
 
@@ -295,7 +312,7 @@ internal class PacketTimes(private val fmtCtx: MemorySegment, val stretches: Str
 
         /** Up to where a file is read through at the open whatever it is, and where one with a seam is. */
         const val SMALL_BYTES = 8L shl 20
-        const val JOINED_BYTES = 128L shl 20
+        const val JOINED_BYTES = 256L shl 20
         const val SURVEY_PLACES = 24
 
         /** How much faster than usual a place may pass and still be one with fewer bytes to a second. */
