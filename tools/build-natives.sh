@@ -26,6 +26,9 @@
 #   EXTRA_FLAGS     appended to ffmpeg ./configure (cross builds etc.)
 #   JOBS            parallel make (default nproc)
 set -euo pipefail
+# The subshells below stand on their own, and one that fails ends the script.
+# Written ( ... ) || exit 1 they run without set -e, so that a configure that
+# failed is followed by make install, and what that answers is the result.
 
 FFMPEG_VERSION="${FFMPEG_VERSION:-9.1}"
 VPX_VERSION="${VPX_VERSION:-v1.15.2}"
@@ -342,7 +345,7 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             CFLAGS="-O3 -fPIC ${CFLAGS:-}" ./configure --prefix="$DEPS" --static
             make -j"$JOBS"
             make install
-        ) || exit 1
+        )
     fi
     license "zlib-$ZLIB_VERSION/LICENSE" "zlib-LICENSE"
 
@@ -357,7 +360,7 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             mkdir -p "$DEPS/lib" "$DEPS/include"
             cp libbz2.a "$DEPS/lib/"
             cp bzlib.h "$DEPS/include/"
-        ) || exit 1
+        )
     fi
     license "bzip2-$BZIP2_VERSION/LICENSE" "bzip2-LICENSE"
 
@@ -378,10 +381,10 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             ./configure --prefix="$DEPS" --disable-shared --enable-static --with-pic \
                 --disable-nls \
                 --disable-xz --disable-xzdec --disable-lzmadec --disable-lzmainfo \
-                --disable-lzma-links --disable-scripts --disable-doc \
+                --disable-lzma-links --disable-scripts --disable-doc
             make -j"$JOBS"
             make install
-        ) || exit 1
+        )
     fi
     license "xz-$XZ_VERSION/COPYING" "xz-COPYING"
 
@@ -508,7 +511,7 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
                 || { echo "=== libvpx config.log tail ==="; tail -40 config.log 2>/dev/null; exit 1; }
             make -j"$JOBS"
             make install
-        ) || exit 1
+        )
     fi
     if has vpx; then license "libvpx-${VPX_VERSION#v}/LICENSE" "libvpx-LICENSE"; fi
 
@@ -539,10 +542,10 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
                 export CC=clang AR=llvm-ar RANLIB=llvm-ranlib STRIP=llvm-strip
             fi
             ./configure --prefix="$DEPS" --enable-static --enable-pic \
-                --disable-cli --disable-opencl \
+                --disable-cli --disable-opencl
             make -j"$JOBS"
             make install
-        ) || exit 1
+        )
     fi
     if has enc-h264; then license "x264-$X264_VERSION/COPYING" "x264-COPYING"; fi
 
@@ -585,7 +588,7 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
         cmake -G Ninja -S "x265_$X265_VERSION/source" -B "x265_$X265_VERSION/build" \
             -DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-            -DENABLE_LIBNUMA=OFF \
+            -DENABLE_LIBNUMA=OFF
         ninja -C "x265_$X265_VERSION/build" install
     fi
     if has enc-hevc; then license "x265_$X265_VERSION/COPYING" "x265-COPYING"; fi
@@ -627,7 +630,7 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             -DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_INSTALL_LIBDIR=lib \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF -DBUILD_TESTING=OFF \
-            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSVT_AV1_LTO=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSVT_AV1_LTO=OFF
         ninja -C "SVT-AV1-v$SVTAV1_VERSION/build" install
     fi
     if has enc-av1; then
@@ -671,10 +674,10 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
                 OPUS_FLAGS="--disable-rtcd"
             fi
             ./configure --prefix="$DEPS" --disable-shared --enable-static --with-pic \
-                --disable-doc --disable-extra-programs $OPUS_FLAGS \
+                --disable-doc --disable-extra-programs $OPUS_FLAGS
             make -j"$JOBS"
             make install
-        ) || exit 1
+        )
     fi
     if has enc-opus; then license "opus-$OPUS_VERSION/COPYING" "opus-COPYING"; fi
 fi
@@ -719,10 +722,10 @@ if [ "${STATIC_DEPS:-}" = "1" ] && has subs; then
             # No harfbuzz refinement loop (an auto-hinter nicety) and no
             # optional codecs: glyphs for libass need none of them.
             ./configure --prefix="$FT_PREFIX" $FT_KIND --with-pic \
-                --with-harfbuzz=no --with-brotli=no --with-bzip2=no --with-png=no --with-zlib=no \
+                --with-harfbuzz=no --with-brotli=no --with-bzip2=no --with-png=no --with-zlib=no
             make -j"$JOBS"
             make install
-        ) || exit 1
+        )
     fi
     license "freetype-$FREETYPE_VERSION/docs/FTL.TXT" "freetype-FTL.TXT"
 
@@ -735,10 +738,10 @@ if [ "${STATIC_DEPS:-}" = "1" ] && has subs; then
             # CLANGARM64 libtool builds no aarch64-mingw DLL; regenerate with the
             # system libtool first (as for freetype above).
             if [ "$HOST_OS" = windows ] && [ "$HOST_ARCH" = arm64 ]; then autoreconf -fi; fi
-            ./configure --prefix="$PREFIX" --enable-shared --disable-static \
+            ./configure --prefix="$PREFIX" --enable-shared --disable-static
             make -j"$JOBS"
             make install
-        ) || exit 1
+        )
     fi
     license "fribidi-$FRIBIDI_VERSION/COPYING" "fribidi-COPYING"
 
@@ -826,10 +829,10 @@ if [ "${STATIC_DEPS:-}" = "1" ] && has subs; then
             if [ "$HOST_OS" = windows ] && [ "$HOST_ARCH" = arm64 ]; then autoreconf -fi; fi
             PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}" \
             LDFLAGS="$ASS_LDFLAGS ${LDFLAGS:-}" \
-            ./configure --prefix="$PREFIX" --enable-shared --disable-static $ASS_FLAGS \
+            ./configure --prefix="$PREFIX" --enable-shared --disable-static $ASS_FLAGS
             make -j"$JOBS"
             make install
-        ) || exit 1
+        )
         # The static freetype+harfbuzz fold leaves several MB of dead
         # symbol weight; the bundles ship stripped.
         case "$HOST_OS" in
@@ -888,8 +891,14 @@ case "$HOST_OS" in
             --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox)
         ;;
     windows)
+        # D3D11VA goes by two names, and one without the other decodes nothing.
+        # A decoder lists D3D11 surfaces under the first and takes a device
+        # under the second, so with the first alone the build is green and no
+        # card is ever offered D3D11.
         HWACCEL=(--enable-d3d11va --enable-dxva2
-            --enable-hwaccel=h264_d3d11va,hevc_d3d11va,vp9_d3d11va,av1_d3d11va,h264_dxva2,hevc_dxva2,vp9_dxva2,av1_dxva2)
+            --enable-hwaccel=h264_d3d11va,hevc_d3d11va,vp9_d3d11va,av1_d3d11va
+            --enable-hwaccel=h264_d3d11va2,hevc_d3d11va2,vp9_d3d11va2,av1_d3d11va2
+            --enable-hwaccel=h264_dxva2,hevc_dxva2,vp9_dxva2,av1_dxva2)
         ;;
 esac
 fi
@@ -1503,7 +1512,7 @@ if command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"; else SHA="shasum 
     files="$(find . -type f ! -name index.txt | sed 's|^\./||' | LC_ALL=C sort)"
     fingerprint="$(printf '%s\n' "$files" | xargs cat | $SHA | cut -c1-16)"
     { echo "$fingerprint"; printf '%s\n' "$files"; } > index.txt
-) || exit 1
+)
 
 echo "== bundle =="
 du -sh "$BUNDLE"

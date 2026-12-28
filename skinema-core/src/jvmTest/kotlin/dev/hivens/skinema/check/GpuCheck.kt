@@ -31,11 +31,15 @@ import kotlin.system.exitProcess
  * hand, decodes the clips beside it both ways, compares them picture by
  * picture and writes one text file for its owner to read and send.
  *
+ * A system can have more than one way to a card, and a player takes the first
+ * that opens. Here every clip goes through each of them, since they are apart
+ * in the driver as well and one says nothing about another.
+ *
  * Nothing leaves the machine by itself. The file holds the system's version,
  * the names of the graphics cards with their driver versions, and what came
  * of each clip. Paths are cut out of it, since a home folder carries a name.
  *
- * Each clip is checked in a process of its own. What is looked for includes a
+ * Each of those has a process of its own. What is looked for includes a
  * driver that takes the process down, and in one process the first of those
  * would take the report with it. For the same reason the report is written
  * line by line as it comes.
@@ -46,7 +50,7 @@ import kotlin.system.exitProcess
  */
 fun main(args: Array<String>) {
     if (args.firstOrNull() == CLIP) {
-        checkClip(Path.of(args[1]))
+        checkClip(Path.of(args[1]), args[2].toInt())
         return
     }
     val folder = args.firstOrNull { !it.startsWith("--") }?.let { Path.of(it).toAbsolutePath() } ?: programFolder()
@@ -63,8 +67,11 @@ private const val CLIP = "--clip"
 private const val REPORT = "gpu-report.txt"
 private const val LIBRARIES = "libraries"
 
-/** What a card that takes a clip as little as no card at all comes to. */
+/** The ways to a card on this system, in the order the library tries them. */
+private val ways = VideoDecoder.preferredHwTypes().toList()
+
 private const val DECLINED = "OK, decoded on the CPU: the card does not take this one"
+private const val NO_CARD = "OK, decoded on the CPU: no card opens this way"
 private const val REPORT_SAYS_NOTHING =
     "No clip was decoded on a graphics card, so this says nothing about one. A card that plays videos in a browser should have taken most of them."
 
@@ -89,13 +96,14 @@ private fun checkFolder(folder: Path): Boolean {
         if (Files.isReadable(version)) out.line("program     " + Files.readString(version).trim())
         out.line("system      ${System.getProperty("os.name")} ${System.getProperty("os.version")}, ${Runtime.getRuntime().availableProcessors()} processors")
         for (card in graphicsCards()) out.line("card        $card")
+        for ((way, card) in decodingCards()) out.line(wayName(way).padEnd(12) + "goes to $card")
         var librariesSaid = false
-        for (clip in clips) {
-            val name = clip.fileName.toString()
+        for ((clip, way) in clips.flatMap { clip -> ways.map { clip to it } }) {
+            val name = "${clip.fileName}, ${wayName(way)}"
             println("$name ...")
             out.line("")
             out.line(name)
-            val ended = runClip(clipCommand(folder, clip), CLIP_SECONDS * 1_000) { said ->
+            val ended = runClip(clipCommand(folder, clip, way), CLIP_SECONDS * 1_000) { said ->
                 // The same for every clip, and known only to a process that has loaded them.
                 if (said.startsWith(LIBRARIES)) {
                     if (!librariesSaid) out.line("  $said")
@@ -111,7 +119,7 @@ private fun checkFolder(folder: Path): Boolean {
         }
         out.line("")
         for ((name, result) in results) out.line("$name: $result")
-        if (results.values.all { it == DECLINED }) out.line(REPORT_SAYS_NOTHING)
+        if (results.values.all { it == DECLINED || it == NO_CARD }) out.line(REPORT_SAYS_NOTHING)
     }
     println()
     println("The report is in $REPORT, next to this program.")
@@ -191,13 +199,13 @@ private fun programFolder(): Path =
     (if (inImage) ProcessHandle.current().info().command().map { Path.of(it).toAbsolutePath().parent }.orElse(null) else null)
         ?: Path.of("").toAbsolutePath()
 
-/** This program again, for one clip. */
-private fun clipCommand(folder: Path, clip: Path): List<String> {
+/** This program again, for one clip and one [way] to the card. */
+private fun clipCommand(folder: Path, clip: Path, way: Int): List<String> {
     val libraries = folder.resolve("libs").takeIf(Files::isDirectory)?.let { listOf("-Dskinema.libav.dir=$it") }.orEmpty()
     val self = ProcessHandle.current().info().command().orElseThrow()
     val program = if (inImage) listOf(self) else listOf(self, "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"))
     val main = if (inImage) emptyList() else listOf("dev.hivens.skinema.check.GpuCheckKt")
-    return program + libraries + "-Dskinema.libav.log=warning" + main + CLIP + clip.toString()
+    return program + libraries + "-Dskinema.libav.log=warning" + main + CLIP + clip.toString() + "$way"
 }
 
 // -- One clip, in its own process -----------------------------------------------
@@ -209,11 +217,13 @@ private fun say(label: String, text: String) {
     System.out.flush()
 }
 
-private fun checkClip(clip: Path) {
+private fun checkClip(clip: Path, way: Int) {
     try {
         say(LIBRARIES, Libav.versions.entries.joinToString { "${it.key.baseName} ${it.value}" })
+        val refusal = openingRefusal(way)
+        say("the card", if (refusal == null) "opens" else "does not open: $refusal")
         val whole = VideoDecoder.open(clip, HwAccel.OFF).use { cpu ->
-            VideoDecoder.open(clip, HwAccel.AUTO).use { card ->
+            VideoDecoder.openOn(clip, HwAccel.AUTO, way).use { card ->
                 val all = compare({ cpu.nextFrame() }, { card.nextFrame() }, card::hardwareActive)
                 val on = if (all.onCard == 0) "" else " (${surfaceName(card.negotiatedSurfaceFormat())})"
                 say("on the card", "${all.onCard} of ${all.pictures} pictures$on")
@@ -222,15 +232,15 @@ private fun checkClip(clip: Path) {
                 all
             }
         }
-        val seeks = afterSeeks(clip)
+        val seeks = afterSeeks(clip, way)
         say("after a seek", seeks.describe())
         // A card holds a limited number of decoders, and one that is not given
         // back shows here and not in a single run.
         repeat(REOPENS) {
-            VideoDecoder.open(clip, HwAccel.AUTO).use { d -> repeat(3) { d.nextFrame() } }
+            VideoDecoder.openOn(clip, HwAccel.AUTO, way).use { d -> repeat(3) { d.nextFrame() } }
         }
         say("opened again", "$REOPENS times")
-        println(RESULT + verdict(whole, seeks))
+        println(RESULT + verdict(whole, seeks, opens = refusal == null))
     } catch (t: Throwable) {
         println("$RESULT$BAD: ${t.javaClass.simpleName}: ${t.message}")
     }
@@ -239,16 +249,30 @@ private fun checkClip(clip: Path) {
 
 private const val REOPENS = 20
 
-internal fun verdict(whole: Comparison, seeks: Comparison): String = when {
+/**
+ * Why no card opens by [way], or null for one that does. The decoder goes on to
+ * the CPU either way, and FFmpeg can refuse a card without a line in its log, so
+ * a report would otherwise tell this from a card that declined the clip by nothing.
+ */
+private fun openingRefusal(way: Int): String? = Arena.ofConfined().use { arena ->
+    val device = arena.allocate(ADDRESS)
+    val answer = Libav.avHwdeviceCtxCreate(device, way)
+    if (answer < 0) return Libav.errorText(answer)
+    Libav.avBufferUnref(device)
+    null
+}
+
+internal fun verdict(whole: Comparison, seeks: Comparison, opens: Boolean = true): String = when {
     !whole.same || !seeks.same -> "$BAD: the card's pictures are not the CPU's"
+    whole.onCard == 0 && !opens -> NO_CARD
     whole.onCard == 0 -> DECLINED
     whole.onCard < whole.pictures -> "OK, and moved to the CPU part way"
     else -> "OK"
 }
 
 /** Seeks in both decoders to the same places and compares what comes out there. */
-private fun afterSeeks(clip: Path): Comparison = VideoDecoder.open(clip, HwAccel.OFF).use { cpu ->
-    VideoDecoder.open(clip, HwAccel.AUTO).use { card ->
+private fun afterSeeks(clip: Path, way: Int): Comparison = VideoDecoder.open(clip, HwAccel.OFF).use { cpu ->
+    VideoDecoder.openOn(clip, HwAccel.AUTO, way).use { card ->
         val length = cpu.durationNanos() ?: 2_000_000_000L
         listOf(0.6, 0.2, 0.8, 0.0).map { part ->
             val target = (length * part).toLong()
@@ -378,6 +402,15 @@ private fun difference(a: VideoDecoder.RgbaFrame, b: VideoDecoder.RgbaFrame): Pa
     return sum.toDouble() / bytes to point
 }
 
+private fun wayName(deviceType: Int): String = when (deviceType) {
+    LibavAbi.AV_HWDEVICE_TYPE_D3D11VA -> "D3D11VA"
+    LibavAbi.AV_HWDEVICE_TYPE_DXVA2 -> "DXVA2"
+    LibavAbi.AV_HWDEVICE_TYPE_VAAPI -> "VAAPI"
+    LibavAbi.AV_HWDEVICE_TYPE_CUDA -> "CUDA"
+    LibavAbi.AV_HWDEVICE_TYPE_VIDEOTOOLBOX -> "VideoToolbox"
+    else -> "device type $deviceType"
+}
+
 private fun surfaceName(format: Int): String = when (format) {
     LibavAbi.AV_PIX_FMT_D3D11 -> "D3D11"
     LibavAbi.AV_PIX_FMT_DXVA2_VLD -> "DXVA2"
@@ -390,8 +423,7 @@ private fun surfaceName(format: Int): String = when (format) {
 // -- The graphics cards -----------------------------------------------------------
 
 /**
- * The cards of this machine with their driver versions, asked of DXGI, which
- * is where Direct3D has them from: the first is the one that decodes. On
+ * The cards of this machine with their driver versions, asked of DXGI. On
  * Windows alone. A question that fails says so and costs only itself.
  */
 private fun graphicsCards(): List<String> {
@@ -399,20 +431,56 @@ private fun graphicsCards(): List<String> {
     return runCatching { Arena.ofConfined().use(::dxgiAdapters) }.getOrElse { listOf("not known (${it.message})") }
 }
 
+/**
+ * Which card each way ends at. FFmpeg names none, so it is the system's choice,
+ * and on a machine with two cards the ways need not agree: Direct3D 11 takes
+ * the first card DXGI lists, and Direct3D 9, which DXVA2 is a part of, the one
+ * the main screen hangs on.
+ */
+private fun decodingCards(): Map<Int, String> {
+    if (Os.current() != Os.WINDOWS) return emptyMap()
+    fun asked(question: (Arena) -> String) = runCatching { Arena.ofConfined().use(question) }.getOrElse { "a card not known (${it.message})" }
+    return mapOf(
+        LibavAbi.AV_HWDEVICE_TYPE_D3D11VA to asked { dxgiAdapters(it).firstOrNull() ?: "no card" },
+        LibavAbi.AV_HWDEVICE_TYPE_DXVA2 to asked(::direct3D9Adapter),
+    )
+}
+
+private val linker = Linker.nativeLinker()
+
+/** Entry [index] of the table of functions a COM object starts with. */
+private fun method(self: MemorySegment, index: Long, shape: FunctionDescriptor) =
+    linker.downcallHandle(self.reinterpret(8).get(ADDRESS, 0).reinterpret((index + 1) * 8).getAtIndex(ADDRESS, index), shape)
+
+private fun release(self: MemorySegment) {
+    method(self, 2, FunctionDescriptor.of(JAVA_INT, ADDRESS)).invoke(self)
+}
+
+private fun direct3D9Adapter(arena: Arena): String {
+    val create = linker.downcallHandle(
+        SymbolLookup.libraryLookup("d3d9.dll", arena).find("Direct3DCreate9").orElseThrow(),
+        FunctionDescriptor.of(ADDRESS, JAVA_INT),
+    )
+    val direct3D = create.invoke(D3D_SDK_VERSION) as MemorySegment
+    if (direct3D == MemorySegment.NULL) return "no card"
+    try {
+        // Two names of 512 bytes, the driver's file and then the card's, and numbers after them.
+        val identifier = arena.allocate(2_048, 8)
+        val asked = method(direct3D, 5, FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS))
+            .invoke(direct3D, 0, 0, identifier) as Int
+        return if (asked < 0) "no card" else identifier.getString(512, Charsets.ISO_8859_1)
+    } finally {
+        release(direct3D)
+    }
+}
+
+private const val D3D_SDK_VERSION = 32
+
 private fun dxgiAdapters(arena: Arena): List<String> {
-    val linker = Linker.nativeLinker()
     val create = linker.downcallHandle(
         SymbolLookup.libraryLookup("dxgi.dll", arena).find("CreateDXGIFactory1").orElseThrow(),
         FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS),
     )
-
-    /** Entry [index] of the table of functions a COM object starts with. */
-    fun method(self: MemorySegment, index: Long, shape: FunctionDescriptor) =
-        linker.downcallHandle(self.reinterpret(8).get(ADDRESS, 0).reinterpret((index + 1) * 8).getAtIndex(ADDRESS, index), shape)
-
-    fun release(self: MemorySegment) {
-        method(self, 2, FunctionDescriptor.of(JAVA_INT, ADDRESS)).invoke(self)
-    }
 
     val out = arena.allocate(ADDRESS)
     val made = create.invoke(guid(arena, 0x770aae78, 0xf26f, 0x4dba, 0xa829253c83d1b387uL), out) as Int

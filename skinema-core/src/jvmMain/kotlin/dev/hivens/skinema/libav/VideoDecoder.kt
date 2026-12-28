@@ -1549,7 +1549,7 @@ actual class VideoDecoder private constructor(
          * software (hardwareActive = false) -- the contract holds, the bundle
          * just has no driver it can use yet.
          */
-        private fun preferredHwTypes(): IntArray = when (Os.current()) {
+        internal fun preferredHwTypes(): IntArray = when (Os.current()) {
             // VAAPI before NVDEC on Linux: Intel/AMD, no proprietary driver.
             Os.LINUX -> intArrayOf(LibavAbi.AV_HWDEVICE_TYPE_VAAPI, LibavAbi.AV_HWDEVICE_TYPE_CUDA)
             Os.WINDOWS -> intArrayOf(LibavAbi.AV_HWDEVICE_TYPE_D3D11VA, LibavAbi.AV_HWDEVICE_TYPE_DXVA2)
@@ -1560,7 +1560,7 @@ actual class VideoDecoder private constructor(
          * The hw surface format a decoder exposes for [deviceType] through
          * the hw_device_ctx method, or AV_PIX_FMT_NONE when it offers none.
          */
-        private fun decoderHwPixFmt(decoder: MemorySegment, deviceType: Int): Int {
+        internal fun decoderHwPixFmt(decoder: MemorySegment, deviceType: Int): Int {
             var i = 0
             while (true) {
                 val config = Libav.avcodecGetHwConfig(decoder, i)
@@ -1576,7 +1576,7 @@ actual class VideoDecoder private constructor(
         }
 
         /**
-         * Tries each platform device type, best first, against [candidates]
+         * Tries each of [deviceTypes], best first, against [candidates]
          * in order, until one decoder has a config for the type and the
          * device opens. No device touches a codec context here.
          * [DeviceDecoding.wire] hands it over once the context for the chosen
@@ -1585,7 +1585,12 @@ actual class VideoDecoder private constructor(
          * candidate, so AUTO without a device is byte-for-byte the software
          * path. REQUIRE throws instead.
          */
-        private fun openHwDevice(arena: Arena, candidates: List<MemorySegment>, hardware: HwAccel): HwSetup {
+        private fun openHwDevice(
+            arena: Arena,
+            candidates: List<MemorySegment>,
+            hardware: HwAccel,
+            deviceTypes: IntArray = preferredHwTypes(),
+        ): HwSetup {
             // A process that has already watched devices stop returning frames
             // does not ask again. Checked before the platform loop rather than
             // inside it, because the verdict is about the machine and not about
@@ -1601,7 +1606,7 @@ actual class VideoDecoder private constructor(
                 }
                 return softwareOnly(candidates.first())
             }
-            for (type in preferredHwTypes()) {
+            for (type in deviceTypes) {
                 val decoder = candidates.firstOrNull { decoderHwPixFmt(it, type) != LibavAbi.AV_PIX_FMT_NONE } ?: continue
                 val hwPixFmt = decoderHwPixFmt(decoder, type)
                 val deviceOut = arena.allocate(ADDRESS)
@@ -1713,6 +1718,20 @@ actual class VideoDecoder private constructor(
         private fun open(source: MediaSource, hardware: HwAccel, arena: Arena, stretches: Stretches): VideoDecoder {
             val opened = openInput(arena, source)
             return openVideo(arena, opened.fmtCtx, opened.avioSource, hardware, "the stream", stretches = stretches)
+        }
+
+        /**
+         * [open] with one type of device to try and no other. A machine has
+         * several ways to the same card, and the first that opens hides the
+         * rest. Test seam only.
+         */
+        internal fun openOn(path: Path, hardware: HwAccel, deviceType: Int): VideoDecoder {
+            val arena = Arena.ofConfined()
+            val opened = openInput(arena, path)
+            return openVideo(
+                arena, opened.fmtCtx, opened.avioSource, hardware, path.toString(), path.toString(),
+                survey = true, deviceTypes = intArrayOf(deviceType),
+            )
         }
 
         /**
@@ -1872,6 +1891,8 @@ actual class VideoDecoder private constructor(
             // Not for a source of the caller's: it may be a server away, and
             // each place looked at is a request to it.
             survey: Boolean = false,
+            // See [openOn]. The platform's own everywhere but there.
+            deviceTypes: IntArray = preferredHwTypes(),
         ): VideoDecoder {
             var packets: PacketTimes? = null
             var codecCtx = MemorySegment.NULL
@@ -1930,7 +1951,7 @@ actual class VideoDecoder private constructor(
                         val codecName = Libav.avcodecGetName(codecpar.get(JAVA_INT, LibavAbi.CodecParameters.CODEC_ID))
                             .reinterpret(Long.MAX_VALUE).getString(0)
                         val candidates = hardwareCandidates(arena, software, codecName, alphaTagged(arena, stream))
-                        openHwDevice(arena, candidates, hardware)
+                        openHwDevice(arena, candidates, hardware, deviceTypes)
                     }
                 }
                 hwDevice = hw.deviceCtx

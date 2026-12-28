@@ -27,6 +27,8 @@ class SharedDemuxTest {
         try {
             for ((name, codec) in listOf("a.ogg" to "libvorbis", "a.opus" to "libopus", "a.ts" to "aac", "a.wav" to "pcm_s16le")) {
                 if (codec.startsWith("lib") && !Fixtures.hasCliEncoder(codec)) continue
+                // The core tier reads no MPEG-TS.
+                if (name == "a.ts" && !Fixtures.capLoads("formats")) continue
                 val file = Fixtures.generate(
                     dir.resolve(name), "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.3", "-t", "12", "-ac", "2", "-c:a", codec,
                 )

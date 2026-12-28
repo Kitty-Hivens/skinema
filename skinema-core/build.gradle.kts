@@ -565,7 +565,9 @@ val gpuCheckBuild = tasks.register<Exec>("gpuCheckBuild") {
 }
 
 // The bundle a consumer gets, from where a consumer gets it. The decode tier,
-// which is LGPL and carries its licences.
+// which is LGPL and carries its licences. -PgpuCheckBundle=<folder> takes one
+// that is not published instead: natives nobody has run on a card are tried
+// there first.
 val gpuCheckPlatform = when {
     windowsHost -> "windows-x64"
     System.getProperty("os.name").lowercase().contains("mac") -> "macos-arm64"
@@ -580,11 +582,22 @@ val gpuCheckFolder = tasks.register<Sync>("gpuCheckFolder") {
     into(gpuCheckDir.map { it.dir("skinema-gpu-check") })
     from(gpuCheckBuild) { include("*.exe", "*.dll", "*.so", "*.dylib", "skinema-gpu-check") }
     from(gpuCheckClips) { into("clips") }
-    val archives = objects.fileCollection().from(gpuCheckNatives)
-    from({ archives.map(::zipTree) }) {
-        include("dev/hivens/skinema/natives/**")
-        eachFile { path = (if ("/licenses/" in path) "licenses/" else "libs/") + name }
-        includeEmptyDirs = false
+    val tried = providers.gradleProperty("gpuCheckBundle").orNull?.let { rootProject.file(it) }
+    if (tried == null) {
+        val archives = objects.fileCollection().from(gpuCheckNatives)
+        from({ archives.map(::zipTree) }) {
+            include("dev/hivens/skinema/natives/**")
+            eachFile { path = (if ("/licenses/" in path) "licenses/" else "libs/") + name }
+            includeEmptyDirs = false
+        }
+    } else {
+        // A copy passes over a folder that is not there without a word.
+        check(tried.resolve("index.txt").isFile) { "no natives bundle in $tried" }
+        from(tried) {
+            exclude("licenses/**")
+            into("libs")
+        }
+        from(tried.resolve("licenses")) { into("licenses") }
     }
     // An image made on Windows leans on Microsoft's runtime, which most
     // machines have and a fresh one may not. The JDK carries the copies that

@@ -170,23 +170,16 @@ jobs:
           # of slack rather than one, on the row that has historically been the
           # one to fail.
           #
-          # Re-read 2026-12-09, because core failed six of seven platforms at
-          # 103. The numbers above are the August matrix; core now measures 105
-          # on every linux row and 107 on windows-arm64, which is +12 on both
-          # families rather than the +2 a new hardware-gated test accounts for.
-          # The rest is the suite having grown since. macos-arm64 was cancelled
-          # by the cascade before it reported, so its figure is projected from
-          # that uniform delta (101 + 12 = 113) and this ceiling clears it with
-          # the two of slack the paragraph above argues for. Re-read it from the
-          # next full matrix, where macOS speaks for itself.
-          #
-          # decode and full are left alone deliberately: they measured 49 and 31
-          # against 60 and 50, so moving them would be noise rather than
-          # measurement.
+          # Re-read 2026-12-28, the first matrix since the suite grew past it:
+          # core measured 137 on every linux row, 139 on macos-arm64 and 140 on
+          # both windows rows, decode 50 to 53, full 32 to 36.
+          # Read them again whenever a matrix is run after a release or two:
+          # nothing else holds a test up against the core tier, so what a new
+          # one asks of a bundle is first found out here.
           case "${{ matrix.tier }}" in
-            core)   caps="decode,webp";                                  skipped=115 ;;
-            decode) caps="decode,webp,subs,formats,encav1,encopus,cea608";      skipped=60 ;;
-            full)   caps="decode,webp,subs,formats,encav1,encopus,cea608,encode"; skipped=50 ;;
+            core)   caps="decode,webp";                                                   skipped=142 ;;
+            decode) caps="decode,webp,subs,formats,encav1,encopus,cea608,hwaccel";        skipped=60 ;;
+            full)   caps="decode,webp,subs,formats,encav1,encopus,cea608,hwaccel,encode"; skipped=50 ;;
           esac
           echo "caps=$caps" >> "$GITHUB_OUTPUT"
           echo "skipped=$skipped" >> "$GITHUB_OUTPUT"

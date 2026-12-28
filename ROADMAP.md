@@ -809,7 +809,7 @@ README once the library is usable.
   beyond it). Sequence: M11 GPU decode, M12 software encode + mux, M13 GPU
   encode, M14 transcode/record; CPU decode is the existing engine.
 
-- **M11 (hardware decode): DONE, 2026-06-22. Negotiation corrected 2026-08-18, decoder choice corrected 2026-09-27, contexts corrected 2026-12-25.**
+- **M11 (hardware decode): DONE, 2026-06-22. Negotiation corrected 2026-08-18, decoder choice corrected 2026-09-27, contexts corrected 2026-12-25, D3D11VA in the natives 2026-12-28.**
   VideoDecoder grew an opt-in GPU path behind `HwAccel` (OFF default / AUTO /
   REQUIRE), threaded through FrameSources and a VideoPlayer `hardware`
   parameter; `VideoPlayer.hardwareActive` (and `FrameSource.hardwareActive`)
@@ -926,6 +926,28 @@ README once the library is usable.
   and refuses calls on demand. It counts every time what a real driver answers
   with a crash on some runs and not on others, and nothing reaches the GPU of
   the machine.
+
+  Corrected a fifth time 2026-12-28, in the natives and not in the code. The
+  first report from a Windows machine with a graphics card had every picture
+  right, every surface DXVA2's and AV1 on the CPU. FFmpeg has two hwaccels a
+  codec for D3D11VA: a decoder lists D3D11 surfaces under `*_d3d11va` and takes
+  a device under `*_d3d11va2`, and the build enabled the first alone, from the
+  day this landed. The build script had checked that what it asked for was on,
+  the manifest listed it, and a type of device no decoder takes is passed over
+  on the way to the next, so nothing said a word. The decoders of a fresh bundle
+  are now asked which devices they take (the `hwaccel` capability, in
+  natives.yml), and the graphics card check goes by each way apart. The bundles
+  up to 9.1-1 offer DXVA2 alone. What D3D11VA makes of a file on a real card is
+  not known yet. Under Wine the device opens and the decoder settles on D3D11
+  surfaces, and there it ends, because Wine's answer about decoder formats is a
+  stub.
+
+  Building those natives found that none could be built. Taking the Intel mac
+  out of the script had left a backslash in front of eight build commands, and
+  the first of them failed in silence, inside a subshell whose `|| exit 1` turns
+  `set -e` off. The published bundles were built before that. A script that
+  runs once in a release has nothing else to try it, so a change to it is not
+  done until a dry run of natives.yml is green.
 
 - **M12 (software encode + mux): DONE, 2026-06-22, and the bundle followed in M16/M18.**
   The push-side inverse of the decode pipeline. `MediaWriter`

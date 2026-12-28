@@ -51,7 +51,7 @@ object Fixtures {
     internal val knownCaps =
         setOf(
             "decode", "subs", "webp", "dvbsub", "cea608", "encode", "formats", "audio",
-            "encav1", "encopus",
+            "encav1", "encopus", "hwaccel",
         )
 
     /**
@@ -100,11 +100,40 @@ object Fixtures {
         // The broad legacy/extended decode set (the formats feature): mpeg2
         // is its canonical member, present whenever the feature is on.
         "formats" -> libavHasDecoder("mpeg2video")
+        // What the bundle offers a graphics card, which takes no card to ask.
+        // Whether this machine has one is not a question about the bundle.
+        "hwaccel" -> hardwareGaps().isEmpty()
         // Not a property of the bundle but of the machine: whether a real
         // output line opens at all. Named here so a runner that is SUPPOSED
         // to have sound fails loudly instead of skipping its way to green.
         "audio" -> audioLineOpens
         else -> error("unknown capability '$cap'")
+    }
+
+    /**
+     * What a bundle for this platform has to decode on a graphics card and
+     * does not offer to, each as "codec on device". Asked of the decoders,
+     * since a hwaccel can be compiled in under a name that takes no device: the
+     * build is green, the manifest lists it, and nothing ever uses it.
+     */
+    internal fun hardwareGaps(): List<String> {
+        val expected = when (Os.current()) {
+            Os.LINUX -> mapOf("VAAPI" to (LibavAbi.AV_HWDEVICE_TYPE_VAAPI to listOf("h264", "hevc", "vp8", "vp9", "av1")))
+            Os.MAC -> mapOf("VideoToolbox" to (LibavAbi.AV_HWDEVICE_TYPE_VIDEOTOOLBOX to listOf("h264", "hevc", "vp9")))
+            Os.WINDOWS -> mapOf(
+                "D3D11VA" to (LibavAbi.AV_HWDEVICE_TYPE_D3D11VA to listOf("h264", "hevc", "vp9", "av1")),
+                "DXVA2" to (LibavAbi.AV_HWDEVICE_TYPE_DXVA2 to listOf("h264", "hevc", "vp9", "av1")),
+            )
+        }
+        return Arena.ofConfined().use { arena ->
+            expected.flatMap { (device, wanted) ->
+                val (type, codecs) = wanted
+                codecs.filter { codec ->
+                    val decoder = Libav.avcodecFindDecoderByName(arena.allocateFrom(codec))
+                    decoder == MemorySegment.NULL || VideoDecoder.decoderHwPixFmt(decoder, type) == LibavAbi.AV_PIX_FMT_NONE
+                }.map { "$it on $device" }
+            }
+        }
     }
 
     private val audioLineOpens: Boolean by lazy {
