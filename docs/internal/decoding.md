@@ -409,6 +409,8 @@ the `mpegts` and `mpeg` demuxers. Any other gets plain `av_read_frame` and
   sound starts late loses as much of its first pictures. The decoder is the one of
   the first part: a part in another codec ends the player, as before. A file with
   several damaged time stamps close together can still be given a seam it has not.
+  And a subtitle that lies between the last packet of one part and the first of the
+  next is taken for one of the former.
 
 ### Closed captions come off the frame
 
