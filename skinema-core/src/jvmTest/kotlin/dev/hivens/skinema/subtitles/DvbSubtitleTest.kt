@@ -4,6 +4,7 @@ import dev.hivens.skinema.core.AudioClock
 import dev.hivens.skinema.libav.Fixtures
 import dev.hivens.skinema.libav.ResolvedInput
 import dev.hivens.skinema.libav.VideoDecoder
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicLong
@@ -247,6 +248,19 @@ class DvbSubtitleTest {
         }
     }
 
+    /** Whether the first thing a transport stream carries is a picture, by the header its payload starts with. */
+    private fun startsWithPicture(file: Path): Boolean {
+        val bytes = Files.readAllBytes(file)
+        fun at(i: Int) = bytes[i].toInt() and 0xFF
+        for (packet in 0..bytes.size - 188 step 188) {
+            val starts = at(packet + 1) and 0x40 != 0
+            val payload = packet + 4 + if (at(packet + 3) and 0x20 != 0) 1 + at(packet + 4) else 0
+            if (!starts || payload + 3 >= packet + 188) continue
+            if (at(payload) == 0 && at(payload + 1) == 0 && at(payload + 2) == 1) return at(payload + 3) in 0xE0..0xEF
+        }
+        return false
+    }
+
     /**
      * A recording joined to one before it has its times start over at the join,
      * and its cues are read by a demuxer of this side's own. They belong as far
@@ -263,8 +277,12 @@ class DvbSubtitleTest {
             "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10", "-t", "5",
             "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-f", "mpegts",
         )
+        val after = dvbTsFixture("after.ts")
+        // FFmpeg 6 writes the cue ahead of everything. Between the last picture
+        // of one part and the first of the next nothing tells whose it is.
+        assumeTrue(startsWithPicture(after), "this ffmpeg writes the cue ahead of the first picture of its part")
         val path = dir.resolve("joined.ts")
-        Files.newOutputStream(path).use { out -> listOf(before, dvbTsFixture("after.ts")).forEach { Files.copy(it, out) } }
+        Files.newOutputStream(path).use { out -> listOf(before, after).forEach { Files.copy(it, out) } }
         val track = VideoDecoder.open(path).use { it.subtitleTracks().single() }
         clock.start(0)
         val pipeline = SubtitlePipeline(ResolvedInput.File(path), clock, track, 320 to 240)
