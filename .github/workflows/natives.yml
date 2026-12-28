@@ -171,15 +171,13 @@ jobs:
           # one to fail.
           #
           # Re-read 2026-12-28, the first matrix since the suite grew past it:
-          # core measured 137 on every linux row and 140 on both windows rows,
-          # decode 50 to 53, full 32 to 36.
-          # macos-arm64 got no runner for core, so its ceiling leaves ten over the
-          # windows rows.
+          # core measured 137 on every linux row, 139 on macos-arm64 and 140 on
+          # both windows rows, decode 50 to 53, full 32 to 36.
           # Read them again whenever a matrix is run after a release or two:
           # nothing else holds a test up against the core tier, so what a new
           # one asks of a bundle is first found out here.
           case "${{ matrix.tier }}" in
-            core)   caps="decode,webp";                                                   skipped=150 ;;
+            core)   caps="decode,webp";                                                   skipped=142 ;;
             decode) caps="decode,webp,subs,formats,encav1,encopus,cea608,hwaccel";        skipped=60 ;;
             full)   caps="decode,webp,subs,formats,encav1,encopus,cea608,hwaccel,encode"; skipped=50 ;;
           esac
