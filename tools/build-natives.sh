@@ -26,11 +26,9 @@
 #   EXTRA_FLAGS     appended to ffmpeg ./configure (cross builds etc.)
 #   JOBS            parallel make (default nproc)
 set -euo pipefail
-# The subshells below stand on their own, with their result asked for on the
-# next line. As ( ... ) || exit 1 they would run without set -e, so that a
-# configure that failed is followed by make install, and what that answers is
-# taken for the result. The line after is for the bash 3.2 of macOS, which does
-# not end a script over a subshell that failed.
+# The subshells below stand on their own, and one that fails ends the script.
+# Written ( ... ) || exit 1 they run without set -e, so that a configure that
+# failed is followed by make install, and what that answers is the result.
 
 FFMPEG_VERSION="${FFMPEG_VERSION:-9.1}"
 VPX_VERSION="${VPX_VERSION:-v1.15.2}"
@@ -348,7 +346,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             make -j"$JOBS"
             make install
         )
-        [ $? = 0 ] || exit 1
     fi
     license "zlib-$ZLIB_VERSION/LICENSE" "zlib-LICENSE"
 
@@ -364,7 +361,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             cp libbz2.a "$DEPS/lib/"
             cp bzlib.h "$DEPS/include/"
         )
-        [ $? = 0 ] || exit 1
     fi
     license "bzip2-$BZIP2_VERSION/LICENSE" "bzip2-LICENSE"
 
@@ -389,7 +385,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             make -j"$JOBS"
             make install
         )
-        [ $? = 0 ] || exit 1
     fi
     license "xz-$XZ_VERSION/COPYING" "xz-COPYING"
 
@@ -517,7 +512,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             make -j"$JOBS"
             make install
         )
-        [ $? = 0 ] || exit 1
     fi
     if has vpx; then license "libvpx-${VPX_VERSION#v}/LICENSE" "libvpx-LICENSE"; fi
 
@@ -552,7 +546,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             make -j"$JOBS"
             make install
         )
-        [ $? = 0 ] || exit 1
     fi
     if has enc-h264; then license "x264-$X264_VERSION/COPYING" "x264-COPYING"; fi
 
@@ -685,7 +678,6 @@ if [ "${STATIC_DEPS:-}" = "1" ]; then
             make -j"$JOBS"
             make install
         )
-        [ $? = 0 ] || exit 1
     fi
     if has enc-opus; then license "opus-$OPUS_VERSION/COPYING" "opus-COPYING"; fi
 fi
@@ -734,7 +726,6 @@ if [ "${STATIC_DEPS:-}" = "1" ] && has subs; then
             make -j"$JOBS"
             make install
         )
-        [ $? = 0 ] || exit 1
     fi
     license "freetype-$FREETYPE_VERSION/docs/FTL.TXT" "freetype-FTL.TXT"
 
@@ -751,7 +742,6 @@ if [ "${STATIC_DEPS:-}" = "1" ] && has subs; then
             make -j"$JOBS"
             make install
         )
-        [ $? = 0 ] || exit 1
     fi
     license "fribidi-$FRIBIDI_VERSION/COPYING" "fribidi-COPYING"
 
@@ -843,7 +833,6 @@ if [ "${STATIC_DEPS:-}" = "1" ] && has subs; then
             make -j"$JOBS"
             make install
         )
-        [ $? = 0 ] || exit 1
         # The static freetype+harfbuzz fold leaves several MB of dead
         # symbol weight; the bundles ship stripped.
         case "$HOST_OS" in
@@ -1524,7 +1513,6 @@ if command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"; else SHA="shasum 
     fingerprint="$(printf '%s\n' "$files" | xargs cat | $SHA | cut -c1-16)"
     { echo "$fingerprint"; printf '%s\n' "$files"; } > index.txt
 )
-[ $? = 0 ] || exit 1
 
 echo "== bundle =="
 du -sh "$BUNDLE"
