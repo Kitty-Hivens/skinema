@@ -1613,7 +1613,7 @@ actual class VideoDecoder private constructor(
                 val decoder = candidates.firstOrNull { decoderHwPixFmt(it, type) != LibavAbi.AV_PIX_FMT_NONE } ?: continue
                 val hwPixFmt = decoderHwPixFmt(decoder, type)
                 val deviceOut = arena.allocate(ADDRESS)
-                if (Libav.avHwdeviceCtxCreate(deviceOut, type) < 0) continue
+                if (HwDevices.open(arena, deviceOut, type) < 0) continue
                 // The surface to negotiate for, travelling with the context so
                 // the upcall finds it whichever thread avcodec calls it on.
                 // Freed with the session arena, which outlives every context.

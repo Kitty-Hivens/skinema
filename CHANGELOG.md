@@ -12,6 +12,11 @@ release contains, lives in ROADMAP.md.
 
 ## [Unreleased]
 
+**Two graphics cards on Linux: the second one is asked where the first does not
+open.** The first is whichever driver the kernel loaded first, and on a laptop with
+NVIDIA's own that can be a card with no VAAPI. Every file was then decoded on the
+CPU, and `h264_vaapi` without a `device` failed, beside a card that does both.
+
 ## [0.10.3] - 2026-12-28
 
 **A recording whose times start over plays to its end.** Transport streams joined

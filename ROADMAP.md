@@ -949,6 +949,14 @@ README once the library is usable.
   in the order since this landed, goes second, and stands in where DXVA2 does
   not open. Natives are not released for its sake.
 
+  Two cards had their Linux half too. FFmpeg opens the first render node and
+  stops there, so where that card had no VAAPI driver behind it every file was
+  decoded on the CPU, and `h264_vaapi` refused to write, beside a card that does
+  both. The nodes are now asked in turn where the default does not open, for the
+  decoder and for a writer nobody named a device for. A system FFmpeg with CUDA
+  in it is affected as well: VAAPI on the second card now comes before CUDA on
+  the first, as it does everywhere else in the order.
+
   Building those natives found that none could be built. Taking the Intel mac
   out of the script had left a backslash in front of eight build commands, and
   the first of them failed in silence, inside a subshell whose `|| exit 1` turns

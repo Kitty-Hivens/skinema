@@ -1,6 +1,7 @@
 package dev.hivens.skinema.check
 
 import dev.hivens.skinema.libav.HwAccel
+import dev.hivens.skinema.libav.HwDevices
 import dev.hivens.skinema.libav.Libav
 import dev.hivens.skinema.libav.LibavAbi
 import dev.hivens.skinema.libav.Os
@@ -256,7 +257,7 @@ private const val REOPENS = 20
  */
 private fun openingRefusal(way: Int): String? = Arena.ofConfined().use { arena ->
     val device = arena.allocate(ADDRESS)
-    val answer = Libav.avHwdeviceCtxCreate(device, way)
+    val answer = HwDevices.open(arena, device, way)
     if (answer < 0) return Libav.errorText(answer)
     Libav.avBufferUnref(device)
     null

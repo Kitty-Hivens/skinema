@@ -196,6 +196,13 @@ usually the integrated one, and a codec that one lacks is decoded on the CPU
 however much the other could do. Settings, Display, Graphics gives a program
 the other card.
 
+On Linux FFmpeg takes the first render node, `/dev/dri/renderD128` as a rule, and
+the nodes are numbered in the order the kernel loaded the drivers. Where that one
+does not open, `HwDevices` asks the others by name. The usual case is a laptop
+whose NVIDIA driver, which has no VAAPI of its own, came up before the integrated
+card's. A card that opens and declines the codec ends the search there as well:
+waking a second card for one codec costs a battery more than the CPU's work.
+
 Two things about it are easy to get wrong, and both are about what
 "hardware decode" means once a frame exists.
 

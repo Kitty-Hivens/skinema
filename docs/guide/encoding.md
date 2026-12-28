@@ -225,8 +225,8 @@ sides swapped.
 
 Naming a GPU encoder (`h264_vaapi`, `hevc_vaapi`) switches the path: the
 frame is converted to NV12, uploaded to a surface from a GPU pool, and
-encoded there. `device` picks the render node; null takes the driver's
-default.
+encoded there. `device` picks the render node; null takes the first one
+that opens.
 
 It is fail-closed. If the device cannot be opened or an upload is
 refused, the writer throws -- it does not quietly fall back to software,

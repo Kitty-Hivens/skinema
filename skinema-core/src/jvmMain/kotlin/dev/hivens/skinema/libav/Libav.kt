@@ -506,6 +506,7 @@ object Libav {
 
     // -- hwaccel (M11 decode, M13 encode): device setup, frame transfer, get_format --
 
+    /** The card FFmpeg takes by itself and no other. [HwDevices.open] goes on to the next where that one does not open. */
     fun avHwdeviceCtxCreate(deviceCtxOut: MemorySegment, type: Int): Int =
         hAvHwdeviceCtxCreate.invoke(deviceCtxOut, type, MemorySegment.NULL, MemorySegment.NULL, 0) as Int
 

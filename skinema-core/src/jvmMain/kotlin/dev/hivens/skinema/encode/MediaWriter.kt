@@ -1,6 +1,7 @@
 package dev.hivens.skinema.encode
 
 import dev.hivens.skinema.Debug
+import dev.hivens.skinema.libav.HwDevices
 import dev.hivens.skinema.libav.Libav
 import dev.hivens.skinema.libav.LibavAbi
 import dev.hivens.skinema.libav.LibavException
@@ -637,8 +638,13 @@ actual class MediaWriter private constructor(
                         vc.set(JAVA_INT, LibavAbi.CodecContext.PIX_FMT, swFrameFormat)
                     } else {
                         val deviceOut = arena.allocate(ADDRESS)
-                        val deviceArg = video.device?.let { arena.allocateFrom(it) } ?: MemorySegment.NULL
-                        Libav.checkAv(Libav.avHwdeviceCtxCreate(deviceOut, hw.deviceType, deviceArg), "av_hwdevice_ctx_create(${video.codecName})")
+                        val named = video.device?.let { arena.allocateFrom(it) }
+                        val opened = if (named == null) {
+                            HwDevices.open(arena, deviceOut, hw.deviceType)
+                        } else {
+                            Libav.avHwdeviceCtxCreate(deviceOut, hw.deviceType, named)
+                        }
+                        Libav.checkAv(opened, "av_hwdevice_ctx_create(${video.codecName})")
                         hwDeviceRef = deviceOut.get(ADDRESS, 0)
                         hwFramesRef = Libav.avHwframeCtxAlloc(hwDeviceRef)
                         if (hwFramesRef == MemorySegment.NULL) throw LibavException("av_hwframe_ctx_alloc returned NULL")

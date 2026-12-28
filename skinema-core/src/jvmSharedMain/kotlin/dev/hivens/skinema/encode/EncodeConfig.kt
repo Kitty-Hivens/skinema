@@ -17,7 +17,7 @@ package dev.hivens.skinema.encode
  * its codec descriptor and driven on the GPU: [MediaWriter] opens a
  * hardware device, builds a surface pool, and uploads each frame before
  * encoding. [device] names the device to open (a VAAPI render node such as
- * "/dev/dri/renderD128"); null lets the driver pick its default. It is
+ * "/dev/dri/renderD128"); null takes the first one that opens. It is
  * ignored for a software encoder. Hardware encode is fail-closed -- if the
  * device or an upload is refused the writer throws, it does not silently
  * fall back to software.
@@ -31,7 +31,7 @@ class VideoEncodeConfig(
     /** Target bitrate in bits/s; 0 leaves the encoder on its own quality default (crf). */
     val bitRate: Long = 0,
     val options: Map<String, String> = emptyMap(),
-    /** Hardware device to open for a GPU encoder (e.g. a VAAPI render node); null = driver default. */
+    /** Hardware device to open for a GPU encoder (e.g. a VAAPI render node); null = the first that opens. */
     val device: String? = null,
 )
 
